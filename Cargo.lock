@@ -27,6 +27,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-ahci"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+]
+
+[[package]]
 name = "pbr-aml"
 version = "0.0.0"
 

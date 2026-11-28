@@ -69,6 +69,7 @@ members = [
     "lib/terminal",
     "lib/testpng",
     "lib/virtio",
+    "lib/ahci",
     "lib/window",
     "services/acpi",
     "services/console",
