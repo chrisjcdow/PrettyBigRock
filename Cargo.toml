@@ -25,6 +25,7 @@ members = [
     "drivers/framebuffer",
     "drivers/ps2",
     "drivers/serial16550",
+    "drivers/ahci",
     "drivers/virtio-blk",
     "drivers/virtio-gpu",
     "drivers/virtio-input",

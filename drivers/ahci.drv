@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# The AHCI (SATA) disk driver (docs/design/0030-usb-devices-and-disks.md, section 4). It
+# serves every disk on its controller, each listed as the controller's child. Class 01:06:01
+# is "SATA controller, AHCI": Roxy's 8086:1c02 and QEMU's ICH9 alike. Its DMA memory holds, for
+# each of up to 30 ports, a command list, a received area, a command table and a 64 KiB buffer,
+# all below 4 GiB, which every AHCI controller can reach.
+class controller
+match pci class 1:6:1
+budget 8M
+dma 2M low
+irqs 1

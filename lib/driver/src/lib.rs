@@ -33,4 +33,4 @@ mod serve;
 
 pub use device::{Device, Irq, StartError, role};
 pub use regions::{ConfigPage, Dma, Mmio};
-pub use serve::{Service, host_ready, serve};
+pub use serve::{CLIENT_BADGE, Service, host_ready, serve};

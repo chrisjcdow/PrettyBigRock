@@ -213,6 +213,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-driver-ahci"
+version = "0.0.0"
+dependencies = [
+ "pbr-ahci",
+ "pbr-devices",
+ "pbr-driver",
+ "pbr-granite",
+ "pbr-interfaces",
+]
+
+[[package]]
 name = "pbr-driver-framebuffer"
 version = "0.0.0"
 dependencies = [
