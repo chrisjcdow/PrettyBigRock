@@ -19,7 +19,7 @@ use granite::interface::CallError;
 use granite::time;
 use pbr_interfaces::pbr_devices::{DeviceClass, DeviceState};
 use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
-use pbr_interfaces::pbr_storage::{Filesystem, StorageError, VolumeState};
+use pbr_interfaces::pbr_storage::{Access, Filesystem, StorageError, VolumeState};
 
 const RW: FileRights = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
 /// The file written before the crashes, and what it holds.
@@ -48,12 +48,14 @@ fn within<T>(secs: u64, what: &str, mut f: impl FnMut() -> Option<T>) -> Result<
 }
 
 /// The system volume (`Home`, on the GPT test disk): its number and its root folder, once it is
-/// served.
+/// served writable. (On ARM64 its disk is inside the machine, on AHCI: after the storage service
+/// restarts, it is served read-only until the users service names it the system volume again,
+/// and then served afresh, which ends what was opened before; note 0030, section 6.)
 fn home(storage: &Storage) -> Result<(u32, file::Client), String> {
     within(60, "the Home volume being served", || {
         let list = storage.admin.list().ok()?;
         let v = list.iter().find(|v| v.filesystem == Filesystem::RockFs && v.label == "Home")?;
-        if v.state != VolumeState::Ready {
+        if v.state != VolumeState::Ready || v.access != Access::Writable {
             return None;
         }
         match storage.admin.open(v.id) {
