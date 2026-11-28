@@ -1503,3 +1503,4 @@ name in a package), now as ACPICA does them. CI's ACPICA is older (20230628) and
 16 digits, so the programs are compared only with 20251212 or newer. All eight boots passed
 locally; CI passed on `48a9345`. Wired lines for PCI functions without MSI move to stage 4,
 with EHCI, which first needs and tests them.
+Stress 46144837566 passed on `48a9345`: 30 rounds, every configuration.

@@ -77,7 +77,7 @@ Working notes: build Roxy's images with `PBR_MICROCODE=build/microcode/intel-uco
 update, so the update itself is only seen working on Roxy. CI passed on `8fd296d` and Stress
 46038702997 passed (30 rounds, every configuration).
 
-**Stage 2 (ACPI, note 0028), 28 November**, built; CI passed on `48a9345`, Stress running:
+**Stage 2 (ACPI, note 0028), 28 November**, done; CI passed on `48a9345` and Stress 46144837566 (30 rounds, every configuration):
 - `810af91` `lib/aml`, our own AML interpreter (two-pass loading, every region and field
   kind, resource templates, `_PRT`), limited in nesting, operations, time and memory, built
   optimised even in debug builds (its recursion took 20 KiB a level unoptimised);
@@ -98,7 +98,7 @@ tables are compared. Rebuild QEMU's tables with `cargo xtask acpidump` after cha
 boot tests start QEMU. Wired lines for PCI functions without MSI (the device manager's `route`
 then `interrupt_configure`) come with EHCI in stage 4.
 
-**Next**: Stress for stage 2 and the report to Chris, then stage 3 (AHCI and which disks are
+**Next**: stage 3 (AHCI and which disks are
 written, note 0030) or stage 4; a Roxy visit when the serial cable and adapter arrive, to see
 the microcode update, KPTI's cost, COM2's log, the ACPI service's summary against Linux's,
 PS/2 found through AML and the power button turning Roxy off.
