@@ -343,3 +343,7 @@ Chris tries is the one the release will be.
   `on` would have needed a command line for one configuration only, which the shared test
   images don't have. The microcode folder on the EFI system partition is `PBR/x86_64/ucode/`
   (8.3 names), and the release pins Intel's `microcode-20261110`.
+- 28 November 2026 (stage 3): `pbr.devices` version 2 moves from stage 4 to stage 3, with
+  `pbr.driver.host`'s `child` and `decline` (note 0030, Changes). The foreign disk is on q35's
+  AHCI port 2 (port 0 is the boot disk, QEMU's plain `-drive`), and the runner keeps its copy as
+  `test-foreign.orig` beside it.

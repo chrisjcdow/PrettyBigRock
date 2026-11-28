@@ -476,3 +476,30 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   `BootDisk` gains `TwoFound @5`, neither is the boot disk, no system volume is chosen, and the
   desktop asks for one to be taken out; a second copy plugged in later is just another USB stick.
   Settled in note 0031, section 2.
+- 28 November 2026 (stage 3, while building): **virtio disks count as plugged in.** Section 6's
+  rule would have made every QEMU disk but the boot disk read-only, which the existing storage
+  tests write to. A virtual machine's disks are given to it on purpose by whoever runs it, so
+  they are writable, like USB ones. To say so, `pbr.block`'s `details` answers a `Bus`
+  (`Internal`, `Usb`, `Virtual`) rather than `usb: bool`; a driver that won't answer counts as
+  internal. The rule is `lib/partition`'s `rules::access`, tested on the host.
+- 28 November 2026 (stage 3): **`pbr.storage` gains `@9 system_volume(id)`.** The storage
+  service starts an internal disk's servers read-only, before anyone has looked inside for
+  `System/users.txt`; the users service, once it has chosen the system volume, says so, and that
+  disk's servers are started again writable. One disk only, while the service runs; the users
+  service says it again after a restart of the storage service. (The storage service reading
+  the volume itself would mean parsing a foreign disk's files in the program that holds every
+  disk.) `@7` and `@8` (`watch`, `boot_disk`) come in stage 6, as planned, as compatible
+  additions; `identity` is only `gpt GUID` until then.
+- 28 November 2026 (stage 3): `Filesystem`'s `Unknown @4` is `Other @4`: a flexible enum keeps
+  the name `Unknown` for values a program doesn't know. Repairing a read-only volume is
+  `ReadOnly`, like `format`.
+- 28 November 2026 (stage 3): `pbr.devices` version 2 (note 0029, section 7) is built in stage
+  3 rather than 4, since `child` needs its `parent`, `path`, `product` and `serial`; it has
+  `Controller @7`. `child`'s class is `pbr.driver.host`'s own `ChildClass` (Block, Input,
+  Serial, Display). An AHCI controller's registers may be smaller than a page (Intel's are
+  2 KiB); the device manager gives a BAR smaller than a page its whole page if no other BAR is
+  in it (`Bar::pages`), and the driver finds its registers in the page from the BAR's address.
+  EHCI's 1 KiB registers need the same in stage 4.
+- 28 November 2026 (stage 3): on q35, QEMU's plain `-drive` is an IDE disk, which is the built-in
+  AHCI controller's port 0: the x86-64 configurations' boot disks are on AHCI, and so are listed
+  as `OtherDisk` until stage 6 makes the boot disk writable. Nothing writes to them.

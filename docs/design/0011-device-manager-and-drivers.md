@@ -447,3 +447,7 @@ are later milestones (M7 to M11).
   for PCI functions without MSI (`route`, then `interrupt_configure`) come with the first
   devices that need them, Roxy's EHCI controllers, in stage 4.
 
+- 28 November 2026 (M7 stage 3): manifests gain `class controller` (a driver that lists the
+  devices behind it as its children, note 0030, section 4) and `dma SIZE low` (DMA memory below
+  4 GiB, note 0029, section 3). A BAR smaller than a page is given its whole page when no other
+  BAR is in it (note 0030, Changes). `lib/devices` gains plain MSI beside MSI-X.
