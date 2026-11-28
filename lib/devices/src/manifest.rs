@@ -48,6 +48,9 @@ pub enum Class {
     Serial,
     /// `pbr.display`
     Display,
+    /// Nothing of its own: the driver serves devices it finds itself, each listed with it as
+    /// their parent (an AHCI controller's disks, note 0030, section 4).
+    Controller,
 }
 
 /// The devices that are neither on PCI nor described by ACPI: only the firmware's framebuffer
@@ -116,6 +119,9 @@ pub struct Manifest {
     pub budget: u64,
     /// Its DMA memory in bytes (0: none).
     pub dma: u64,
+    /// The DMA memory must be below 4 GiB (`dma SIZE low`), for a device that can't reach
+    /// higher (note 0029, section 3).
+    pub dma_low: bool,
     /// Display buffers (`buffers COUNT SIZE`, note 0020 section 4): how many more pieces of
     /// DMA memory it wants, and the size of each in bytes. (0, 0) if none.
     pub buffers: (u32, u64),
@@ -212,6 +218,7 @@ impl Manifest {
             ReadError::NotText | ReadError::BadQuote => Error::NotText,
         })?;
         let (mut class, mut budget, mut dma, mut irqs, mut args) = (None, None, None, None, None);
+        let mut dma_low = false;
         let mut buffers = None;
         let mut matches = Vec::new();
         for line in lines {
@@ -239,6 +246,7 @@ impl Manifest {
                         "input" => Class::Input,
                         "serial" => Class::Serial,
                         "display" => Class::Display,
+                        "controller" => Class::Controller,
                         _ => return Err(Error::BadValue),
                     },
                 )?,
@@ -256,7 +264,15 @@ impl Manifest {
                     once(&mut budget, v)?;
                 }
                 "dma" => {
-                    let v = size(value)?;
+                    // `dma SIZE`, or `dma SIZE low`.
+                    let mut w = value.split_ascii_whitespace();
+                    let (amount, low) = (w.next().ok_or(Error::BadValue)?, w.next());
+                    dma_low = match (low, w.next()) {
+                        (None, _) => false,
+                        (Some("low"), None) => true,
+                        _ => return Err(Error::BadValue),
+                    };
+                    let v = size(amount)?;
                     if v > MAX_DMA || !v.is_multiple_of(4096) {
                         return Err(Error::OutOfRange);
                     }
@@ -302,6 +318,7 @@ impl Manifest {
                 matches,
                 budget,
                 dma: dma.unwrap_or(0),
+                dma_low,
                 buffers: buffers.unwrap_or((0, 0)),
                 irqs: irqs.unwrap_or(0),
                 args: args.unwrap_or_default(),
@@ -406,6 +423,12 @@ mod tests {
         assert_eq!((g.dma, g.buffers), (256 << 10, (4, 10 << 20)));
         let c = Manifest::parse(b"class input\nmatch pci class c:3:30\nbudget 100K").unwrap();
         assert_eq!(c.matches[0], Match::PciClass { class: 0xc, subclass: 3, prog_if: Some(0x30) });
+        assert!(!c.dma_low && !m.dma_low);
+        // A controller whose DMA memory must be below 4 GiB.
+        let a =
+            Manifest::parse(b"class controller\nmatch pci class 1:6:1\nbudget 4M\ndma 2M low\n")
+                .unwrap();
+        assert_eq!((a.class, a.dma, a.dma_low), (Class::Controller, 2 << 20, true));
     }
 
     #[test]
@@ -422,6 +445,9 @@ mod tests {
         assert_eq!(ok(&format!("{base}dma\n")), Err(Error::BadValue));
         assert_eq!(ok(&format!("{base}dma 5000\n")), Err(Error::OutOfRange));
         assert_eq!(ok(&format!("{base}dma 5M\n")), Err(Error::OutOfRange));
+        assert_eq!(ok(&format!("{base}dma 1M high\n")), Err(Error::BadValue));
+        assert_eq!(ok(&format!("{base}dma 1M low low\n")), Err(Error::BadValue));
+        assert_eq!(ok(&format!("{base}dma low\n")), Err(Error::BadValue));
         assert_eq!(ok(&format!("{base}irqs 9\n")), Err(Error::OutOfRange));
         assert_eq!(ok(&format!("{base}buffers\n")), Err(Error::BadValue));
         assert_eq!(ok(&format!("{base}buffers 4\n")), Err(Error::BadValue));

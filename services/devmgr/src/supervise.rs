@@ -103,7 +103,15 @@ fn crashed(id: u32) {
         let Some(e) = entry(&mut g, id) else { return };
         e.state = DeviceState::Restarting;
         e.service = None;
-        (e.process.take(), e.plan.take(), e.name.clone())
+        let taken = (e.process.take(), e.plan.take(), e.name.clone());
+        // Its children were served by the same process: they wait for it too, keeping their
+        // ids (the new driver lists them again, note 0030, section 4).
+        for c in g.children_of(id) {
+            c.state = DeviceState::Restarting;
+            c.service = None;
+        }
+        g.changed();
+        taken
     };
     // 1. Record it, once its threads have all stopped (a fault ends a process by stopping the
     // other threads, which takes a moment, and a new driver mustn't start before the old one
@@ -142,21 +150,32 @@ fn crashed(id: u32) {
     let mut g = REGISTRY.lock();
     let Some(e) = entry(&mut g, id) else { return };
     e.plan = plan;
-    if e.plan.is_none() {
-        e.state = DeviceState::Disabled;
+    if e.declined {
+        // The driver declined the device and ended, as it should: it isn't started again.
+        // (The plan is kept, so that its DMA memory stays the device manager's.)
         return;
     }
-    match e.history.crashed(now) {
-        Decision::Restart { delay_ms } => {
-            e.restarts += 1;
-            e.due = Some(now + delay_ms);
-        }
-        Decision::GiveUp => {
-            e.state = DeviceState::Disabled;
-            e.due = None;
-            granite::println!("devmgr: {name} crashed too often; it is left alone.");
+    if e.plan.is_none() {
+        e.state = DeviceState::Disabled;
+    } else {
+        match e.history.crashed(now) {
+            Decision::Restart { delay_ms } => {
+                e.restarts += 1;
+                e.due = Some(now + delay_ms);
+            }
+            Decision::GiveUp => {
+                e.state = DeviceState::Disabled;
+                e.due = None;
+                granite::println!("devmgr: {name} crashed too often; it is left alone.");
+            }
         }
     }
+    if e.state == DeviceState::Disabled {
+        for c in g.children_of(id) {
+            c.state = DeviceState::Disabled;
+        }
+    }
+    g.changed();
 }
 
 /// Removes the copies of everything the plan holds (the driver's own table went when it ended;
@@ -218,6 +237,7 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
     let mut g = REGISTRY.lock();
     let Some(e) = entry(&mut g, id) else { return };
     e.plan = plan;
+    let disabled = result.is_err();
     match result {
         Ok(s) => {
             let _ = s.process.watch(n, 1);
@@ -236,4 +256,10 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
             granite::println!("devmgr: {name} can't be started again: {}", why.0);
         }
     }
+    if disabled {
+        for c in g.children_of(id) {
+            c.state = DeviceState::Disabled;
+        }
+    }
+    g.changed();
 }

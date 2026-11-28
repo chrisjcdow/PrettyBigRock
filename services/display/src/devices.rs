@@ -234,7 +234,7 @@ impl Watcher {
             return;
         }
         let listed = match &self.devmgr {
-            Some(c) => c.list(),
+            Some(c) => c.list_all(),
             None => return,
         };
         let list = match listed {

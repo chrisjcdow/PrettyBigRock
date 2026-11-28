@@ -187,7 +187,7 @@ fn all(sup: &Supervisor, u: &Users) -> Result<String, String> {
     if after.len() != before.len() || after.iter().any(|g| *g != generation) {
         return Err(format!("after the crash, the kept memory is from generations {after:?}"));
     }
-    let disks = devmgr.client.list().map_err(|e| format!("listing devices: {e}"))?;
+    let disks = devmgr.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
     let running = disks
         .iter()
         .filter(|d| d.kind == DeviceClass::Block && d.state == DeviceState::Running)

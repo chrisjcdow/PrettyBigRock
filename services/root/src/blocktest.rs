@@ -82,7 +82,7 @@ pub(crate) fn find_disk(d: &Devmgr) -> Result<(u32, block::Client), String> {
     let asked = time::now();
     let mut end = None;
     loop {
-        let list = d.client.list().map_err(|e| format!("listing devices: {e}"))?;
+        let list = d.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
         let answered = time::now();
         // `get_or_insert` keeps the deadline made after the first answer.
         let end = *end.get_or_insert(answered.saturating_add(DRIVERS_MS * 1_000_000));
@@ -94,7 +94,7 @@ pub(crate) fn find_disk(d: &Devmgr) -> Result<(u32, block::Client), String> {
                     waiting = true;
                     continue;
                 }
-                DeviceState::Disabled => continue,
+                _ => continue,
             }
             let h: Handle = match d.client.open(dev.id) {
                 Ok(h) => h,

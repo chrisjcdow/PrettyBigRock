@@ -19,6 +19,7 @@ pub mod edid;
 pub mod keys;
 pub mod machine;
 pub mod manifest;
+pub mod msi;
 pub mod msix;
 pub mod pci;
 pub mod record;

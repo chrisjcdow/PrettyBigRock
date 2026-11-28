@@ -446,7 +446,7 @@ impl Devices {
             return pending;
         }
         let listed = match &self.devmgr {
-            Some(client) => client.list(),
+            Some(client) => client.list_all(),
             None => return pending,
         };
         let list = match listed {
@@ -477,7 +477,7 @@ impl Devices {
                     break;
                 }
                 DeviceState::Starting | DeviceState::Restarting => pending = true,
-                DeviceState::Disabled => {}
+                _ => {}
             }
         }
         pending

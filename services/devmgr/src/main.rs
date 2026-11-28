@@ -32,6 +32,7 @@ use granite::endpoint::{Endpoint, ReplyCap};
 use granite::lock::Lock;
 use granite::memory::Memory;
 use granite::message::Incoming;
+use granite::notification::Notification;
 use granite::process::{Spawned, role};
 use granite::sys::{kind, perm, rights};
 use granite::thread;
@@ -41,9 +42,11 @@ use pbr_devices::manifest::{AcpiId, Class, Legacy, Manifest, Target, choose};
 use pbr_devices::pci;
 use pbr_driver::{ConfigPage, Mmio, Service, serve};
 use pbr_interfaces::pbr_acpi as acpi_if;
-use pbr_interfaces::pbr_devices::{self as devices, DeviceInfo, DeviceState, DevicesError};
+use pbr_interfaces::pbr_devices::{
+    self as devices, DeviceClass, DeviceInfo, DeviceState, DevicesError,
+};
 use pbr_interfaces::pbr_devices_debug::{self as devices_debug, DebugError};
-use pbr_interfaces::pbr_driver_host::{self as host, HostError};
+use pbr_interfaces::pbr_driver_host::{self as host, ChildClass, HostError};
 use pbr_interfaces::pbr_supervisor as supervisor;
 use pbr_platform::acpi;
 use pbr_supervise::History;
@@ -55,20 +58,39 @@ const PUBLIC: u32 = role::OWN;
 /// The role the root program gives the device manager its kernel log with `CONTROL` at, to be
 /// passed on to the display driver only (note 0010, section 7).
 const LOG_CONTROL: u32 = 1001;
-/// The most devices listed to a client (what `pbr.devices.list` can carry).
-const MAX_LISTED: usize = 64;
+/// The most devices listed to a client at once (what `pbr.devices.list` can carry).
+const MAX_LISTED: usize = 16;
+/// The most children one driver may list (an AHCI controller has at most 32 ports).
+const MAX_CHILDREN: usize = 32;
+/// The most clients watching the list.
+const MAX_WATCHERS: usize = 16;
+/// The longest path, product and serial number `pbr.devices` carries.
+const MAX_PATH: usize = 64;
 
-/// A device with a driver.
+/// A device: one with a driver of its own, or a child its parent's driver serves (an AHCI
+/// controller's disk, note 0030, section 4).
 struct Entry {
     id: u32,
     name: String,
     class: Class,
     state: DeviceState,
     restarts: u32,
-    /// The driver's endpoint, once it has said it is ready.
+    /// The driver's endpoint, once it has said it is ready. For a child, the endpoint its
+    /// parent's driver gave for it.
     service: Option<Handle>,
-    /// The driver's process.
+    /// The driver's process (none for a child, which lives in its parent's).
     process: Option<Spawned>,
+    /// The device this one was found through, or 0.
+    parent: u32,
+    /// For a child, its place on its parent ("port 2"); empty otherwise.
+    place: String,
+    /// Where it is (`pbr.devices`' `path`).
+    path: String,
+    /// What it calls itself, and its serial number (children only, so far).
+    product: String,
+    serial: String,
+    /// The driver declined the device (`pbr.driver.host.decline`): it isn't started again.
+    declined: bool,
     /// What the driver was started with, kept for as long as the device exists: it keeps the
     /// interrupts and DMA memory alive, and a restarted driver is given the same ones.
     plan: Option<drivers::Plan>,
@@ -86,9 +108,35 @@ struct Entry {
 
 struct Registry {
     devices: Vec<Entry>,
+    /// The next id to give: ids are never reused while this device manager runs.
+    next_id: u32,
+    /// Who to signal when the list changes, by the badge of the client's capability (0 for
+    /// clients that can't be told apart, which are each kept), and the bits to signal.
+    watchers: Vec<(u64, Notification, u64)>,
 }
 
-static REGISTRY: Lock<Registry> = Lock::new(Registry { devices: Vec::new() });
+impl Registry {
+    /// A fresh id.
+    fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Tells every watcher the list has changed. A watcher whose notification has gone is
+    /// forgotten.
+    fn changed(&mut self) {
+        self.watchers.retain(|(_, n, bits)| n.signal(*bits).is_ok());
+    }
+
+    /// The children of device `parent`.
+    fn children_of(&mut self, parent: u32) -> impl Iterator<Item = &mut Entry> {
+        self.devices.iter_mut().filter(move |e| e.parent == parent && parent != 0)
+    }
+}
+
+static REGISTRY: Lock<Registry> =
+    Lock::new(Registry { devices: Vec::new(), next_id: 1, watchers: Vec::new() });
 
 /// How many PCI functions this instance switched off at start, and when it had finished
 /// (nanoseconds on the kernel's clock), for `pbr.devices.debug.quieted`.
@@ -151,7 +199,6 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
 
     // Drivers report here.
     let host_ep = Endpoint::create().map_err(|e| alloc::format!("{e}"))?;
-    let mut next_id = 1u32;
 
     // PCI Express. First every function a driver is chosen for is found and switched off,
     // before any driver starts (note 0018, section 4): if an earlier device manager died, its
@@ -172,6 +219,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     // The memory (BARs) of every PCI device that has a display driver: (base, size).
     let mut display_memory: Vec<(u64, u64)> = Vec::new();
     for region in regions.into_iter().filter(|r| r.segment == 0) {
+        let segment = region.segment;
         let mut ecam = ecam::Ecam::new(&memory, region);
         let scan = pci::scan(&mut ecam, region.start_bus, region.end_bus);
         for p in &scan.problems {
@@ -230,7 +278,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             };
             let mut page = page;
             pci::quiet(&mut page);
-            found.push((f, i, config, page));
+            found.push((segment, f, i, config, page));
         }
     }
     *QUIETED.lock() = (found.len() as u32, granite::time::now());
@@ -243,11 +291,10 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             Err(e) => granite::println!("devmgr: can't release what was kept: {e}"),
         }
     }
-    for (f, i, config, page) in found {
+    for (segment, f, i, config, page) in found {
         let d = &drivers[i];
         let a = f.addr;
-        let id = next_id;
-        next_id += 1;
+        let id = REGISTRY.lock().new_id();
         let plan = drivers::plan(
             &f,
             config,
@@ -260,7 +307,8 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         )
         .map_err(|e| e.0);
         let label = alloc::format!("{:02x}:{:02x}.{}", a.bus, a.device, a.function);
-        add(d, i, label, plan, &host_ep, id, selftest);
+        let path = alloc::format!("pci {segment:04x}:{label}");
+        add(d, i, label, path, plan, &host_ep, id, selftest);
     }
 
     // The devices the firmware's ACPI tables describe (note 0028, section 7): the ACPI service
@@ -270,17 +318,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         Some(Ok(listed)) => {
             if let (Some(io), Some(lines)) = (&io_ports, &lines) {
                 for d in &listed {
-                    acpi_device(
-                        d,
-                        &listed,
-                        &drivers,
-                        &manifests,
-                        io,
-                        lines,
-                        &host_ep,
-                        &mut next_id,
-                        selftest,
-                    );
+                    acpi_device(d, &listed, &drivers, &manifests, io, lines, &host_ep, selftest);
                 }
             }
         }
@@ -302,7 +340,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                  display driver."
             );
         } else if let Some(i) = choose(&manifests, &Target::Legacy(Legacy::Framebuffer)) {
-            let id = next_id;
+            let id = REGISTRY.lock().new_id();
             granite::println!(
                 "devmgr: framebuffer ({}x{}): {}.",
                 screen.width,
@@ -311,7 +349,8 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             );
             let plan =
                 drivers::plan_framebuffer(screen, &memory, log_control.as_ref()).map_err(|e| e.0);
-            add(&drivers[i], i, String::from("fb0"), plan, &host_ep, id, selftest);
+            let path = String::from("framebuffer 0");
+            add(&drivers[i], i, String::from("fb0"), path, plan, &host_ep, id, selftest);
         } else {
             granite::println!("devmgr: framebuffer: no driver.");
         }
@@ -329,10 +368,12 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
 }
 
 /// Starts a driver for a device whose plan is `plan`, and lists the device.
+#[allow(clippy::too_many_arguments)]
 fn add(
     d: &drivers::Driver<'_>,
     driver: usize,
     label: String,
+    path: String,
     plan: Result<drivers::Plan, String>,
     host_ep: &Endpoint,
     id: u32,
@@ -350,7 +391,8 @@ fn add(
             (DeviceState::Disabled, None, None)
         }
     };
-    REGISTRY.lock().devices.push(Entry {
+    let mut g = REGISTRY.lock();
+    g.devices.push(Entry {
         id,
         name: d.name.clone(),
         class: d.manifest.class,
@@ -358,6 +400,12 @@ fn add(
         restarts: 0,
         service: None,
         process,
+        parent: 0,
+        place: String::new(),
+        path: clip(path, MAX_PATH),
+        product: String::new(),
+        serial: String::new(),
+        declined: false,
         plan,
         driver,
         label,
@@ -365,6 +413,19 @@ fn add(
         due: None,
         started_at: supervise::now_ms(),
     });
+    g.changed();
+}
+
+/// `s`, cut to at most `max` bytes at a character boundary.
+fn clip(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
 }
 
 /// Every device the ACPI service lists.
@@ -399,7 +460,6 @@ fn acpi_device(
     io: &IoPorts,
     lines: &Interrupts,
     host_ep: &Endpoint,
-    next_id: &mut u32,
     selftest: bool,
 ) {
     let ids = || core::iter::once(&d.hid).chain(d.compatible.iter());
@@ -430,13 +490,13 @@ fn acpi_device(
         }
         plan => {
             granite::println!("devmgr: {label} ({}, {}): {}.", d.path, d.hid, drivers[i].name);
-            let id = *next_id;
-            *next_id += 1;
+            let id = REGISTRY.lock().new_id();
             let plan = plan.map_err(|e| match e {
                 drivers::LegacyError::Other(e) => e.0,
                 drivers::LegacyError::KernelsPorts => String::from("the kernel's ports"),
             });
-            add(&drivers[i], i, label, plan, host_ep, id, selftest);
+            let path = alloc::format!("acpi {}", d.path);
+            add(&drivers[i], i, label, path, plan, host_ep, id, selftest);
         }
     }
 }
@@ -476,45 +536,78 @@ impl Service for Public {
 }
 
 impl devices::Server for Public {
-    fn list(&mut self, reply: devices::list::Reply) {
-        let infos: Vec<DeviceInfo> = REGISTRY
-            .lock()
-            .devices
-            .iter()
-            .take(MAX_LISTED)
-            .map(|e| DeviceInfo {
-                id: e.id,
-                kind: drivers::device_class(e.class),
-                state: e.state,
-                name: e.name.clone(),
-                restarts: e.restarts,
-            })
-            .collect();
-        answered(reply.ok(&infos));
+    fn list(&mut self, first: u32, reply: devices::list::Reply) {
+        let (infos, next) = {
+            let g = REGISTRY.lock();
+            let mut all: Vec<&Entry> = g.devices.iter().filter(|e| e.id >= first).collect();
+            all.sort_by_key(|e| e.id);
+            let next = all.get(MAX_LISTED).map(|e| e.id);
+            let infos: Vec<DeviceInfo> = all.iter().take(MAX_LISTED).map(|e| info(e)).collect();
+            (infos, next)
+        };
+        answered(reply.ok(&infos, next));
     }
 
     fn open(&mut self, id: u32, reply: devices::open::Reply) {
         let result = {
             let g = REGISTRY.lock();
-            match g.devices.iter().find(|e| e.id == id) {
+            let find = |id: u32| g.devices.iter().find(|e| e.id == id);
+            match find(id) {
                 None => Err(DevicesError::NoSuchDevice),
                 Some(e) if e.state == DeviceState::Disabled => Err(DevicesError::Disabled),
-                // A driver that has ended but hasn't been noticed yet is not ready either.
-                Some(e) if !e.process.as_ref().is_some_and(supervise::alive) => {
-                    Err(DevicesError::NotReady)
+                // A controller's driver is the device manager's to talk to; its children are
+                // what clients open.
+                Some(e) if e.class == Class::Controller => Err(DevicesError::NotAllowed),
+                Some(e) if e.declined => Err(DevicesError::NoSuchDevice),
+                Some(e) => {
+                    // The process serving it: its own, or for a child its parent's. One that
+                    // has ended but hasn't been noticed yet is not ready either.
+                    let owner = if e.parent == 0 { Some(e) } else { find(e.parent) };
+                    let alive =
+                        owner.and_then(|o| o.process.as_ref()).is_some_and(supervise::alive);
+                    match (&e.service, e.state) {
+                        (Some(h), DeviceState::Running) if alive => h
+                            .duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE)
+                            .map_err(|_| DevicesError::NotReady),
+                        _ => Err(DevicesError::NotReady),
+                    }
                 }
-                Some(e) => match (&e.service, e.state) {
-                    (Some(h), DeviceState::Running) => h
-                        .duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE)
-                        .map_err(|_| DevicesError::NotReady),
-                    _ => Err(DevicesError::NotReady),
-                },
             }
         };
         answered(match result {
             Ok(h) => reply.ok(h),
             Err(e) => reply.err(e),
         });
+    }
+
+    fn watch(&mut self, note: Notification, bits: u64, reply: devices::watch::Reply) {
+        let badge = reply.badge();
+        {
+            let mut g = REGISTRY.lock();
+            if badge != 0 {
+                g.watchers.retain(|(b, _, _)| *b != badge);
+            }
+            if g.watchers.len() >= MAX_WATCHERS {
+                g.watchers.remove(0);
+            }
+            g.watchers.push((badge, note, bits));
+        }
+        answered(reply.ok());
+    }
+}
+
+/// What `pbr.devices` says about a device.
+fn info(e: &Entry) -> DeviceInfo {
+    DeviceInfo {
+        id: e.id,
+        kind: if e.declined { DeviceClass::None } else { drivers::device_class(e.class) },
+        state: if e.declined { DeviceState::Unclaimed } else { e.state },
+        name: e.name.clone(),
+        restarts: e.restarts,
+        parent: e.parent,
+        path: e.path.clone(),
+        product: e.product.clone(),
+        serial: e.serial.clone(),
     }
 }
 
@@ -564,9 +657,10 @@ impl host::Server for Host {
         let sound = granite::interface::check_kind(&service, kind::ENDPOINT, true).is_ok();
         let result = {
             let mut g = REGISTRY.lock();
-            match g.devices.iter_mut().find(|e| e.id == id) {
+            let r = match g.devices.iter_mut().find(|e| e.id == id) {
                 Some(e)
                     if sound
+                        && !e.declined
                         && matches!(e.state, DeviceState::Starting | DeviceState::Restarting) =>
                 {
                     e.service = Some(service);
@@ -579,11 +673,138 @@ impl host::Server for Host {
                     Ok(())
                 }
                 _ => Err(HostError::BadState),
+            };
+            if r.is_ok() {
+                // Its children are running with it. One it had before a restart and didn't
+                // list again has gone (a disk taken out while the driver was down).
+                for c in g.children_of(id) {
+                    if c.service.is_some() {
+                        c.state = DeviceState::Running;
+                    }
+                }
+                g.devices.retain(|e| e.parent != id || e.service.is_some());
+                g.changed();
             }
+            r
         };
         answered(match result {
             Ok(()) => reply.ok(),
             Err(e) => reply.err(e),
         });
     }
+
+    fn child(
+        &mut self,
+        class: ChildClass,
+        place: String,
+        product: String,
+        serial: String,
+        service: Handle,
+        reply: host::child::Reply,
+    ) {
+        let parent = reply.badge() as u32;
+        let class = match class {
+            ChildClass::Block => Some(Class::Block),
+            ChildClass::Input => Some(Class::Input),
+            ChildClass::Serial => Some(Class::Serial),
+            ChildClass::Display => Some(Class::Display),
+            _ => None,
+        };
+        let sound = granite::interface::check_kind(&service, kind::ENDPOINT, true).is_ok();
+        let result = match class {
+            Some(class) if sound && !place.is_empty() => {
+                child(parent, class, place, product, serial, service)
+            }
+            _ => Err(HostError::BadArgument),
+        };
+        answered(match result {
+            Ok(id) => reply.ok(id),
+            Err(e) => reply.err(e),
+        });
+    }
+
+    fn decline(&mut self, reason: String, reply: host::decline::Reply) {
+        let id = reply.badge() as u32;
+        let result = {
+            let mut g = REGISTRY.lock();
+            let r = match g.devices.iter_mut().find(|e| e.id == id && e.parent == 0) {
+                Some(e) if matches!(e.state, DeviceState::Starting | DeviceState::Restarting) => {
+                    granite::println!("devmgr: {} declined {}: {reason}", e.name, e.path);
+                    e.declined = true;
+                    Ok(())
+                }
+                _ => Err(HostError::BadState),
+            };
+            if r.is_ok() {
+                g.devices.retain(|e| e.parent != id);
+                g.changed();
+            }
+            r
+        };
+        answered(match result {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.err(e),
+        });
+    }
+}
+
+/// Lists a device that driver `parent` serves itself (note 0030, section 4). A child it had
+/// before a restart, at the same place with the same serial number, keeps its id.
+fn child(
+    parent: u32,
+    class: Class,
+    place: String,
+    product: String,
+    serial: String,
+    service: Handle,
+) -> Result<u32, HostError> {
+    let mut g = REGISTRY.lock();
+    let Some(p) = g.devices.iter().find(|e| e.id == parent && e.parent == 0) else {
+        return Err(HostError::BadState);
+    };
+    if p.declined || !matches!(p.state, DeviceState::Starting | DeviceState::Restarting) {
+        return Err(HostError::BadState);
+    }
+    let (name, path, driver) = (p.name.clone(), alloc::format!("{} {place}", p.path), p.driver);
+    let (state, restarts) = (p.state, p.restarts);
+    // Listed already since this start: a place given twice.
+    if g.devices.iter().any(|e| e.parent == parent && e.place == place && e.service.is_some()) {
+        return Err(HostError::TooMany);
+    }
+    if let Some(old) = g
+        .children_of(parent)
+        .find(|e| e.service.is_none() && e.place == place && e.serial == serial)
+    {
+        old.service = Some(service);
+        old.product = clip(product, MAX_PATH);
+        old.restarts = restarts;
+        return Ok(old.id);
+    }
+    if g.devices.iter().filter(|e| e.parent == parent).count() >= MAX_CHILDREN {
+        return Err(HostError::TooMany);
+    }
+    let id = g.new_id();
+    g.devices.push(Entry {
+        id,
+        name,
+        class,
+        state,
+        restarts,
+        service: Some(service),
+        process: None,
+        parent,
+        place,
+        path: clip(path, MAX_PATH),
+        product: clip(product, MAX_PATH),
+        serial: clip(serial, MAX_PATH),
+        declined: false,
+        plan: None,
+        driver,
+        label: String::new(),
+        history: History::new(),
+        due: None,
+        started_at: supervise::now_ms(),
+    });
+    g.changed();
+    Ok(id)
 }

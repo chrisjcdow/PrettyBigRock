@@ -273,7 +273,7 @@ pub fn run(s: &Storage, devmgr: &Devmgr) -> Result<String, String> {
     // A disk driver crashing underneath: the volume's user sees nothing. Writing and flushing
     // reach the new driver, and reads of sectors never read before come from it.
     let restarts = |id| -> Result<u32, String> {
-        let l = devmgr.client.list().map_err(|e| format!("listing devices: {e}"))?;
+        let l = devmgr.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
         l.iter().find(|x| x.id == id).map(|x| x.restarts).ok_or_else(|| format!("no device {id}"))
     };
     let was = restarts(data_v.disk)?;

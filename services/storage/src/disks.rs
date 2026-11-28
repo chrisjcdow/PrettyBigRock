@@ -123,7 +123,7 @@ impl Disks {
     pub fn find(&mut self) {
         let end = time::after_ms(30_000);
         loop {
-            let list = match self.with_devices(|d| d.list()) {
+            let list = match self.with_devices(|d| d.list_all()) {
                 Ok(l) => l,
                 Err(e) => {
                     granite::println!("storage: can't list devices: {e}");
@@ -141,7 +141,8 @@ impl Disks {
                         waiting = true;
                         continue;
                     }
-                    DeviceState::Disabled => continue,
+                    // Given up on, unclaimed, or a state newer than this program.
+                    _ => continue,
                 }
                 match self.connect(d.id) {
                     Ok(client) => self.add(d.id, &d.name, client),

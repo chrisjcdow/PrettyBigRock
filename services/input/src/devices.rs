@@ -278,7 +278,7 @@ impl Devices {
             return;
         }
         let listed = match &self.devmgr {
-            Some(client) => client.list(),
+            Some(client) => client.list_all(),
             None => return,
         };
         let list = match listed {

@@ -150,7 +150,7 @@ pub fn run(d: &Devmgr, inputs: &Inputs) -> Result<String, String> {
 fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
     let end = time::after_ms(WAIT_MS);
     let list = loop {
-        let list = d.client.list().map_err(|e| format!("listing devices: {e}"))?;
+        let list = d.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
         if list.iter().all(|x| matches!(x.state, DeviceState::Running | DeviceState::Disabled)) {
             break list;
         }

@@ -42,7 +42,7 @@ fn ms_since(t0: u64) -> u64 {
 }
 
 fn info_of(d: &Devmgr, id: u32) -> Result<DeviceInfo, String> {
-    let list = d.client.list().map_err(|e| format!("listing devices: {e}"))?;
+    let list = d.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
     list.into_iter().find(|x| x.id == id).ok_or_else(|| format!("device {id} isn't listed"))
 }
 
@@ -250,14 +250,16 @@ impl Bystander {
 /// Opens every driver that isn't a disk.
 fn bystanders(d: &Devmgr) -> Result<Vec<Bystander>, String> {
     let mut v = Vec::new();
-    let list = d.client.list().map_err(|e| format!("listing devices: {e}"))?;
-    for dev in list.iter().filter(|x| x.kind != DeviceClass::Block) {
+    let list = d.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
+    // (Disks are left out, and controllers, which only the device manager may open.)
+    let wanted = |k| matches!(k, DeviceClass::Display | DeviceClass::Input | DeviceClass::Serial);
+    for dev in list.iter().filter(|x| wanted(x.kind)) {
         let ep = Endpoint(d.client.open(dev.id).map_err(|e| format!("opening {}: {e}", dev.name))?);
         v.push(match dev.kind {
             DeviceClass::Display => Bystander::Display(display::Client::new(ep)),
             DeviceClass::Input => Bystander::Input(input::Client::new(ep)),
             DeviceClass::Serial => Bystander::Serial(serial::Client::new(ep)),
-            DeviceClass::Block => continue,
+            _ => continue,
         });
     }
     Ok(v)

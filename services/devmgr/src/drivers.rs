@@ -68,6 +68,7 @@ pub fn device_class(c: Class) -> pbr_interfaces::pbr_devices::DeviceClass {
         Class::Input => DeviceClass::Input,
         Class::Serial => DeviceClass::Serial,
         Class::Display => DeviceClass::Display,
+        Class::Controller => DeviceClass::Controller,
     }
 }
 
@@ -182,9 +183,11 @@ pub fn plan(
     record.interrupt_count = msis.len() as u8;
 
     // Makes a piece of DMA memory, has the supervisor keep a copy, and finds its bus address
-    // (the address the device uses for it).
-    let make = |size: u64| -> Result<(Memory, u64), PlanError> {
-        let mem = config.create_dma(size, 0).map_err(err("making DMA memory"))?;
+    // (the address the device uses for it). `low` asks for memory below 4 GiB, for a device
+    // that can't reach further (`dma SIZE low`).
+    let make = |size: u64, low: bool| -> Result<(Memory, u64), PlanError> {
+        let flags = if low { granite::device::BELOW_4G } else { 0 };
+        let mem = config.create_dma(size, flags).map_err(err("making DMA memory"))?;
         let bus = bus_address(&mem, &config, 0).map_err(err("finding the DMA memory's address"))?;
         if let Some(k) = keeper {
             // Any rights will do to keep it alive; it has to be transferable to be sent.
@@ -197,7 +200,7 @@ pub fn plan(
         Ok((mem, bus))
     };
     let (dma, dma_root) = if m.dma != 0 {
-        let (root, bus) = make(m.dma)?;
+        let (root, bus) = make(m.dma, m.dma_low)?;
         (record.dma_bus, record.dma_size) = (bus, m.dma);
         let share = root.0.duplicate(rights::ALL).map_err(err("copying DMA memory"))?;
         (Some(Memory(share)), Some(root))
@@ -207,7 +210,7 @@ pub fn plan(
     let mut buffers = Vec::new();
     let (count, each) = m.buffers;
     for i in 0..(count as usize).min(MAX_BUFFERS) {
-        let (mem, bus) = make(each)?;
+        let (mem, bus) = make(each, false)?;
         record.buffers[i] = (bus, each);
         buffers.push(mem);
     }
