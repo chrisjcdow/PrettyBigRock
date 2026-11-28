@@ -158,6 +158,9 @@ struct System {
     volume: u32,
     in_memory: bool,
     root: file::Client,
+    /// The volume's identity (`pbr.storage`'s, note 0030, section 5), so that the same volume
+    /// is chosen again after the storage service restarts, whatever order it lists them in.
+    identity: String,
 }
 
 /// A user's session.
@@ -258,7 +261,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     endpoint.bind(&ended).map_err(|e| format!("binding a notification: {e}"))?;
 
     granite::println!("users: looking for the system volume.");
-    let (system, users) = find_system(&storage, ignore_system)?;
+    let (system, users) = find_system(&storage, ignore_system, "")?;
     let console_user = users.iter().find(|u| u.kind == Kind::Admin).map(|u| u.name.clone());
     let mut s = Service {
         endpoint,
@@ -490,12 +493,22 @@ fn open_ready(storage: &storage::Client, id: u32) -> Result<file::Client, String
     }
 }
 
-/// Finds the system volume and its users, or sets up a volume in memory.
-fn find_system(storage: &storage::Client, ignore: bool) -> Result<(System, Vec<User>), String> {
+/// Finds the system volume and its users, or sets up a volume in memory. The volume with
+/// identity `again` (the one used before the storage service restarted) is looked at first.
+fn find_system(
+    storage: &storage::Client,
+    ignore: bool,
+    again: &str,
+) -> Result<(System, Vec<User>), String> {
     let list = settled(storage)?;
-    let candidates = list.iter().filter(|v| {
-        !ignore && v.filesystem == storage::Filesystem::RockFs && v.state == VolumeState::Ready
-    });
+    let mut candidates: Vec<&storage::VolumeInfo> = list
+        .iter()
+        .filter(|v| {
+            !ignore && v.filesystem == storage::Filesystem::RockFs && v.state == VolumeState::Ready
+        })
+        .collect();
+    // `sort_by_key` keeps the list's order otherwise (it is a stable sort).
+    candidates.sort_by_key(|v| again.is_empty() || v.identity != again);
     for v in candidates {
         let Ok(root) = open_ready(storage, v.id) else { continue };
         match read_file(&root, "System/users.txt", users_txt::MAX_SIZE) {
@@ -508,17 +521,31 @@ fn find_system(storage: &storage::Client, ignore: bool) -> Result<(System, Vec<U
                     );
                     // The storage service is told, so that its disk may be written even if it
                     // is inside the machine (note 0030, sections 6 and 7). A volume it was
-                    // serving read-only is started again writable, and opened afresh.
-                    storage
-                        .system_volume(v.id)
-                        .map_err(|e| format!("making \"{}\" the system volume: {e}", v.label))?;
+                    // serving read-only is started again writable, and opened afresh. If
+                    // another disk is already the system's (this service has restarted, and
+                    // the storage service hasn't), this isn't the system volume: on to the next.
+                    match storage.system_volume(v.id) {
+                        Ok(()) => {}
+                        Err(CallError::Service(StorageError::Unsupported)) => {
+                            granite::println!(
+                                "users: \"{}\" has users, but the system volume is on another \
+                                 disk.",
+                                v.label
+                            );
+                            continue;
+                        }
+                        Err(e) => {
+                            return Err(format!("making \"{}\" the system volume: {e}", v.label));
+                        }
+                    }
                     let root = if v.access == storage::Access::OtherDisk {
                         drop(root);
                         open_ready(storage, v.id)?
                     } else {
                         root
                     };
-                    let system = System { volume: v.id, in_memory: false, root };
+                    let identity = v.identity.clone();
+                    let system = System { volume: v.id, in_memory: false, root, identity };
                     return Ok((system, users));
                 }
                 Err((e, line)) => {
@@ -542,7 +569,7 @@ fn find_system(storage: &storage::Client, ignore: bool) -> Result<(System, Vec<U
     granite::println!(
         "There's no system disk, so your files are kept in memory and are gone after a restart."
     );
-    Ok((System { volume: id, in_memory: true, root }, users))
+    Ok((System { volume: id, in_memory: true, root, identity: String::new() }, users))
 }
 
 // ------------------------------------------------------------------------------------------
@@ -990,12 +1017,13 @@ impl Service {
         logged.extend(self.pending.drain(..).map(|p| (p.user, p.history)));
         let end = time::after_ms(60_000);
         let mut find_storage_again = storage_gone;
+        let again = self.system.identity.clone();
         loop {
             let found = (|| {
                 if find_storage_again {
                     self.storage = find_storage(&self.parent)?;
                 }
-                find_system(&self.storage, self.ignore_system)
+                find_system(&self.storage, self.ignore_system, &again)
             })();
             match found {
                 Ok((system, users)) => {
