@@ -185,7 +185,8 @@ Progress (stages in note 0031, section 5): stage 1a (the stick image, Roxy's fir
 done 26 November 2026; stage 1b (kernel interface 1.4: KPTI, MDS and L1TF, microcode, shared
 lines, the boot partition, `console=`, the lock-order checker) done 27 November; stage 2
 (ACPI: our own AML interpreter, the ACPI service, legacy devices and power off through it, the
-power button) done 28 November (CI and Stress passed).
+power button) done 28 November (CI and Stress passed); stage 3 (AHCI, `pbr.devices` version 2,
+which disks are written, the foreign disk test) done 28 November (CI passed).
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.

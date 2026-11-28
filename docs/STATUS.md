@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 28 November 2026 (M7 stage 2). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 28 November 2026 (M7 stage 3). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -98,10 +98,32 @@ tables are compared. Rebuild QEMU's tables with `cargo xtask acpidump` after cha
 boot tests start QEMU. Wired lines for PCI functions without MSI (the device manager's `route`
 then `interrupt_configure`) come with EHCI in stage 4.
 
-**Next**: stage 3 (AHCI and which disks are
-written, note 0030) or stage 4; a Roxy visit when the serial cable and adapter arrive, to see
-the microcode update, KPTI's cost, COM2's log, the ACPI service's summary against Linux's,
-PS/2 found through AML and the power button turning Roxy off.
+**Stage 3 (AHCI and which disks are written, note 0030, sections 4 to 6), 28 November**,
+done; every boot passed locally (x86-64 under KVM, ARM64 emulated) and CI passed on `753e319`:
+- `5e35326` `pbr.devices` version 2 (brought forward from stage 4: pages of 16, `watch`,
+  `parent`, `path`, `product`, `serial`, the `Controller` class) and `pbr.driver.host`'s
+  `child` and `decline`; plain MSI in `lib/devices`; manifests' `dma SIZE low`;
+- `9524c99` `lib/ahci`, against a fake controller that lies, stalls and fails (18 tests);
+- `941e60c` a BAR smaller than a page given its page when nothing else is in it (Intel's AHCI
+  registers are 2 KiB; EHCI's 1 KiB will need it too);
+- `6b02e0e` `pbr.storage` version 2: `Access` (internal disks read-only unless the system is on
+  them; USB and virtio writable), `pbr.block.details` with its `Bus`, `system_volume`;
+- `6b4bb2a` `drivers/ahci`, each disk listed as the controller's child;
+- `244fd61` the foreign disk on the Roxy-like configuration's AHCI port 2, compared byte for
+  byte after every boot; ARM64 EL1's system disk on an `ich9-ahci`;
+- `26a39d8`, `36e44e1`, `753e319` the system volume found again by identity after restarts,
+  and the self-tests' fixes.
+
+Working notes: q35's plain `-drive` is an IDE disk on the built-in AHCI controller's port 0, so
+the x86-64 boot disk is listed (as `OtherDisk`) and has a FAT32 server; the storage service's
+budget is 176 MiB for it. After the storage service restarts, an internal system disk is
+read-only until the users service names it again (note 0030, Changes).
+
+**Next**: stage 4 (USB: `lib/usb`, `drivers/ehci`, hubs; note 0029), which also brings wired
+lines for PCI functions without MSI; a Roxy visit when the serial cable and adapter arrive, to
+see the microcode update, KPTI's cost, COM2's log, the ACPI service's summary against Linux's,
+PS/2 found through AML, the power button turning Roxy off, and now the AHCI driver's list of
+Roxy's ports (with its disks disconnected, as always).
 
 ## M6 (the desktop, 2.0 alpha): stages 0 to 9, 10a and the review built
 

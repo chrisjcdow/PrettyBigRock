@@ -1524,3 +1524,4 @@ The Roxy-like configuration's foreign disk came out of the self-test boot unchan
 EL1, after the supervision test crashed the storage service, the users service chose another
 volume with users on it, since the disks were listed in a new order (AHCI's after every PCI
 device); it now looks first for the volume with the identity it had.
+CI passed on `753e319`. (Stage 3 has no Stress run of its own: note 0031, section 5.)
