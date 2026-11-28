@@ -21,6 +21,7 @@ use granite::interface::CallError;
 use granite::process::Process;
 use granite::time;
 use pbr_interfaces::pbr_block::{self as block, BlockError};
+use pbr_interfaces::pbr_devices::{DeviceClass, DevicesError};
 use pbr_interfaces::pbr_file::{self as file, FileRights, NodeKind};
 use pbr_interfaces::pbr_storage::{
     self as storage, Filesystem, StorageError, VolumeInfo, VolumeState,
@@ -169,6 +170,11 @@ pub fn run(s: &Storage, devmgr: &Devmgr) -> Result<String, String> {
     }
     // Every RockFS volume gets its own server, which mounts it and says it's ready.
     ready(s, &[data_v.id, home.id])?;
+    // `Home` holds the system volume, as the users service will find (it says so through
+    // `system_volume`, which this test does first): from then on its disk may be written even
+    // if it is inside the machine (ARM64's is on AHCI, note 0031, section 3).
+    let ahci = ahci(s, devmgr, &list, home)?;
+    let list = s.admin.list().map_err(|e| format!("listing volumes: {e}"))?;
 
     // A volume's capability: its sector 0 is the volume's first sector, and nothing past its
     // end can be reached.
@@ -291,5 +297,113 @@ pub fn run(s: &Storage, devmgr: &Devmgr) -> Result<String, String> {
     if restarts(data_v.disk)? != was + 1 {
         return Err("the disk's driver wasn't restarted exactly once".into());
     }
-    Ok(format!("{} volumes, volumes in memory, a driver crash", list.len()))
+    Ok(format!("{} volumes, volumes in memory, a driver crash{ahci}", list.len()))
+}
+
+/// The disks on AHCI (note 0030, sections 4 and 6; note 0031, section 3), wherever the
+/// configuration has them: the foreign disk, which is listed as another disk, read and never
+/// written; or the disk with the system volume, which becomes writable once it is named the
+/// system's. Every configuration makes `home` the system volume. Returns what was tested, to
+/// add to the summary.
+fn ahci(
+    s: &Storage,
+    devmgr: &Devmgr,
+    list: &[VolumeInfo],
+    home: &VolumeInfo,
+) -> Result<String, String> {
+    let devices = devmgr.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
+    let controller = devices.iter().find(|d| d.name == "ahci");
+    let on_ahci = |disk: u32| {
+        controller.is_some_and(|c| devices.iter().any(|d| d.id == disk && d.parent == c.id))
+    };
+    // A controller can't be opened: only the device manager talks to its driver.
+    if let Some(c) = controller {
+        if c.kind != DeviceClass::Controller || !c.path.starts_with("pci ") {
+            return Err(format!("the AHCI controller is listed as {c:?}"));
+        }
+        match devmgr.client.open(c.id) {
+            Err(CallError::Service(DevicesError::NotAllowed)) => {}
+            other => return Err(format!("opening the AHCI controller: {other:?}")),
+        }
+    }
+
+    // The system volume.
+    let was = home.access;
+    if on_ahci(home.disk) != (was == storage::Access::OtherDisk) {
+        return Err(format!("Home is listed as {home:?}"));
+    }
+    s.admin.system_volume(home.id).map_err(|e| format!("making Home the system volume: {e}"))?;
+    if !matches!(
+        s.admin.system_volume(home.id + 1000),
+        Err(CallError::Service(StorageError::NoSuchVolume))
+    ) {
+        return Err("naming a volume that doesn't exist wasn't refused".into());
+    }
+    ready(s, &[home.id])?;
+    let now = s.admin.list().map_err(|e| format!("listing volumes: {e}"))?;
+    let home = now.iter().find(|v| v.id == home.id).ok_or("Home has gone")?;
+    if home.access != storage::Access::Writable || !home.identity.starts_with("gpt 7B2E5C10-") {
+        return Err(format!("Home, the system volume, is listed as {home:?}"));
+    }
+    // Only one disk is the system's.
+    if let Some(other) = now.iter().find(|v| v.disk != home.disk && !v.in_memory) {
+        match s.admin.system_volume(other.id) {
+            Err(CallError::Service(StorageError::Unsupported)) => {}
+            r => return Err(format!("a second system disk wasn't refused: {r:?}")),
+        }
+    }
+    let mut tested = String::new();
+    if on_ahci(home.disk) {
+        tested.push_str(", the system disk on AHCI");
+    }
+
+    // The foreign disk: everything on it is listed as another disk's, served read-only, and
+    // refuses writes; the runner checks afterwards that not one byte of it changed.
+    let foreign: Vec<&VolumeInfo> =
+        list.iter().filter(|v| on_ahci(v.disk) && v.disk != home.disk).collect();
+    if foreign.is_empty() {
+        return Ok(tested);
+    }
+    let theirs = find(list, Filesystem::RockFs, "Theirs", 1, 4 * MIB)?;
+    let photos = find(list, Filesystem::Fat32, "PHOTOS", 2, 34 * MIB)?;
+    let other = find(list, Filesystem::Other, "", 3, 2 * MIB)?;
+    for v in [theirs, photos, other] {
+        let device =
+            devices.iter().find(|d| d.id == v.disk).ok_or("the foreign disk isn't listed")?;
+        if v.access != storage::Access::OtherDisk
+            || v.usb
+            || v.disk_name != "QEMU HARDDISK"
+            || !v.identity.starts_with("gpt F0E1D2C")
+            || !device.path.starts_with("pci 0000:00:1f.2 port ")
+        {
+            return Err(format!("a foreign volume is listed as {v:?}, on {device:?}"));
+        }
+    }
+    ready(s, &[theirs.id, photos.id])?;
+    for (v, label, filesystem) in [(theirs, "Theirs", "RockFS"), (photos, "PHOTOS", "FAT32")] {
+        let mut root = file::Client::new(Endpoint(
+            s.admin.open(v.id).map_err(|e| format!("opening {label}: {e}"))?,
+        ));
+        root.set_timeout_ms(30_000);
+        let space = root.space().map_err(|e| format!("{label}'s space: {e}"))?;
+        if space.label != label || space.filesystem != filesystem {
+            return Err(format!("{label} says it is {space:?}"));
+        }
+        let made = root.create("mine.txt", NodeKind::File, FileRights::READ);
+        if made.is_ok() {
+            return Err(format!("a file could be made on {label}"));
+        }
+    }
+    let b = volume(s, theirs.id)?;
+    let first = read(&b, 0, 1)?;
+    refused("writing to the foreign disk", b.write(0, &first), BlockError::ReadOnly)?;
+    match s.admin.check(theirs.id, true) {
+        Err(CallError::Service(StorageError::ReadOnly)) => {}
+        r => return Err(format!("repairing a foreign volume wasn't refused: {r:?}")),
+    }
+    // A RockFS volume not shut down cleanly can still be checked read-only: it reports, and
+    // repairs nothing.
+    s.admin.check(theirs.id, false).map_err(|e| format!("checking Theirs: {e}"))?;
+    ready(s, &[theirs.id])?;
+    Ok(format!("{tested}, the foreign disk left alone"))
 }

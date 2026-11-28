@@ -107,7 +107,8 @@ impl Kind {
     /// virtio-gpu, or the framebuffer driver's allowance of 40 MiB; note 0020) twice over,
     /// since a driver being restarted is given its budget before the old one's is back; the
     /// storage service's its 16 MiB cache, volumes in memory and 8 MiB for each filesystem
-    /// server (with room to start one again while the one it replaces still holds its own);
+    /// server (with room to start one again while the one it replaces still holds its own;
+    /// from M7 the AHCI disks' volumes have servers too, read-only ones included);
     /// the users service's three sessions of 96 MiB at once, and its own. The console's holds
     /// its text grid and its threads (the buffer it draws in is the display driver's memory).
     /// The input service's holds its layouts, a thread for each device and the consumer's
@@ -120,7 +121,7 @@ impl Kind {
         const MIB: u64 = 1024 * 1024;
         match self {
             Kind::Devmgr => 192 * MIB,
-            Kind::Storage => 144 * MIB,
+            Kind::Storage => 176 * MIB,
             Kind::Users => 320 * MIB,
             Kind::Console => 8 * MIB,
             Kind::Input => 8 * MIB,

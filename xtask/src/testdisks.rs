@@ -192,6 +192,94 @@ pub fn gpt_disk(path: &Path) -> Result<(), String> {
     system_volume(path)
 }
 
+/// Where the foreign disk's volumes are (note 0031, section 3): (start, sectors).
+pub const FOREIGN_ROCKFS: (u64, u64) = (MIB, 4 * MIB);
+pub const FOREIGN_FAT: (u64, u64) = (5 * MIB, 34 * MIB);
+pub const FOREIGN_OTHER: (u64, u64) = (39 * MIB, 2 * MIB);
+/// Its file name, and the copy of its bytes it is compared with after each boot.
+pub const FOREIGN_DISK: &str = "test-foreign.img";
+pub const FOREIGN_COPY: &str = "test-foreign.orig";
+
+/// Writes the foreign disk, the stand-in for a disk inside someone else's machine that
+/// PrettyBigRock must not write to (note 0030, section 6; note 0031, section 3): a GPT with a
+/// RockFS volume left as if the power had gone (its "cleanly shut down" mark unset), a FAT32
+/// volume with its "dirty" bit set, and a partition of a kind PrettyBigRock doesn't know,
+/// filled with a pattern, as an NTFS one would be. Every one of those invites a filesystem to
+/// tidy up; the runner checks afterwards that not one byte changed ([`check_foreign`]).
+pub fn foreign_disk(path: &Path) -> Result<(), String> {
+    let total = FOREIGN_OTHER.0 + FOREIGN_OTHER.1 + MIB;
+    let mut disk = vec![0u8; total as usize * SECTOR];
+    image::protective_mbr(&mut disk[..SECTOR], total);
+    let parts: [image::GptPart<'_>; 3] = [
+        (
+            "03971446-6A02-47DC-BB5F-6A7572E5247C", // RockFS
+            "F0E1D2C3-0000-4000-8000-464F5245494E",
+            FOREIGN_ROCKFS.0,
+            FOREIGN_ROCKFS.1,
+            "Theirs",
+        ),
+        (
+            "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", // basic data
+            "F0E1D2C4-0000-4000-8000-464F5245494E",
+            FOREIGN_FAT.0,
+            FOREIGN_FAT.1,
+            "Photos",
+        ),
+        (
+            "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", // basic data, as Windows marks NTFS
+            "F0E1D2C5-0000-4000-8000-464F5245494E",
+            FOREIGN_OTHER.0,
+            FOREIGN_OTHER.1,
+            "Windows",
+        ),
+    ];
+    image::gpt_table(&mut disk, total, &parts);
+    let mut fat = image::fat32_labelled(
+        &[("README.TXT", b"Someone else's photos.\n")],
+        FOREIGN_FAT.0,
+        FOREIGN_FAT.1,
+        b"PHOTOS     ",
+    )?;
+    // The "dirty" bit: bit 27 of FAT entry 1 is set when the volume was unmounted cleanly, so
+    // it is cleared in both copies of the table.
+    let reserved = u16::from_le_bytes([fat[14], fat[15]]) as usize;
+    let fat_sectors = u32::from_le_bytes([fat[36], fat[37], fat[38], fat[39]]) as usize;
+    for copy in 0..2 {
+        let at = (reserved + copy * fat_sectors) * SECTOR + 4;
+        let entry = u32::from_le_bytes([fat[at], fat[at + 1], fat[at + 2], fat[at + 3]]);
+        fat[at..at + 4].copy_from_slice(&(entry & !0x0800_0000).to_le_bytes());
+    }
+    put(&mut disk, FOREIGN_FAT.0, &fat);
+    let other: Vec<u8> = (0..FOREIGN_OTHER.1 as usize * SECTOR).map(|i| (i % 251) as u8).collect();
+    put(&mut disk, FOREIGN_OTHER.0, &other);
+    fs::write(path, &disk).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    rockfs(path, FOREIGN_ROCKFS.0, FOREIGN_ROCKFS.1, "Theirs")?;
+    // The RockFS superblock's `state` (bytes 76 to 79) is 0 once shut down cleanly; 1 says it
+    // was in use. Its checksum (bytes 1020 to 1023) covers it, so that is written again.
+    let mut disk = fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let sb = FOREIGN_ROCKFS.0 as usize * SECTOR;
+    disk[sb + 76..sb + 80].copy_from_slice(&1u32.to_le_bytes());
+    let sum = pbr_crc::crc32(&disk[sb..sb + 1020]);
+    disk[sb + 1020..sb + 1024].copy_from_slice(&sum.to_le_bytes());
+    fs::write(path, &disk).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    fs::write(path.with_file_name(FOREIGN_COPY), &disk)
+        .map_err(|e| format!("writing the foreign disk's copy: {e}"))
+}
+
+/// After a boot: the foreign disk must be exactly as it was made. Names the first sector that
+/// differs.
+pub fn check_foreign(work: &Path) -> Result<(), String> {
+    let now = fs::read(work.join(FOREIGN_DISK)).map_err(|e| format!("the foreign disk: {e}"))?;
+    let was = fs::read(work.join(FOREIGN_COPY)).map_err(|e| format!("its copy: {e}"))?;
+    if now.len() != was.len() {
+        return Err(format!("the foreign disk changed size ({} to {})", was.len(), now.len()));
+    }
+    match now.chunks(SECTOR).zip(was.chunks(SECTOR)).position(|(a, b)| a != b) {
+        None => Ok(()),
+        Some(sector) => Err(format!("the foreign disk was written to: sector {sector} changed")),
+    }
+}
+
 /// The test disks [`make`] made in `work`, as they are now.
 pub fn paths(work: &Path) -> Vec<PathBuf> {
     vec![work.join(MBR_DISK), work.join(GPT_DISK), work.join("test-empty.img")]
@@ -283,6 +371,31 @@ mod tests {
         } else {
             println!("the_test_disks: fsck.fat isn't installed; the FAT32 volumes weren't checked");
         }
+
+        // The foreign disk: its three volumes, the RockFS one marked as not shut down cleanly
+        // (and still sound otherwise: its checksum was written again), and the check that
+        // compares it with its copy.
+        let foreign = dir.join(FOREIGN_DISK);
+        foreign_disk(&foreign).unwrap();
+        let f = scan(&foreign);
+        assert_eq!((f.table, f.problems.clone()), (Table::Gpt, vec![]));
+        assert_eq!(
+            summary(&f),
+            [
+                (1, FOREIGN_ROCKFS.0, FOREIGN_ROCKFS.1, Filesystem::RockFs, "Theirs".into()),
+                (2, FOREIGN_FAT.0, FOREIGN_FAT.1, Filesystem::Fat32, "PHOTOS".into()),
+                (3, FOREIGN_OTHER.0, FOREIGN_OTHER.1, Filesystem::Unknown, String::new()),
+            ]
+        );
+        let bytes = fs::read(&foreign).unwrap();
+        let sb = FOREIGN_ROCKFS.0 as usize * SECTOR;
+        assert_eq!(bytes[sb + 76..sb + 80], 1u32.to_le_bytes(), "RockFS left in use");
+        assert_eq!(check_foreign(&dir), Ok(()));
+        let mut changed = bytes.clone();
+        changed[FOREIGN_FAT.0 as usize * SECTOR + 3 * SECTOR + 7] ^= 1;
+        fs::write(&foreign, &changed).unwrap();
+        let why = check_foreign(&dir).unwrap_err();
+        assert!(why.contains(&format!("sector {}", FOREIGN_FAT.0 + 3)), "{why}");
         let _ = fs::remove_dir_all(&dir);
     }
 

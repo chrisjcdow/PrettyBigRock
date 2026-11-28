@@ -38,6 +38,22 @@ pub struct Config {
     pub expect: &'static [&'static str],
     /// Which screens and pointers it has for the desktop (note 0026, section 6).
     pub screens: Screens,
+    /// What is on an AHCI (SATA) controller (note 0031, section 3).
+    pub ahci: Ahci,
+}
+
+/// The disks a configuration has on an AHCI controller (note 0031, section 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ahci {
+    /// None (x86-64 UEFI and ARM64 EL2).
+    None,
+    /// The foreign disk, on q35's own controller (the Roxy-like configuration): it must come
+    /// out of every boot unchanged.
+    Foreign,
+    /// The test GPT disk, with the system volume, on an `ich9-ahci` added to the machine, in
+    /// place of its virtio attachment (ARM64 EL1): AHCI on the other architecture, and a disk
+    /// written because the system lives there.
+    System,
 }
 
 /// The screens a configuration has (note 0026, section 6): the firmware's (QEMU's standard
@@ -88,6 +104,7 @@ pub const TESTS: &[Config] = &[
             "Restarting",
         ],
         screens: Screens::TwoVirtioGpu,
+        ahci: Ahci::None,
     },
     Config {
         name: "x86-64, BIOS",
@@ -113,6 +130,7 @@ pub const TESTS: &[Config] = &[
             "Self-test passed",
             "Program self-test passed",
             "a block device (2048 sectors, reads, writes and refusals)",
+            "the foreign disk left alone",
             "a driver crashed and restarted",
             "Device self-test passed",
             "Sandbox self-test passed",
@@ -128,6 +146,7 @@ pub const TESTS: &[Config] = &[
             "Restarting",
         ],
         screens: Screens::Firmware,
+        ahci: Ahci::Foreign,
     },
     Config {
         name: "ARM64, UEFI",
@@ -145,6 +164,7 @@ pub const TESTS: &[Config] = &[
             "Self-test passed",
             "Program self-test passed",
             "a block device (2048 sectors, reads, writes and refusals)",
+            "the system disk on AHCI",
             "a driver crashed and restarted",
             "Device self-test passed",
             "Sandbox self-test passed",
@@ -158,6 +178,7 @@ pub const TESTS: &[Config] = &[
             "Restarting",
         ],
         screens: Screens::FirmwareWithTablet,
+        ahci: Ahci::System,
     },
     Config {
         name: "ARM64, UEFI, starting at EL2",
@@ -187,6 +208,7 @@ pub const TESTS: &[Config] = &[
             "Restarting",
         ],
         screens: Screens::TwoVirtioGpu,
+        ahci: Ahci::None,
     },
 ];
 
@@ -424,13 +446,30 @@ pub(crate) fn command_on(
     // can be checked after the boot ([`check_fat`], [`check_shell`]); `make` remakes them for
     // each boot.
     let disks = if fresh { crate::testdisks::make(work)? } else { crate::testdisks::paths(work) };
+    if cfg.ahci == Ahci::System {
+        cmd.args(["-device", "ich9-ahci,id=ahci"]);
+    }
     for (i, disk) in disks.iter().enumerate() {
-        let writable = disk.ends_with(crate::testdisks::MBR_DISK)
-            || disk.ends_with(crate::testdisks::GPT_DISK);
+        let gpt = disk.ends_with(crate::testdisks::GPT_DISK);
+        let writable = disk.ends_with(crate::testdisks::MBR_DISK) || gpt;
         let snapshot = if writable { "" } else { ",snapshot=on" };
         cmd.arg("-drive")
             .arg(format!("if=none,id=storage{i},format=raw,file={}{snapshot}", disk.display()));
-        cmd.arg("-device").arg(format!("virtio-blk-pci,drive=storage{i}"));
+        if gpt && cfg.ahci == Ahci::System {
+            cmd.arg("-device").arg(format!("ide-hd,drive=storage{i},bus=ahci.0"));
+        } else {
+            cmd.arg("-device").arg(format!("virtio-blk-pci,drive=storage{i}"));
+        }
+    }
+    // The foreign disk, on q35's own AHCI controller (at 00:1f.2, as Roxy's is), attached
+    // writable so that a write would show ([`crate::testdisks::check_foreign`]).
+    if cfg.ahci == Ahci::Foreign {
+        let foreign = work.join(crate::testdisks::FOREIGN_DISK);
+        if fresh {
+            crate::testdisks::foreign_disk(&foreign)?;
+        }
+        cmd.arg("-drive").arg(format!("if=none,id=foreign,format=raw,file={}", foreign.display()));
+        cmd.args(["-device", "ide-hd,drive=foreign,bus=ide.2"]);
     }
     let classic = if fresh {
         classic_copy(cfg, work)?

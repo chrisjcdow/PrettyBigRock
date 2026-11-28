@@ -182,10 +182,43 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
     if tablets > 2 {
         return Err(format!("{tablets} tablets, expected at most 2; the list is {list:?}"));
     }
+    // AHCI (note 0031, section 3): q35 always has its controller, with the boot disk on port 0
+    // (QEMU's plain `-drive`) and, on the Roxy-like configuration, the foreign disk on port 2;
+    // ARM64 EL1 has one added, with the test GPT disk moved to it from virtio. Each disk is the
+    // controller's child, at a port on its path.
+    let controllers: Vec<&DeviceInfo> =
+        list.iter().filter(|x| x.kind == DeviceClass::Controller).collect();
+    let ahci_disks = match controllers.as_slice() {
+        [] => 0,
+        [c] => {
+            let disks: Vec<&DeviceInfo> = list.iter().filter(|x| x.parent == c.id).collect();
+            for x in &disks {
+                let place = x.path.strip_prefix(c.path.as_str()).unwrap_or("");
+                if x.kind != DeviceClass::Block
+                    || x.name != "ahci"
+                    || !place.starts_with(" port ")
+                    || x.product.is_empty()
+                {
+                    return Err(format!("an AHCI disk is listed as {x:?}, on {c:?}"));
+                }
+            }
+            disks.len()
+        }
+        _ => return Err(format!("more than one AHCI controller: {list:?}")),
+    };
+    let (want_controllers, want_virtio, want_ahci) = match (x86, ahci_disks) {
+        // The boot disk, and perhaps the foreign disk.
+        (true, n) => (1, 5, n.clamp(1, 2)),
+        // ARM64 EL1: the test GPT disk.
+        (false, 1) => (1, 5, 1),
+        (false, _) => (0, 6, 0),
+    };
     let want = [
+        ("AHCI controllers", controllers.len(), want_controllers),
+        ("AHCI disks", ahci_disks, want_ahci),
         // The test disk and the storage tests' three (M5), and on ARM64 the boot disk too (on
         // x86-64 that is an AHCI disk).
-        ("virtio disks", count(DeviceClass::Block, "virtio-blk"), if x86 { 5 } else { 6 }),
+        ("virtio disks", count(DeviceClass::Block, "virtio-blk"), want_virtio),
         ("virtio input devices", count(DeviceClass::Input, "virtio-input"), 2 + tablets),
         ("PS/2 controllers", count(DeviceClass::Input, "ps2"), usize::from(x86)),
         ("serial ports", count(DeviceClass::Serial, "serial16550"), usize::from(x86)),

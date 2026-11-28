@@ -89,6 +89,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("pbr-fat-server", "fat", "fat"),
     ("pbr-users", "users", "users"),
     ("pbr-sandbox", "sandbox", "sandbox"),
+    ("pbr-driver-ahci", "ahci", "drivers/ahci"),
     ("pbr-driver-framebuffer", "framebuffer", "drivers/framebuffer"),
     ("pbr-driver-ps2", "ps2", "drivers/ps2"),
     ("pbr-driver-serial16550", "serial16550", "drivers/serial16550"),
@@ -120,6 +121,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
 /// Text files in the start-up archive: (name in the archive, path from the repository root).
 /// Drivers' manifests sit beside their programs (note 0011, section 5).
 const ARCHIVE_FILES: &[(&str, &str)] = &[
+    ("drivers/ahci.drv", "drivers/ahci.drv"),
     ("drivers/framebuffer.drv", "drivers/framebuffer.drv"),
     ("drivers/ps2.drv", "drivers/ps2.drv"),
     ("drivers/serial16550.drv", "drivers/serial16550.drv"),
@@ -160,6 +162,7 @@ const PROGRAM_CRATES: &[&str] = &[
     "pbr-display-server",
     "pbr-draw",
     "pbr-driver",
+    "pbr-driver-ahci",
     "pbr-driver-framebuffer",
     "pbr-driver-ps2",
     "pbr-driver-serial16550",
@@ -327,6 +330,7 @@ fn run(args: &[String]) -> Result {
                 } else {
                     qemu::Screens::FirmwareWithTablet
                 },
+                ahci: qemu::Ahci::None,
             };
             qemu::run(&cfg, &img, &work_dir(&root)?)
         }
@@ -934,6 +938,7 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
             .and_then(|_| qemu::check_classic(cfg, &work, host.as_deref()))
             .and_then(|_| qemu::check_fat(&work))
             .and_then(|_| qemu::check_shell(&work))
+            .and_then(|_| after_ahci(cfg, &work))
         {
             Ok(_) => println!("ok"),
             Err(e) => {
@@ -954,12 +959,22 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
     }
 }
 
+/// After a boot of a configuration with the foreign disk: it must be unchanged.
+fn after_ahci(cfg: &qemu::Config, work: &Path) -> Result {
+    match cfg.ahci {
+        qemu::Ahci::Foreign => testdisks::check_foreign(work),
+        _ => Ok(()),
+    }
+}
+
 /// The desktop boot of one configuration (note 0026, section 6), noting a failure.
 fn desktop_boot(cfg: &qemu::Config, imgs: &Images, work: &Path, failed: &mut Vec<String>) {
     use std::io::Write as _;
     print!("desktop test: {} ... ", cfg.name);
     let _ = std::io::stdout().flush();
-    match desktop::test(cfg, &imgs.desktop, &imgs.text, work, BOOT_TEST_LIMIT) {
+    match desktop::test(cfg, &imgs.desktop, &imgs.text, work, BOOT_TEST_LIMIT)
+        .and_then(|_| after_ahci(cfg, work))
+    {
         Ok(_) => println!("ok"),
         Err(e) => {
             println!("FAILED");
