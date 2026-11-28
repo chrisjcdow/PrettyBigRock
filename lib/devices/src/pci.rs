@@ -104,6 +104,30 @@ impl Bar {
     pub fn mappable(&self) -> bool {
         self.kind != BarKind::Io && self.size >= PAGE && self.base.is_multiple_of(PAGE)
     }
+
+    /// The memory a driver is given for this BAR, as (base, size): the BAR itself if it is
+    /// whole pages; for one smaller than a page (an AHCI controller's 2 KiB, EHCI's 1 KiB),
+    /// the page it sits in, but only if no other BAR in `all` (every BAR of every function,
+    /// this one included) touches that page, since the driver could reach whatever else was
+    /// there. The driver finds its registers in the page from the BAR's low bits.
+    pub fn pages(&self, all: &[(u64, u64)]) -> Option<(u64, u64)> {
+        if self.kind == BarKind::Io || self.size == 0 {
+            return None;
+        }
+        if self.mappable() {
+            return Some((self.base, self.size));
+        }
+        let page = self.base & !(PAGE - 1);
+        let end = self.base.checked_add(self.size)?;
+        if self.size >= PAGE || end > page + PAGE {
+            return None; // larger than a page but not aligned, or crossing into the next
+        }
+        let mine = (self.base, self.size);
+        let shared = all.iter().any(|&(base, size)| {
+            (base, size) != mine && base < page + PAGE && base.saturating_add(size) > page
+        });
+        (!shared).then_some((page, PAGE))
+    }
 }
 
 /// Bits of the command register.
@@ -842,5 +866,29 @@ pub(crate) mod tests {
         assert_eq!(c.0[1] & 0xFFFF, 0x0400);
         assert_eq!(c.0[0x40 / 4], 0x0080_5005);
         assert_eq!(c.0[0x50 / 4], 0x4007_0011);
+    }
+
+    #[test]
+    fn a_small_bar_is_given_its_page_only_if_nobody_else_is_in_it() {
+        let bar =
+            |base, size| Bar { index: 5, kind: BarKind::Memory32, prefetchable: false, base, size };
+        let abar = bar(0xF7B0_6000, 0x800);
+        let ehci = bar(0xF7B0_7000, 0x400);
+        let all = [(abar.base, abar.size), (ehci.base, ehci.size), (0xF7B0_8000, 0x1000)];
+        assert_eq!(abar.pages(&all), Some((0xF7B0_6000, 0x1000)));
+        assert_eq!(ehci.pages(&all), Some((0xF7B0_7000, 0x1000)));
+        // A 2 KiB BAR in the top half of its page is fine too.
+        let high = bar(0xF7B0_9800, 0x800);
+        assert_eq!(high.pages(&[(high.base, high.size)]), Some((0xF7B0_9000, 0x1000)));
+        // Another device's registers in the same page: refused.
+        let neighbour = bar(0xF7B0_6800, 0x400);
+        let crowded = [(abar.base, abar.size), (neighbour.base, neighbour.size)];
+        assert_eq!(abar.pages(&crowded), None);
+        assert_eq!(neighbour.pages(&crowded), None);
+        // Whole pages are given as they are; I/O ports never.
+        let big = bar(0xE000_0000, 0x4000);
+        assert_eq!(big.pages(&[]), Some((0xE000_0000, 0x4000)));
+        assert_eq!(Bar { kind: BarKind::Io, ..abar }.pages(&[]), None);
+        assert_eq!(bar(0xE000_0800, 0x2000).pages(&[]), None, "big but not page-aligned");
     }
 }

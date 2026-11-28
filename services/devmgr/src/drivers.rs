@@ -16,7 +16,7 @@ use granite::sys::rights;
 use pbr_archive::Archive;
 use pbr_devices::machine::Screen;
 use pbr_devices::manifest::{Class, Manifest};
-use pbr_devices::pci::{Bar, BarKind, Function};
+use pbr_devices::pci::{BarKind, Function};
 use pbr_devices::record::{Kind, MAX_BARS, MAX_BUFFERS, Message, Record, Screen as Screen2};
 use pbr_driver::{ConfigPage, role};
 use pbr_interfaces::pbr_supervisor as supervisor;
@@ -130,9 +130,17 @@ fn err<E: core::fmt::Display>(what: &str) -> impl FnOnce(E) -> PlanError + '_ {
     move |e| PlanError(format!("{what}: {e}"))
 }
 
-/// The BARs of `f` a driver can be given: memory, whole aligned pages, not enormous.
-fn givable(f: &Function) -> impl Iterator<Item = &Bar> {
-    f.bars.iter().filter(|b| b.kind != BarKind::Io && b.mappable() && b.size <= MAX_BAR)
+/// The BARs of `f` a driver can be given, with the memory it gets for each (base, size):
+/// memory, not enormous, and whole pages or alone in its page ([`pbr_devices::pci::Bar::pages`]). `all` is every
+/// BAR of every function found.
+fn givable<'a>(
+    f: &'a Function,
+    all: &'a [(u64, u64)],
+) -> impl Iterator<Item = (u8, u64, u64)> + 'a {
+    f.bars
+        .iter()
+        .filter(|b| b.kind != BarKind::Io && b.size <= MAX_BAR)
+        .filter_map(|b| b.pages(all).map(|(base, size)| (b.index, base, size)))
 }
 
 /// Gets everything for a driver for PCI function `f`: slices its BARs and configuration
@@ -144,6 +152,7 @@ fn givable(f: &Function) -> impl Iterator<Item = &Bar> {
 #[allow(clippy::too_many_arguments)] // each is a different root capability or its mapping
 pub fn plan(
     f: &Function,
+    all_bars: &[(u64, u64)],
     config: DeviceMemory,
     page: ConfigPage,
     m: &Manifest,
@@ -159,15 +168,15 @@ pub fn plan(
         (f.class, f.subclass, f.prog_if, f.revision);
 
     let mut bars = Vec::new();
-    for b in givable(f) {
-        let idx = usize::from(b.index);
+    for (index, base, size) in givable(f, all_bars) {
+        let idx = usize::from(index);
         if idx >= MAX_BARS {
             continue;
         }
         // Every right, so that the capability can be copied to the driver (now, and again when
         // the driver is restarted); the driver is given only READ, WRITE and MAP.
-        let slice = memory.slice(b.base, b.size, rights::ALL).map_err(err("slicing a BAR"))?;
-        record.bars[idx] = b.size;
+        let slice = memory.slice(base, size, rights::ALL).map_err(err("slicing a BAR"))?;
+        record.bars[idx] = size;
         bars.push((idx, slice));
     }
 

@@ -218,6 +218,9 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let mut found = Vec::new();
     // The memory (BARs) of every PCI device that has a display driver: (base, size).
     let mut display_memory: Vec<(u64, u64)> = Vec::new();
+    // Every memory BAR of every function, so that a BAR smaller than a page is given its page
+    // only if nothing else is in it (`Bar::pages`).
+    let mut all_bars: Vec<(u64, u64)> = Vec::new();
     for region in regions.into_iter().filter(|r| r.segment == 0) {
         let segment = region.segment;
         let mut ecam = ecam::Ecam::new(&memory, region);
@@ -232,6 +235,13 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                 p.kind
             );
         }
+        all_bars.extend(
+            scan.functions
+                .iter()
+                .flat_map(|f| f.bars.iter())
+                .filter(|b| b.kind != pci::BarKind::Io)
+                .map(|b| (b.base, b.size)),
+        );
         for f in scan.functions {
             if f.class == 6 {
                 continue; // bridges are followed by the scan, and need no driver
@@ -297,6 +307,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         let id = REGISTRY.lock().new_id();
         let plan = drivers::plan(
             &f,
+            &all_bars,
             config,
             page,
             &d.manifest,
@@ -359,7 +370,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     // Serve drivers on one thread and clients on another; this one watches the drivers.
     let host_ep = Arc::new(host_ep);
     let for_host = host_ep.clone();
-    thread::spawn(move || serve(&for_host, 0, &mut Host))
+    thread::spawn(move || serve(&for_host, host::REQUEST_BUFFER, &mut Host))
         .map_err(|e| alloc::format!("can't start a thread: {e}"))?;
     thread::spawn(move || serve(&public, devices::REQUEST_BUFFER, &mut Public { selftest }))
         .map_err(|e| alloc::format!("can't start a thread: {e}"))?;
