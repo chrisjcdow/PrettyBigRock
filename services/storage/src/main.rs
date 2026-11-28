@@ -51,6 +51,7 @@ use pbr_interfaces::pbr_storage::{
     self as storage, Filesystem, StorageError, VolumeInfo, VolumeState,
 };
 use pbr_interfaces::pbr_storage_debug::{self as debug, DebugError};
+use pbr_partition::rules::{self, Access, Bus, Facts};
 use pbr_supervise::{Decision, History};
 
 granite::main!(main);
@@ -108,8 +109,15 @@ struct Volume {
     filesystem: Filesystem,
     state: VolumeState,
     label: String,
+    /// Whether its disk may be written (note 0030, section 6); `read_only` follows from it.
+    access: Access,
     read_only: bool,
     in_memory: bool,
+    /// On a GPT disk, its partition's unique GUID.
+    unique: Option<[u8; 16]>,
+    /// Its server is being stopped to be started again with other access (its disk became
+    /// the system's, `system_volume`): its ending is no crash.
+    reopen: bool,
     /// Its filesystem server, while one runs.
     server: Option<Server>,
     /// Its server's crashes, for the restart policy (`lib/supervise`).
@@ -168,6 +176,9 @@ struct Storage {
     rockfs: Option<Vec<u8>>,
     fat: Option<Vec<u8>>,
     shutting_down: Option<ShuttingDown>,
+    /// The disk the users service chose the system volume on (`system_volume`), which may be
+    /// written whatever else is true of it.
+    system_disk: Option<u32>,
 }
 
 fn main(mut start: granite::Start) -> i32 {
@@ -201,6 +212,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         rockfs,
         fat,
         shutting_down: None,
+        system_disk: None,
     };
     for (name, p) in [("RockFS", &s.rockfs), ("FAT32", &s.fat)] {
         if p.is_none() {
@@ -254,7 +266,7 @@ impl Storage {
     fn scan(&mut self, disk: u32) {
         let sectors = self.disks.sectors(disk);
         let in_memory = self.disks.ram.contains_key(&disk);
-        let read_only = self.disks.real.get(&disk).is_some_and(|d| d.read_only);
+        let access = self.access(disk);
         let name = self.disks.real.get(&disk).map_or(String::from("memory"), |d| d.name.clone());
         if !in_memory {
             self.cache.add_disk(disk, sectors);
@@ -267,7 +279,7 @@ impl Storage {
             }
         };
         granite::println!(
-            "storage: disk {disk} ({name}, {} MiB, {:?}): {} volumes.",
+            "storage: disk {disk} ({name}, {} MiB, {:?}, {access:?}): {} volumes.",
             sectors * SECTOR as u64 / (1024 * 1024),
             found.table,
             found.volumes.len()
@@ -280,10 +292,26 @@ impl Storage {
                 pbr_partition::Filesystem::RockFs => Filesystem::RockFs,
                 pbr_partition::Filesystem::Fat32 => Filesystem::Fat32,
                 pbr_partition::Filesystem::Empty => Filesystem::Empty,
-                pbr_partition::Filesystem::Unknown => Filesystem::Unknown,
+                pbr_partition::Filesystem::Unknown => Filesystem::Other,
             };
-            self.add_volume(disk, v.partition, v.start, v.sectors, filesystem, v.label, read_only);
+            let id =
+                self.add_volume(disk, v.partition, v.start, v.sectors, filesystem, v.label, access);
+            if let Some(vol) = self.volume_mut(id) {
+                vol.unique = v.unique;
+            }
         }
+    }
+
+    /// Whether disk `disk` may be written (note 0030, section 6). A disk in memory always may.
+    fn access(&self, disk: u32) -> Access {
+        let Some(d) = self.disks.real.get(&disk) else { return Access::Writable };
+        rules::access(Facts {
+            bus: d.bus,
+            // The boot disk is known from stage 6 (note 0031, section 5).
+            boot: false,
+            system: self.system_disk == Some(disk),
+            write_protected: d.read_only,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -295,7 +323,7 @@ impl Storage {
         sectors: u64,
         filesystem: Filesystem,
         label: String,
-        read_only: bool,
+        access: Access,
     ) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
@@ -320,8 +348,11 @@ impl Storage {
             filesystem,
             state,
             label,
-            read_only,
+            access,
+            read_only: access != Access::Writable,
             in_memory,
+            unique: None,
+            reopen: false,
             server: None,
             history: History::new(),
             due: None,
@@ -468,6 +499,19 @@ impl Storage {
         if !saved && let Some(sd) = &mut self.shutting_down {
             sd.failed = true;
         }
+        // Stopped to be served again with its new access (`system_volume`): that is a new
+        // start, not a crash.
+        if !stopping
+            && let Some(v) = self.volume_mut(id)
+            && v.reopen
+        {
+            v.reopen = false;
+            v.history = History::new();
+            v.due = None;
+            v.state = VolumeState::Starting;
+            self.start_server(id, None);
+            return;
+        }
         // A check was waiting for this server to go: now the volume can be checked.
         if let Some(repair) = self.volume(id).and_then(|v| v.check.as_ref()).map(|c| c.repair) {
             if let Some(v) = self.volume_mut(id) {
@@ -490,9 +534,8 @@ impl Storage {
             None => Err(StorageError::NoSuchVolume),
             Some(_) if stopping => Err(StorageError::ShutDown),
             Some(v) if v.check.is_some() => Err(StorageError::NotReady),
-            Some(v) if v.filesystem != Filesystem::RockFs || (repair && v.read_only) => {
-                Err(StorageError::Unsupported)
-            }
+            Some(v) if v.filesystem != Filesystem::RockFs => Err(StorageError::Unsupported),
+            Some(v) if repair && v.read_only => Err(StorageError::ReadOnly),
             Some(v) if self.disks.real.get(&v.disk).is_some_and(|d| d.failed) => {
                 Err(StorageError::DiskError)
             }
@@ -577,6 +620,47 @@ impl Storage {
 
     fn volume(&self, id: u32) -> Option<&Volume> {
         self.volumes.iter().find(|v| v.id == id)
+    }
+
+    /// The users service has chosen volume `id` as the system volume (note 0030, section 7):
+    /// its disk may now be written. Its volumes whose servers serve them read-only are asked to
+    /// unmount, and started again writable once they have gone (`server_gone`).
+    fn system_volume(&mut self, id: u32) -> Result<(), StorageError> {
+        if self.shut_down || self.shutting_down.is_some() {
+            return Err(StorageError::ShutDown);
+        }
+        let v = self.volume(id).ok_or(StorageError::NoSuchVolume)?;
+        if v.in_memory {
+            return Ok(()); // a volume in memory is writable already
+        }
+        let disk = v.disk;
+        match self.system_disk {
+            Some(d) if d == disk => return Ok(()),
+            Some(_) => return Err(StorageError::Unsupported),
+            None => {}
+        }
+        self.system_disk = Some(disk);
+        let access = self.access(disk);
+        granite::println!("storage: disk {disk} holds the system volume ({access:?}).");
+        for v in self.volumes.iter_mut().filter(|v| v.disk == disk) {
+            let was = v.read_only;
+            v.access = access;
+            v.read_only = access != Access::Writable;
+            if was
+                && !v.read_only
+                && let Some(server) = &mut v.server
+            {
+                v.reopen = true;
+                v.state = VolumeState::Starting;
+                if !server.unmounting {
+                    if let Err(e) = server.stop.signal(STOP_BIT) {
+                        granite::println!("storage: volume {}: can't ask it to unmount: {e}", v.id);
+                    }
+                    server.unmounting = true;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Starts the servers whose restart is due.
@@ -786,6 +870,23 @@ impl block::Server for Block<'_> {
         })
     }
 
+    fn details(&mut self, reply: block::details::Reply) {
+        answered(match self.get() {
+            Ok((disk, ..)) => match self.s.disks.real.get(&disk) {
+                Some(d) => {
+                    let bus = match d.bus {
+                        Bus::Internal => block::Bus::Internal,
+                        Bus::Usb => block::Bus::Usb,
+                        Bus::Virtual => block::Bus::Virtual,
+                    };
+                    reply.ok(&d.model, &d.serial, d.removable, bus)
+                }
+                None => reply.ok("memory", "", false, block::Bus::Virtual),
+            },
+            Err(e) => reply.err(e),
+        })
+    }
+
     fn flush(&mut self, reply: block::flush::Reply) {
         let r = (|| {
             let (_, _, _, _, in_memory) = self.get()?;
@@ -814,7 +915,8 @@ impl storage::Server for Admin<'_> {
             .iter()
             .take(32)
             .map(|v| {
-                let failed = self.0.disks.real.get(&v.disk).is_some_and(|d| d.failed);
+                let disk = self.0.disks.real.get(&v.disk);
+                let failed = disk.is_some_and(|d| d.failed);
                 VolumeInfo {
                     id: v.id,
                     disk: v.disk,
@@ -823,8 +925,19 @@ impl storage::Server for Admin<'_> {
                     state: if failed { VolumeState::Failed } else { v.state },
                     label: v.label.clone(),
                     size: v.sectors * SECTOR as u64,
-                    read_only: v.read_only,
                     in_memory: v.in_memory,
+                    access: match v.access {
+                        Access::Writable => storage::Access::Writable,
+                        Access::OtherDisk => storage::Access::OtherDisk,
+                        Access::WriteProtected => storage::Access::WriteProtected,
+                    },
+                    boot_disk: false,
+                    usb: disk.is_some_and(|d| d.bus == Bus::Usb),
+                    identity: v
+                        .unique
+                        .map(|g| alloc::format!("gpt {}", rules::guid_text(&g)))
+                        .unwrap_or_default(),
+                    disk_name: disk.map(|d| d.model.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -873,8 +986,15 @@ impl storage::Server for Admin<'_> {
                     // Its server formats it as RockFS, then serves it: `open` works once
                     // it is ready.
                     let sectors = size / SECTOR as u64;
-                    let id =
-                        s.add_volume(disk, 0, 0, sectors, Filesystem::Empty, label.clone(), false);
+                    let id = s.add_volume(
+                        disk,
+                        0,
+                        0,
+                        sectors,
+                        Filesystem::Empty,
+                        label.clone(),
+                        Access::Writable,
+                    );
                     s.start_server(id, Some(&label));
                     Ok(id)
                 }
@@ -900,6 +1020,13 @@ impl storage::Server for Admin<'_> {
 
     fn check(&mut self, id: u32, repair: bool, reply: storage::check::Reply) {
         self.0.check(id, repair, reply);
+    }
+
+    fn system_volume(&mut self, id: u32, reply: storage::system_volume::Reply) {
+        answered(match self.0.system_volume(id) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.err(e),
+        })
     }
 
     fn shutdown(&mut self, reply: storage::shutdown::Reply) {
@@ -930,7 +1057,7 @@ fn format(s: &mut Storage, id: u32, label: &str) -> Result<(), StorageError> {
         return Err(StorageError::NotEmpty);
     }
     if v.read_only {
-        return Err(StorageError::Unsupported);
+        return Err(StorageError::ReadOnly);
     }
     if v.partition != 0 || v.in_memory {
         // A partition (or a disk in memory): formatted where it is.

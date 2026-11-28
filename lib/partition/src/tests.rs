@@ -225,6 +225,10 @@ fn gpt_partitions_and_the_backup() {
     ];
     let s = scan(&mut d).unwrap();
     assert_eq!((s.table, kinds(&s), s.problems.clone()), (Table::Gpt, expect.to_vec(), vec![]));
+    // Each keeps its partition's unique GUID (the test's GUIDs are 1, 2, ... in their first
+    // byte).
+    let first: Vec<_> = s.volumes.iter().map(|v| v.unique.map(|u| u[0])).collect();
+    assert_eq!(first, [Some(1), Some(2)]);
 
     // The main header damaged: the backup is used, and said so.
     let mut broken = Mem { data: d.data.clone(), bad: Vec::new() };

@@ -26,6 +26,7 @@ use pbr_blockcache::{Backend, IoError};
 use pbr_interfaces::pbr_block::{self as block, BlockError};
 use pbr_interfaces::pbr_devices::{self as devices, DeviceClass, DeviceState, DevicesError};
 use pbr_interfaces::pbr_supervisor::{self as supervisor, SupervisorError};
+use pbr_partition::rules::Bus;
 
 /// Bytes in a sector: the only size supported in M5.
 pub const SECTOR: usize = 512;
@@ -43,6 +44,13 @@ pub struct Disk {
     pub name: String,
     pub sectors: u64,
     pub read_only: bool,
+    /// How it is attached, its model and serial number, and whether it is removable, as its
+    /// driver says (`pbr.block`'s `details`). A driver that won't say is taken to be an
+    /// internal disk, the kind that is read-only unless the system lives on it.
+    pub bus: Bus,
+    pub model: String,
+    pub serial: String,
+    pub removable: bool,
     /// The connection to its driver; `None` while it is being reconnected.
     client: Option<block::Client>,
     /// Gone for good: the device manager has disabled it.
@@ -180,10 +188,28 @@ impl Disks {
             );
             return;
         }
+        let (bus, model, serial, removable) = match client.details() {
+            Ok(d) => {
+                let bus = match d.bus {
+                    block::Bus::Usb => Bus::Usb,
+                    block::Bus::Virtual => Bus::Virtual,
+                    _ => Bus::Internal,
+                };
+                (bus, d.model, d.serial, d.removable)
+            }
+            Err(e) => {
+                granite::println!("storage: disk {id} ({name}) won't say what it is ({e}).");
+                (Bus::Internal, String::new(), String::new(), false)
+            }
+        };
         let disk = Disk {
             name: String::from(name),
             sectors: info.sector_count,
             read_only: info.read_only,
+            bus,
+            model,
+            serial,
+            removable,
             client: Some(client),
             failed: false,
         };

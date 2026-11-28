@@ -36,6 +36,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub mod rules;
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +115,9 @@ pub struct Volume {
     pub filesystem: Filesystem,
     /// Its name, from the filesystem (RockFS's label, FAT's volume label), or empty.
     pub label: String,
+    /// On a GPT disk, its partition's unique GUID, as stored (part of the volume's identity,
+    /// note 0030, section 5).
+    pub unique: Option<[u8; 16]>,
 }
 
 /// Something about the disk worth saying in the log.
@@ -340,6 +344,7 @@ fn gpt(disk: &mut impl Disk, total: u64, out: &mut Scan) -> Result<(), ReadError
         out.problems.push(Problem::UsedBackupGpt);
     }
     let mut parts = Vec::new();
+    let mut uniques = Vec::new();
     for i in 0..h.count as usize {
         let e = &list[i * h.size as usize..][..128];
         if e[..16].iter().all(|&b| b == 0) {
@@ -360,6 +365,9 @@ fn gpt(disk: &mut impl Disk, total: u64, out: &mut Scan) -> Result<(), ReadError
             out.problems.push(Problem::Damaged("a partition's size wraps"));
             return Ok(());
         };
+        let mut unique = [0u8; 16];
+        unique.copy_from_slice(&e[16..32]);
+        uniques.push((i as u32 + 1, unique));
         parts.push((i as u32 + 1, first, len));
     }
     let end = h.last_usable.saturating_add(1);
@@ -369,7 +377,9 @@ fn gpt(disk: &mut impl Disk, total: u64, out: &mut Scan) -> Result<(), ReadError
     }
     parts.sort_by_key(|p| p.0);
     for (number, start, len) in parts {
-        out.volumes.push(identify(disk, start, len, number)?);
+        let mut v = identify(disk, start, len, number)?;
+        v.unique = uniques.iter().find(|u| u.0 == number).map(|u| u.1);
+        out.volumes.push(v);
     }
     Ok(())
 }
@@ -387,6 +397,7 @@ fn identify(
         sectors: len,
         filesystem: Filesystem::Unknown,
         label: String::new(),
+        unique: None,
     };
     // The first 4 KiB (8 sectors), or as much of the volume as there is.
     let head = read(disk, start, len.min(8) as usize)?;

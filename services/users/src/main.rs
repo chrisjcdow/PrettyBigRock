@@ -506,6 +506,18 @@ fn find_system(storage: &storage::Client, ignore: bool) -> Result<(System, Vec<U
                         v.label,
                         users.len()
                     );
+                    // The storage service is told, so that its disk may be written even if it
+                    // is inside the machine (note 0030, sections 6 and 7). A volume it was
+                    // serving read-only is started again writable, and opened afresh.
+                    storage
+                        .system_volume(v.id)
+                        .map_err(|e| format!("making \"{}\" the system volume: {e}", v.label))?;
+                    let root = if v.access == storage::Access::OtherDisk {
+                        drop(root);
+                        open_ready(storage, v.id)?
+                    } else {
+                        root
+                    };
                     let system = System { volume: v.id, in_memory: false, root };
                     return Ok((system, users));
                 }
@@ -1590,18 +1602,19 @@ fn volume_info(v: &storage::VolumeInfo) -> users_if::VolumeInfo {
             storage::Filesystem::RockFs => F::RockFs,
             storage::Filesystem::Fat32 => F::Fat32,
             storage::Filesystem::Empty => F::Empty,
-            storage::Filesystem::Unknown => F::Unknown,
+            _ => F::Unknown,
         },
         state: match v.state {
             VolumeState::Ready => S::Ready,
             VolumeState::Starting => S::Starting,
             VolumeState::Unsupported => S::Unsupported,
             VolumeState::Damaged => S::Damaged,
-            VolumeState::Failed => S::Failed,
+            // Gone, and anything newer than this program: it can't be used.
+            _ => S::Failed,
         },
         label: v.label.clone(),
         size: v.size,
-        read_only: v.read_only,
+        read_only: v.access != storage::Access::Writable,
         in_memory: v.in_memory,
     }
 }
@@ -1677,11 +1690,11 @@ impl sysinfo_if::Server for Facts<'_> {
                     storage::Filesystem::RockFs => "RockFS",
                     storage::Filesystem::Fat32 => "FAT32",
                     storage::Filesystem::Empty => "empty",
-                    storage::Filesystem::Unknown => "unknown",
+                    _ => "unknown",
                 }),
                 size: v.size,
                 free,
-                read_only: v.read_only,
+                read_only: v.access != storage::Access::Writable,
                 in_memory: v.in_memory,
                 system: v.id == s.system.volume,
             });

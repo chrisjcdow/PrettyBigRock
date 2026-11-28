@@ -28,6 +28,21 @@ struct BlockInfo {
 /// Does not return until everything written so far is on the disk.
 @4 fn flush() -> () error BlockError;
 
+/// How a disk is attached, for the storage service's rules about writing
+/// (docs/design/0030-usb-devices-and-disks.md, section 6).
+flexible enum Bus {
+    /// Inside the machine: a SATA disk on an AHCI controller.
+    Internal @1,
+    /// Plugged in by USB.
+    Usb @2,
+    /// A virtual machine's disk, given to it by whoever runs it (virtio).
+    Virtual @3,
+}
+
+/// What the disk is, for people and for the storage service's rules (note 0030, section 6).
+@5 fn details() -> (model: string<64>, serial: string<64>, removable: bool, bus: Bus)
+    error BlockError;
+
 /// What can go wrong.
 flexible enum BlockError {
     /// The sectors are not all on the disk.
@@ -38,4 +53,6 @@ flexible enum BlockError {
     DeviceError @3,
     /// The request was not a whole number of sectors, was empty, or was too big.
     BadArgument @4,
+    /// The disk has been taken away (a USB stick pulled out).
+    Gone @5,
 }

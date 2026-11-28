@@ -214,6 +214,12 @@ impl block::Server for Disk {
         self.end_if_broken(broken);
     }
 
+    fn details(&mut self, reply: block::details::Reply) {
+        // A virtual machine's disk. (Its serial number, virtio's "get ID" request, isn't
+        // asked for yet.)
+        answered(reply.ok("Virtio disk", "", false, block::Bus::Virtual));
+    }
+
     fn flush(&mut self, reply: block::flush::Reply) {
         if !self.blk.has_flush() {
             answered(reply.ok());

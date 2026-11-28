@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-/// Disks and volumes (docs/design/0015-storage-and-the-block-cache.md, section 3). Served by
-/// the storage service. Holding it means power over every volume, so the root program gives it
-/// only to the users service.
-interface pbr.storage version 1;
+/// Disks and volumes (docs/design/0015-storage-and-the-block-cache.md, section 3; version 2
+/// from docs/design/0030-usb-devices-and-disks.md, sections 5 to 7). Served by the storage
+/// service. Holding it means power over every volume, so the root program gives it only to the
+/// users service.
+interface pbr.storage version 2;
 
 /// What a volume's contents look like.
-enum Filesystem {
+flexible enum Filesystem {
     RockFs @1,
     Fat32 @2,
     /// Nothing written yet: zeros.
     Empty @3,
-    /// Something else.
-    Unknown @4,
+    /// Something else. (Not `Unknown`, the name a flexible enum keeps for values a program
+    /// doesn't know.)
+    Other @4,
 }
 
 /// How a volume is.
-enum VolumeState {
+flexible enum VolumeState {
     /// Its filesystem is being served: `open` works.
     Ready @1,
     /// Its filesystem server is starting.
@@ -28,6 +30,17 @@ enum VolumeState {
     Damaged @4,
     /// Its disk has failed.
     Failed @5,
+    /// Its disk has been taken away.
+    Gone @6,
+}
+
+/// Why a volume can or can't be written (note 0030, section 6).
+flexible enum Access {
+    Writable @1,
+    /// It is on a disk inside the machine that the system doesn't live on: read-only.
+    OtherDisk @2,
+    /// The disk itself refuses writes.
+    WriteProtected @3,
 }
 
 /// One volume.
@@ -44,8 +57,18 @@ struct VolumeInfo {
     label: string<64>,
     /// Its size in bytes.
     size: u64,
-    read_only: bool,
     in_memory: bool,
+    /// Whether it may be written, and if not, why.
+    access: Access,
+    /// It is on the disk the machine started from (note 0030, section 7).
+    boot_disk: bool,
+    /// The disk is a USB device.
+    usb: bool,
+    /// The volume's identity, which stays the same across boots: `gpt GUID` on a GPT disk;
+    /// otherwise empty for now (note 0030, section 5).
+    identity: string<80>,
+    /// The disk's model, for people ("QEMU HARDDISK").
+    disk_name: string<64>,
 }
 
 /// Every volume.
@@ -72,9 +95,15 @@ struct VolumeInfo {
 /// (docs/design/0026-apps-m6-tests-and-stages.md, section 2): its filesystem server is stopped
 /// (everything opened through it fails, as when a server restarts), a server is started to
 /// check it and report, then the volume is served again. Answers with the report and how many
-/// problems were found. FAT32 volumes, and repairing a read-only one: `Unsupported`; a check
+/// problems were found. FAT32 volumes: `Unsupported`; repairing a read-only one: `ReadOnly`; a check
 /// already under way: `NotReady`.
 @6 fn check(id: u32, repair: bool) -> (report: string<4000>, problems: u32) error StorageError;
+
+/// The users service has chosen this volume as the system volume (note 0030, section 7): its
+/// disk may be written from now on, and its volumes' servers are started again writable if
+/// they were serving read-only (so they are `Starting` for a moment). Only one disk is the
+/// system's while the service runs: another volume afterwards is `Unsupported`.
+@9 fn system_volume(id: u32) -> () error StorageError;
 
 /// What can go wrong.
 flexible enum StorageError {
@@ -93,4 +122,6 @@ flexible enum StorageError {
     Unsupported @7,
     /// A size or label is out of range.
     BadArgument @8,
+    /// The volume's disk may not be written (note 0030, section 6).
+    ReadOnly @9,
 }
