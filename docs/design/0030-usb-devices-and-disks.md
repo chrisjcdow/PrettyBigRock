@@ -503,3 +503,13 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
 - 28 November 2026 (stage 3): on q35, QEMU's plain `-drive` is an IDE disk, which is the built-in
   AHCI controller's port 0: the x86-64 configurations' boot disks are on AHCI, and so are listed
   as `OtherDisk` until stage 6 makes the boot disk writable. Nothing writes to them.
+- 28 November 2026 (stage 3): after the storage service restarts, the users service looks first
+  at the volume with the system volume's identity. A restarted storage service numbers its
+  disks afresh (AHCI's come after every PCI device), so "the first anywhere" could be another
+  volume with users on it (ARM64 EL1's supervision test chose the sandbox test's `Formatted`).
+- 28 November 2026 (stage 3): after the storage service restarts, an internal disk holding the
+  system volume is served read-only until the users service names it again, then served afresh;
+  whatever was opened on it in between fails, as after any server restart, and is opened again.
+  The supervision test waits for `Home` to be writable. A users service started afresh while
+  the storage service still runs skips a volume with users whose disk isn't the system's
+  (`system_volume` answers `Unsupported`) and looks further.

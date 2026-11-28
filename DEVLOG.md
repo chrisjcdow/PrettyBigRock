@@ -1504,3 +1504,23 @@ name in a package), now as ACPICA does them. CI's ACPICA is older (20230628) and
 locally; CI passed on `48a9345`. Wired lines for PCI functions without MSI move to stage 4,
 with EHCI, which first needs and tests them.
 Stress 46144837566 passed on `48a9345`: 30 rounds, every configuration.
+
+**Stage 3, 28 November (AHCI and which disks are written, note 0030, sections 4 to 6):** Chris
+asked to carry on with stage 3. Three things the notes hadn't settled were decided while
+building and recorded in their Changes: virtio disks count as plugged in (else every QEMU test
+disk would have become read-only), so `pbr.block`'s new `details` answers a `Bus`; an internal
+disk holding the system volume becomes writable when the users service names it through a new
+`pbr.storage.system_volume` (the storage service would otherwise have to read a foreign disk's
+files itself); and `pbr.devices` version 2 came forward from stage 4, since `child` needs its
+fields. `lib/ahci` was written against a fake controller first and passed its 18 tests at the
+first run; the driver found QEMU's disks at its first boot. Then three surprises: the device
+manager served drivers with no request buffer, which `child`'s strings need; q35's plain
+`-drive` is an IDE disk on the AHCI controller's port 0, so the x86-64 boot disk is now seen
+(read-only, as an internal disk); and the extra filesystem servers (that boot disk's FAT32
+volume and the foreign disk's two) ran the storage service out of memory in the supervision
+test, so its budget is 176 MiB. Intel's AHCI registers are 2 KiB, smaller than a page: the
+device manager now gives such a BAR its page when nothing else is in it (EHCI needs the same).
+The Roxy-like configuration's foreign disk came out of the self-test boot unchanged. On ARM64
+EL1, after the supervision test crashed the storage service, the users service chose another
+volume with users on it, since the disks were listed in a new order (AHCI's after every PCI
+device); it now looks first for the volume with the identity it had.
