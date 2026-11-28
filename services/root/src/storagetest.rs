@@ -359,9 +359,10 @@ fn ahci(
 
     // The foreign disk: everything on it is listed as another disk's, served read-only, and
     // refuses writes; the runner checks afterwards that not one byte of it changed.
-    let foreign: Vec<&VolumeInfo> =
-        list.iter().filter(|v| on_ahci(v.disk) && v.disk != home.disk).collect();
-    if foreign.is_empty() {
+    // (Its volumes are told apart by their partitions' GUIDs, which `testdisks.rs` gives them:
+    // the x86-64 boot disk is on AHCI too.)
+    let foreign = |v: &&VolumeInfo| on_ahci(v.disk) && v.identity.starts_with("gpt F0E1D2C");
+    if !list.iter().any(|v| foreign(&v)) {
         return Ok(tested);
     }
     let theirs = find(list, Filesystem::RockFs, "Theirs", 1, 4 * MIB)?;
