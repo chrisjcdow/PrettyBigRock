@@ -1599,3 +1599,8 @@ and `usb-hid` reconnected through both of the USB self-test's host driver crashe
 `7d9ceb1` had found, once in six jobs, the storage service refusing to shut down: after the
 supervision test restarts the device manager, AHCI disks and USB interfaces had taken numbers in a
 different order; USB interfaces now have their own range from 65536 (note 0029, Changes).
+Stress on `60e9004` failed once in 30 runs, in the Roxy-like desktop boot after a restart: the
+device manager couldn't open the tablet's interface ("timed out"). Its client to a host driver
+had one deadline, 5 seconds after the client was made, and one client serves a whole look at the
+host driver, which starts class drivers between its calls; on a slow runner, starting the
+keyboard's driver used up the tablet's time. Each call now has its own 5 seconds.

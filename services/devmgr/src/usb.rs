@@ -29,7 +29,6 @@ use granite::Handle;
 use granite::endpoint::Endpoint;
 use granite::notification::Notification;
 use granite::sys::rights;
-use granite::time;
 use pbr_devices::manifest::{Class, Target, choose};
 use pbr_interfaces::pbr_devices::DeviceState;
 use pbr_interfaces::pbr_driver_host::{self as host, HostError};
@@ -58,10 +57,13 @@ pub struct UsbPart {
 }
 
 /// A client for host driver `service` (its endpoint, which only the device manager holds).
+/// Each call gets [`CALL_MS`] from when it is made: one client serves a whole poll, which
+/// starts class drivers between its calls, so a single deadline for the client could run out
+/// before a later interface is opened.
 fn client(service: &Handle) -> Option<usb_host::Client> {
     let h = service.duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE).ok()?;
     let mut c = usb_host::Client::new(Endpoint(h));
-    c.set_deadline(time::after_ms(CALL_MS));
+    c.set_timeout_ms(CALL_MS);
     Some(c)
 }
 
