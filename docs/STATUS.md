@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 28 November 2026 (M7 stage 3). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 29 November 2026 (M7 stage 4). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -119,11 +119,29 @@ the x86-64 boot disk is listed (as `OtherDisk`) and has a FAT32 server; the stor
 budget is 176 MiB for it. After the storage service restarts, an internal system disk is
 read-only until the users service names it again (note 0030, Changes).
 
-**Next**: stage 4 (USB: `lib/usb`, `drivers/ehci`, hubs; note 0029), which also brings wired
-lines for PCI functions without MSI; a Roxy visit when the serial cable and adapter arrive, to
-see the microcode update, KPTI's cost, COM2's log, the ACPI service's summary against Linux's,
-PS/2 found through AML, the power button turning Roxy off, and now the AHCI driver's list of
-Roxy's ports (with its disks disconnected, as always).
+**Stage 4 (USB, note 0029), 29 November**, built; every boot passed locally (x86-64 under KVM,
+ARM64 emulated) and CI passed on `0cc3f4b`; Stress 46251651861 is running:
+- `a77c321` `lib/usb`: descriptors, `pbr.usb`'s rules, EHCI's structures, the pools, the
+  periodic plan, and hubs and finding devices against a simulated bus (46 tests);
+- `77639e2` every test program runs through `tools/test-runner.py` (8 GiB of data, a stuck
+  test stopped 60 s after the harness's warning, 20 minutes a program), after a `pbr-usb` test
+  took Impala down (DEVLOG);
+- `49687b6`, `321513f` the interfaces, USB records and manifests, the driver loop's timers;
+  the EHCI hand-over, wired lines through `_PRT`, the device manager's USB side;
+- `991ee52`, `2d52a7b`, `0389053` address 0 handed back, the host driver, `drivers/ehci`;
+- `0cc3f4b` EHCI on the Roxy-like configuration (two controllers sharing line 19) and ARM64 EL1
+  (GIC line 38), the USB self-test with `drivers/usbtest`.
+
+Working notes: run `cargo test` as usual; the runner's limits are `PBR_TEST_MEMORY_MB`,
+`PBR_TEST_GRACE_S`, `PBR_TEST_TIMEOUT_S` (and `PBR_TEST_LIMITS=0`). QEMU's HID devices stall
+`CLEAR_FEATURE(ENDPOINT_HALT)`; `usb-storage` (stage 6) will exercise `clear_halt` for real.
+
+**Next**: stage 5 (USB keyboards and mice: `lib/hid`, `drivers/usb-hid`; the Roxy-like desktop
+boot on USB input only, which retires its `secondary-vga`); a Roxy visit when the serial cable
+and adapter arrive, to see the microcode update, KPTI's cost, COM2's log, the ACPI service's
+summary against Linux's, PS/2 found through AML, the power button, the AHCI driver's list of
+Roxy's ports (its disks disconnected), and now the EHCI hand-over and both controllers'
+rate-matching hubs, which QEMU can't show.
 
 ## M6 (the desktop, 2.0 alpha): stages 0 to 9, 10a and the review built
 

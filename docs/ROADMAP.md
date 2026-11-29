@@ -186,7 +186,9 @@ done 26 November 2026; stage 1b (kernel interface 1.4: KPTI, MDS and L1TF, micro
 lines, the boot partition, `console=`, the lock-order checker) done 27 November; stage 2
 (ACPI: our own AML interpreter, the ACPI service, legacy devices and power off through it, the
 power button) done 28 November (CI and Stress passed); stage 3 (AHCI, `pbr.devices` version 2,
-which disks are written, the foreign disk test) done 28 November (CI passed).
+which disks are written, the foreign disk test) done 28 November (CI passed); stage 4 (USB:
+`lib/usb`, the EHCI driver, hubs, `pbr.usb`, class drivers coming and going and `reconnect`,
+wired lines) built 29 November (CI passed; Stress running).
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.

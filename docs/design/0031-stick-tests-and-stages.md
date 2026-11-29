@@ -347,3 +347,10 @@ Chris tries is the one the release will be.
   `pbr.driver.host`'s `child` and `decline` (note 0030, Changes). The foreign disk is on q35's
   AHCI port 2 (port 0 is the boot disk, QEMU's plain `-drive`), and the runner keeps its copy as
   `test-foreign.orig` beside it.
+- 29 November 2026 (stage 4): the Roxy-like configuration's two EHCI controllers are at Roxy's
+  own addresses, 00:1d.0 and 00:1a.0, which q35's tables route to one line (19), so they share
+  it as Roxy's do. Its USB keyboard and tablet are tied to a `secondary-vga` of their own until
+  stage 5 makes them its input: QEMU gives keys and clicks sent to no screen in particular to
+  the newest untied keyboard or pointer, which would have taken the PS/2 test's. ARM64 EL1's USB
+  tablet is tied to `gpu`. The coming-and-going test plugs in a `usb-mouse` (note 0029,
+  Changes). CI's longest job took 51 minutes with USB, against 55 before.
