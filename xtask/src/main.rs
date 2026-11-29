@@ -222,6 +222,7 @@ const PROGRAM_CRATES: &[&str] = &[
 const HOST_CRATES: &[&str] = &[
     "pbr-ahci",
     "pbr-usb",
+    "pbr-hid",
     "pbr-archive",
     "pbr-blockcache",
     "pbr-bmp",

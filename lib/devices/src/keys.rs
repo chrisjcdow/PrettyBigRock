@@ -454,6 +454,125 @@ pub fn from_evdev(code: u16) -> Option<u16> {
     EVDEV.iter().find(|(c, _)| *c == code).map(|(_, k)| *k)
 }
 
+/// HID keyboard/keypad page (7) usages (HID Usage Tables, chapter 10), as USB keyboards send
+/// them, and the key each is; every key `from_evdev` covers is covered here. Two usages are one
+/// key: 0x31 (the US backslash) and 0x32 (on UK and other ISO keyboards, the `#` and `~` key
+/// beside Enter) are in the same place, and no keyboard has both, so both are the backslash key,
+/// as Linux has them.
+pub const HID: &[(u16, u16)] = &[
+    (0x04, key::A),
+    (0x05, key::B),
+    (0x06, key::C),
+    (0x07, key::D),
+    (0x08, key::E),
+    (0x09, key::F),
+    (0x0a, key::G),
+    (0x0b, key::H),
+    (0x0c, key::I),
+    (0x0d, key::J),
+    (0x0e, key::K),
+    (0x0f, key::L),
+    (0x10, key::M),
+    (0x11, key::N),
+    (0x12, key::O),
+    (0x13, key::P),
+    (0x14, key::Q),
+    (0x15, key::R),
+    (0x16, key::S),
+    (0x17, key::T),
+    (0x18, key::U),
+    (0x19, key::V),
+    (0x1a, key::W),
+    (0x1b, key::X),
+    (0x1c, key::Y),
+    (0x1d, key::Z),
+    (0x1e, key::D1),
+    (0x1f, key::D2),
+    (0x20, key::D3),
+    (0x21, key::D4),
+    (0x22, key::D5),
+    (0x23, key::D6),
+    (0x24, key::D7),
+    (0x25, key::D8),
+    (0x26, key::D9),
+    (0x27, key::D0),
+    (0x28, key::ENTER),
+    (0x29, key::ESCAPE),
+    (0x2a, key::BACKSPACE),
+    (0x2b, key::TAB),
+    (0x2c, key::SPACE),
+    (0x2d, key::MINUS),
+    (0x2e, key::EQUALS),
+    (0x2f, key::LEFT_BRACKET),
+    (0x30, key::RIGHT_BRACKET),
+    (0x31, key::BACKSLASH),
+    (0x32, key::BACKSLASH),
+    (0x33, key::SEMICOLON),
+    (0x34, key::APOSTROPHE),
+    (0x35, key::GRAVE),
+    (0x36, key::COMMA),
+    (0x37, key::PERIOD),
+    (0x38, key::SLASH),
+    (0x39, key::CAPS_LOCK),
+    (0x3a, key::F1),
+    (0x3b, key::F2),
+    (0x3c, key::F3),
+    (0x3d, key::F4),
+    (0x3e, key::F5),
+    (0x3f, key::F6),
+    (0x40, key::F7),
+    (0x41, key::F8),
+    (0x42, key::F9),
+    (0x43, key::F10),
+    (0x44, key::F11),
+    (0x45, key::F12),
+    (0x46, key::PRINT_SCREEN),
+    (0x47, key::SCROLL_LOCK),
+    (0x48, key::PAUSE),
+    (0x49, key::INSERT),
+    (0x4a, key::HOME),
+    (0x4b, key::PAGE_UP),
+    (0x4c, key::DELETE),
+    (0x4d, key::END),
+    (0x4e, key::PAGE_DOWN),
+    (0x4f, key::RIGHT),
+    (0x50, key::LEFT),
+    (0x51, key::DOWN),
+    (0x52, key::UP),
+    (0x53, key::NUM_LOCK),
+    (0x54, key::KP_DIVIDE),
+    (0x55, key::KP_MULTIPLY),
+    (0x56, key::KP_MINUS),
+    (0x57, key::KP_PLUS),
+    (0x58, key::KP_ENTER),
+    (0x59, key::KP_1),
+    (0x5a, key::KP_2),
+    (0x5b, key::KP_3),
+    (0x5c, key::KP_4),
+    (0x5d, key::KP_5),
+    (0x5e, key::KP_6),
+    (0x5f, key::KP_7),
+    (0x60, key::KP_8),
+    (0x61, key::KP_9),
+    (0x62, key::KP_0),
+    (0x63, key::KP_PERIOD),
+    (0x64, key::K102ND),
+    (0x65, key::MENU),
+    (0xe0, key::LEFT_CTRL),
+    (0xe1, key::LEFT_SHIFT),
+    (0xe2, key::LEFT_ALT),
+    (0xe3, key::LEFT_META),
+    (0xe4, key::RIGHT_CTRL),
+    (0xe5, key::RIGHT_SHIFT),
+    (0xe6, key::RIGHT_ALT),
+    (0xe7, key::RIGHT_META),
+];
+
+/// The key a HID keyboard-page usage is, if it is one PrettyBigRock numbers.
+pub fn from_hid(usage: u16) -> Option<u16> {
+    HID.iter().find(|(u, _)| *u == usage).map(|(_, k)| *k)
+}
+
 /// One step of the set 1 decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scan {
@@ -597,6 +716,29 @@ mod tests {
                 assert!(t.iter().skip(i + 1).all(|b| a.0 != b.0), "{a:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_hid_table_matches_the_linux_one() {
+        // No usage twice, and no key twice except the backslash (0x31 and 0x32, see `HID`).
+        for (i, a) in HID.iter().enumerate() {
+            let shared = a.1 == key::BACKSLASH;
+            assert!(HID.iter().skip(i + 1).all(|b| a.0 != b.0 && (a.1 != b.1 || shared)), "{a:?}");
+        }
+        assert_eq!(from_hid(0x32), from_hid(0x31));
+        let mut hid: Vec<u16> = HID.iter().map(|(_, k)| *k).collect();
+        let mut evdev: Vec<u16> = EVDEV.iter().map(|(_, k)| *k).collect();
+        hid.sort_unstable();
+        hid.dedup();
+        evdev.sort_unstable();
+        assert_eq!(hid, evdev, "the same keys, whichever way they arrive");
+        assert_eq!(from_hid(0x04), Some(key::A));
+        assert_eq!(from_hid(0x28), Some(key::ENTER));
+        assert_eq!(from_hid(0xE1), Some(key::LEFT_SHIFT));
+        assert_eq!(from_hid(0x64), Some(key::K102ND));
+        assert_eq!(from_hid(0x00), None);
+        assert_eq!(from_hid(0x01), None);
+        assert_eq!(from_hid(0xFFFF), None);
     }
 
     #[test]
