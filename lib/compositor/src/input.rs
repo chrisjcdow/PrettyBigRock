@@ -367,8 +367,11 @@ impl Desk {
         let (px, py) = self.pointer_pixel();
         match self.pointer.grab {
             Grab::Move(id, dx, dy) => {
-                let place =
-                    (((self.pointer.x - dx) >> 8) as i32, ((self.pointer.y - dy) >> 8) as i32);
+                // The pointer's pixel, less where it was in the window (in whole pixels).
+                let place = (
+                    ((self.pointer.x >> 8) - (dx >> 8)) as i32,
+                    ((self.pointer.y >> 8) - (dy >> 8)) as i32,
+                );
                 self.set_place(id, place, now);
             }
             Grab::Unmaximise(id, x, y) => {
@@ -418,8 +421,9 @@ impl Desk {
     /// began, moved by how far the pointer has gone, within its limits, the opposite edge
     /// staying put.
     pub(crate) fn resized(&self, id: WindowId, edge: u32, start: Rect, from: (i64, i64)) -> Rect {
-        let dx = ((self.pointer.x - from.0) >> 8) as i32;
-        let dy = ((self.pointer.y - from.1) >> 8) as i32;
+        // How many pixels the pointer has gone, as drawn (see `begin_move`).
+        let dx = ((self.pointer.x >> 8) - (from.0 >> 8)) as i32;
+        let dy = ((self.pointer.y >> 8) - (from.1 >> 8)) as i32;
         let (left, right) = (matches!(edge, 3 | 5 | 7), matches!(edge, 4 | 6 | 8));
         let (top, bottom) = (matches!(edge, 1 | 5 | 6), matches!(edge, 2 | 7 | 8));
         let mut w = start.width;

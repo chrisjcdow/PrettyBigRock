@@ -390,7 +390,8 @@ pub(crate) enum Grab {
     None,
     /// Pressed in a window's content: everything goes to it until every button is let go.
     Pressed(WindowId),
-    /// Moving a window: where the pointer is from its content's corner, in 1/256 pixels.
+    /// Moving a window: where the pointer is from its content's corner, in whole pixels (kept
+    /// as 1/256 pixels).
     Move(WindowId, i64, i64),
     /// Pressed on a maximised window's title bar, where the pointer was then (1/256 pixels).
     /// Once the pointer moves a few pixels the window is restored and moved with it; let go
@@ -2436,8 +2437,11 @@ impl Desk {
     /// Starts moving a window with the pointer.
     pub(crate) fn begin_move(&mut self, id: WindowId) {
         let Some(w) = self.windows.get(&id) else { return };
-        let dx = self.pointer.x - (i64::from(w.place.0) << 8);
-        let dy = self.pointer.y - (i64::from(w.place.1) << 8);
+        // In whole pixels, so that the window follows the pointer as drawn: an absolute pointer
+        // (a tablet) lands anywhere inside a pixel, and keeping the part of a pixel would move
+        // the window one pixel less than the pointer when the drag ends lower in its pixel.
+        let dx = ((self.pointer.x >> 8) - i64::from(w.place.0)) << 8;
+        let dy = ((self.pointer.y >> 8) - i64::from(w.place.1)) << 8;
         self.pointer.grab = Grab::Move(id, dx, dy);
         self.damage_pointer();
     }
