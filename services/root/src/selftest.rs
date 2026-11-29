@@ -145,6 +145,12 @@ fn all(
     }
     step("crash and restart", crash.as_ref().map(|_| ()).map_err(Clone::clone))?;
     done.push("a driver crashed and restarted");
+    let usb = crate::usbtest::run(&devmgr);
+    if let Ok(summary) = &usb {
+        granite::println!("USB self-test passed: {summary}");
+    }
+    step("USB", usb.as_ref().map(|_| ()).map_err(Clone::clone))?;
+    done.push("USB devices coming and going");
     sup.start(Kind::Storage, "")?;
     let storage = crate::storagetest::connect(&sup)?;
     let st = crate::storagetest::run(&storage, &devmgr);

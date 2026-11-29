@@ -42,6 +42,7 @@ mod shelltest;
 mod storagetest;
 mod supervisetest;
 mod supervisor;
+mod usbtest;
 
 use granite::memory::Memory;
 use granite::notification::Notification;

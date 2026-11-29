@@ -56,6 +56,9 @@ const CALL_MS: u64 = 5_000;
 /// How often the watcher looks for what is new or has come back, and how often an idle reader
 /// checks that its device is still there.
 const CHECK_MS: u64 = 1_000;
+/// How often the list is looked at while the device manager is watched: it signals every change
+/// (note 0029, section 7), so this only catches a signal missed while it restarted.
+const SLOW_MS: u64 = 10_000;
 /// How many times opening one device may fail before it is left alone.
 const MAX_TRIES: u32 = 5;
 /// How many messages may wait for the main thread. If it is stuck for long, readers drop
@@ -169,6 +172,9 @@ struct Open {
 pub struct Devices {
     supervisor: supervisor::Client,
     devmgr: Option<devices::Client>,
+    /// Signalled by the device manager whenever its list changes, once `watching`.
+    note: Option<Notification>,
+    watching: bool,
     open: Vec<Open>,
     /// Devices of a device manager that has gone, whose readers are ending.
     retiring: Vec<Open>,
@@ -189,6 +195,8 @@ impl Devices {
         Devices {
             supervisor,
             devmgr: None,
+            note: Notification::create().ok(),
+            watching: false,
             open: Vec::new(),
             retiring: Vec::new(),
             ignored: Vec::new(),
@@ -210,7 +218,14 @@ impl Devices {
         loop {
             self.reap();
             self.look();
-            time::sleep_ms(CHECK_MS);
+            // Until the next change the device manager signals, or a slow look.
+            let ms = if self.watching { SLOW_MS } else { CHECK_MS };
+            match &self.note {
+                Some(n) => {
+                    let _ = n.wait(time::after_ms(ms));
+                }
+                None => time::sleep_ms(ms),
+            }
         }
     }
 
@@ -246,6 +261,7 @@ impl Devices {
     fn devmgr_gone(&mut self) {
         granite::println!("input: the device manager has gone; looking for it again.");
         self.devmgr = None;
+        self.watching = false;
         self.ignored.clear();
         self.tries.clear();
         for open in &self.open {
@@ -276,6 +292,13 @@ impl Devices {
     fn look(&mut self) {
         if self.devmgr.is_none() && !self.connect() {
             return;
+        }
+        if !self.watching
+            && let (Some(client), Some(n)) = (&self.devmgr, &self.note)
+            && let Ok(copy) =
+                n.0.duplicate(granite::sys::rights::SIGNAL | granite::sys::rights::TRANSFER)
+        {
+            self.watching = client.watch(Notification(copy), 1).is_ok();
         }
         let listed = match &self.devmgr {
             Some(client) => client.list_all(),

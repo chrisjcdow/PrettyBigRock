@@ -146,12 +146,57 @@ pub fn run(d: &Devmgr, inputs: &Inputs) -> Result<String, String> {
     Ok(done.join(", "))
 }
 
+/// The USB devices every configuration with a USB controller has: a keyboard and a tablet.
+const USB_DEVICES: usize = 2;
+
+/// Checks the USB host controllers and the interfaces found through them (note 0029, section
+/// 7): how many controllers (two on the Roxy-like configuration, one on ARM64 EL1, else none)
+/// and interfaces there are. Each interface is its controller's child, at a path below the
+/// controller's, with QEMU's strings, and has no driver until stage 5.
+fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
+    let hosts: Vec<&DeviceInfo> = list.iter().filter(|x| x.kind == DeviceClass::UsbHost).collect();
+    let want = if cfg!(target_arch = "x86_64") { [0, 2] } else { [0, 1] };
+    if !want.contains(&hosts.len()) {
+        return Err(format!("{} USB host controllers; the list is {list:?}", hosts.len()));
+    }
+    let found: Vec<&DeviceInfo> = list.iter().filter(|x| x.path.starts_with("usb ")).collect();
+    for x in &found {
+        let Some(host) = hosts.iter().find(|h| h.id == x.parent) else {
+            return Err(format!("a USB device without its controller: {x:?}"));
+        };
+        let at = host.path.strip_prefix("pci ").unwrap_or("?");
+        let fine = x.path.starts_with(&format!("usb {at}-"))
+            && x.path.ends_with(":0")
+            && x.product.starts_with("QEMU QEMU USB")
+            && !x.serial.is_empty()
+            && (x.state == DeviceState::Unclaimed || x.name == "usbtest");
+        if !fine {
+            return Err(format!("a USB device is listed as {x:?}, on {host:?}"));
+        }
+    }
+    let want_found = if hosts.is_empty() { 0 } else { USB_DEVICES };
+    if found.len() != want_found {
+        return Err(format!(
+            "{} USB devices, expected {want_found}; the list is {list:?}",
+            found.len()
+        ));
+    }
+    Ok((hosts.len(), found.len()))
+}
+
 /// Waits for every driver to be running, and checks the list against what the machine has.
 fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
     let end = time::after_ms(WAIT_MS);
     let list = loop {
         let list = d.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
-        if list.iter().all(|x| matches!(x.state, DeviceState::Running | DeviceState::Disabled)) {
+        // USB devices are found after their host drivers start: a keyboard and a tablet on
+        // every configuration that has a USB controller (note 0031, section 3).
+        let hosts = list.iter().filter(|x| x.kind == DeviceClass::UsbHost).count();
+        let found = list.iter().filter(|x| x.path.starts_with("usb ")).count();
+        let settled = list.iter().all(|x| {
+            matches!(x.state, DeviceState::Running | DeviceState::Disabled | DeviceState::Unclaimed)
+        });
+        if settled && (hosts == 0 || found >= USB_DEVICES) {
             break list;
         }
         if time::now() > end {
@@ -159,9 +204,12 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
         }
         time::sleep_ms(20);
     };
-    if let Some(bad) = list.iter().find(|x| x.state != DeviceState::Running) {
+    if let Some(bad) =
+        list.iter().find(|x| !matches!(x.state, DeviceState::Running | DeviceState::Unclaimed))
+    {
         return Err(format!("{} is {:?}", bad.name, bad.state));
     }
+    let usb = usb_devices(&list)?;
     let count = |class: DeviceClass, prefix: &str| {
         list.iter().filter(|x| x.kind == class && x.name.starts_with(prefix)).count()
     };
@@ -229,6 +277,8 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
             usize::from(m.screen.is_some()),
         ),
         ("virtio-gpus", count(DeviceClass::Display, "virtio-gpu"), usize::from(m.screen.is_none())),
+        ("USB host controllers", usb.0, usb.0),
+        ("USB devices", usb.1, usb.1),
     ];
     for (what, have, wanted) in want {
         if have != wanted {

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# The test USB class driver (docs/design/0029-usb.md, section 10), started only in self-test
+# runs. It claims a boot-protocol mouse's interface (class 3, sub-class 1, protocol 2): QEMU's
+# usb-mouse, which the boot tests plug in and pull out and nothing else uses. Like every class
+# driver it gets one capability, to its interface, and no device memory of its own.
+class test
+match usb class 3:1:2
+budget 2M

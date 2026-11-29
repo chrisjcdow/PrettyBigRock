@@ -90,6 +90,8 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("pbr-users", "users", "users"),
     ("pbr-sandbox", "sandbox", "sandbox"),
     ("pbr-driver-ahci", "ahci", "drivers/ahci"),
+    ("pbr-driver-ehci", "ehci", "drivers/ehci"),
+    ("pbr-driver-usbtest", "usbtest", "drivers/usbtest"),
     ("pbr-driver-framebuffer", "framebuffer", "drivers/framebuffer"),
     ("pbr-driver-ps2", "ps2", "drivers/ps2"),
     ("pbr-driver-serial16550", "serial16550", "drivers/serial16550"),
@@ -122,6 +124,8 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
 /// Drivers' manifests sit beside their programs (note 0011, section 5).
 const ARCHIVE_FILES: &[(&str, &str)] = &[
     ("drivers/ahci.drv", "drivers/ahci.drv"),
+    ("drivers/ehci.drv", "drivers/ehci.drv"),
+    ("drivers/usbtest.drv", "drivers/usbtest.drv"),
     ("drivers/framebuffer.drv", "drivers/framebuffer.drv"),
     ("drivers/ps2.drv", "drivers/ps2.drv"),
     ("drivers/serial16550.drv", "drivers/serial16550.drv"),
@@ -163,6 +167,8 @@ const PROGRAM_CRATES: &[&str] = &[
     "pbr-draw",
     "pbr-driver",
     "pbr-driver-ahci",
+    "pbr-driver-ehci",
+    "pbr-driver-usbtest",
     "pbr-driver-framebuffer",
     "pbr-driver-ps2",
     "pbr-driver-serial16550",
@@ -332,6 +338,7 @@ fn run(args: &[String]) -> Result {
                     qemu::Screens::FirmwareWithTablet
                 },
                 ahci: qemu::Ahci::None,
+                usb: qemu::Usb::None,
             };
             qemu::run(&cfg, &img, &work_dir(&root)?)
         }

@@ -40,6 +40,22 @@ pub struct Config {
     pub screens: Screens,
     /// What is on an AHCI (SATA) controller (note 0031, section 3).
     pub ahci: Ahci,
+    /// The USB controllers it has (note 0031, section 3).
+    pub usb: Usb,
+}
+
+/// The EHCI controllers a configuration has (note 0031, section 3), each with QEMU's
+/// keyboard and tablet ([`command`] says how they are kept from the runner's input).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Usb {
+    /// None (x86-64 UEFI and ARM64 EL2).
+    None,
+    /// Two `ich9-usb-ehci1` without companions, at Roxy's addresses (00:1d.0 and 00:1a.0), so
+    /// on the same interrupt line as Roxy's share one: a keyboard and a tablet on the first
+    /// (the Roxy-like configuration).
+    Two,
+    /// One, with a keyboard and a tablet (ARM64 EL1).
+    One,
 }
 
 /// The disks a configuration has on an AHCI controller (note 0031, section 3).
@@ -105,6 +121,7 @@ pub const TESTS: &[Config] = &[
         ],
         screens: Screens::TwoVirtioGpu,
         ahci: Ahci::None,
+        usb: Usb::None,
     },
     Config {
         name: "x86-64, BIOS",
@@ -117,6 +134,7 @@ pub const TESTS: &[Config] = &[
         cpu: Some("SandyBridge"),
         expect: &[
             "on x86-64, started by BIOS.",
+            "USB self-test passed: 2 controllers;",
             "GenuineIntel",
             ", XSAVE",
             "Meltdown:      separate page tables (KPTI)",
@@ -147,6 +165,7 @@ pub const TESTS: &[Config] = &[
         ],
         screens: Screens::Firmware,
         ahci: Ahci::Foreign,
+        usb: Usb::Two,
     },
     Config {
         name: "ARM64, UEFI",
@@ -158,6 +177,7 @@ pub const TESTS: &[Config] = &[
         expect: &[
             "on ARM64, started by UEFI.",
             "exception level 1",
+            "USB self-test passed: 1 controllers;",
             "Cores:         4 found, 4 running",
             "Screens:       1 (",
             "Randomness:    seeded",
@@ -179,6 +199,7 @@ pub const TESTS: &[Config] = &[
         ],
         screens: Screens::FirmwareWithTablet,
         ahci: Ahci::System,
+        usb: Usb::One,
     },
     Config {
         name: "ARM64, UEFI, starting at EL2",
@@ -209,6 +230,7 @@ pub const TESTS: &[Config] = &[
         ],
         screens: Screens::TwoVirtioGpu,
         ahci: Ahci::None,
+        usb: Usb::None,
     },
 ];
 
@@ -433,7 +455,6 @@ pub(crate) fn command_on(
         if firmware_screen {
             cmd.args(["-device", "ramfb,id=gpu"]);
         }
-        cmd.args(["-device", "qemu-xhci", "-device", "usb-kbd"]);
         cmd.arg("-drive").arg(format!("if=none,id=disk,{drive}"));
         cmd.args(["-device", "virtio-blk-pci,drive=disk", "-device", "virtio-rng-pci"]);
     }
@@ -470,6 +491,31 @@ pub(crate) fn command_on(
         }
         cmd.arg("-drive").arg(format!("if=none,id=foreign,format=raw,file={}", foreign.display()));
         cmd.args(["-device", "ide-hd,drive=foreign,bus=ide.2"]);
+    }
+    // USB (note 0031, section 3). High-speed devices (QEMU's default `usb_version=2`), since a
+    // controller without companions can't reach slower ones on its own ports.
+    match cfg.usb {
+        Usb::None => {}
+        // QEMU gives keys and clicks sent to no screen in particular to the newest keyboard or
+        // pointer not tied to a screen, which would be these, and the PS/2 and untied virtio
+        // devices the tests send to would get nothing. Until stage 5 makes USB the Roxy-like
+        // configuration's input, they are tied to a screen of their own there, which nothing
+        // is sent to: a `secondary-vga`, which has no video BIOS for the firmware to use, and
+        // no driver (a `ramfb` brings its own video BIOS, which takes the screen from the
+        // VGA). On ARM64 the runner sends every key to `gpu`, where the virtio keyboard is, and
+        // the tablet is tied to `gpu`, which is sent only relative movement.
+        Usb::Two => {
+            cmd.args(["-device", "secondary-vga,id=usbscreen"]);
+            cmd.args(["-device", "ich9-usb-ehci1,id=ehci,addr=1d.0"]);
+            cmd.args(["-device", "ich9-usb-ehci1,id=ehci2,addr=1a.0"]);
+            cmd.args(["-device", "usb-kbd,bus=ehci.0,port=1,display=usbscreen"]);
+            cmd.args(["-device", "usb-tablet,bus=ehci.0,port=2,display=usbscreen"]);
+        }
+        Usb::One => {
+            cmd.args(["-device", "ich9-usb-ehci1,id=ehci"]);
+            cmd.args(["-device", "usb-kbd,bus=ehci.0,port=1"]);
+            cmd.args(["-device", "usb-tablet,bus=ehci.0,port=2,display=gpu"]);
+        }
     }
     let classic = if fresh {
         classic_copy(cfg, work)?
@@ -597,6 +643,8 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
     // The guest's requests to unplug the second screen and plug it in again, done so far.
     let mut plugs = [false; 2];
     let mut injected = [false; STAGES.len()];
+    // The USB self-test's plugs and unplugs, done so far.
+    let mut usb_plugs = [false; 4];
     let mut typed = 0;
     // How many tablets have been pointed with.
     let mut tablets = 0u32;
@@ -637,6 +685,30 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
                         "sending input to QEMU: {e}\n--- serial output ---\n{text}"
                     ));
                 }
+            }
+        }
+        // The USB self-test asks for QEMU's usb-mouse to be plugged in and pulled out
+        // (note 0029, section 10), twice.
+        for (i, done) in usb_plugs.iter_mut().enumerate() {
+            let (round, plug) = (i / 2 + 1, i % 2 == 0);
+            let marker =
+                format!("USB self-test: {} mouse {round}", if plug { "plug" } else { "unplug" });
+            if *done || !text.contains(&marker) {
+                continue;
+            }
+            *done = true;
+            eprintln!("  ({})", marker.trim_start_matches("USB self-test: "));
+            let cmd = if plug {
+                format!(
+                    r#"{{"execute":"device_add","arguments":{{"driver":"usb-mouse","id":"usbmouse{round}","bus":"ehci.0","port":"3"}}}}"#
+                )
+            } else {
+                format!(r#"{{"execute":"device_del","arguments":{{"id":"usbmouse{round}"}}}}"#)
+            };
+            if let Err(e) = qmp.connect().and_then(|_| qmp.command(&cmd)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{marker}: {e}\n--- serial output ---\n{text}"));
             }
         }
         // The input service's self-test: a key held, let go, and tapped.
