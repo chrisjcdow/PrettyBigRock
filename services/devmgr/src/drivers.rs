@@ -440,13 +440,15 @@ pub fn plan_framebuffer(
 }
 
 /// Starts the driver for `plan`. `host` is the endpoint drivers report to; the driver's copy is
-/// badged with `id`.
+/// badged with `id`. `path` is the device's (`pci 0000:00:1d.0`): a PCI driver is told its
+/// address in its arguments (`at=0000:00:1d.0`), which a USB host driver names paths with.
 pub fn start(
     d: &Driver<'_>,
     plan: &Plan,
     host: &Endpoint,
     id: u32,
     label: &str,
+    path: &str,
     selftest: bool,
 ) -> Result<Spawned, PlanError> {
     let name = format!("{}@{label}", d.name);
@@ -525,8 +527,14 @@ pub fn start(
         grants.push((role::USB, usb.raw(), rights::SEND, false));
     }
     // In self-test runs the driver also serves `pbr.driver.debug`.
-    let args =
-        if selftest { format!("{} selftest", d.manifest.args) } else { d.manifest.args.clone() };
+    let mut args = d.manifest.args.clone();
+    if let Some(at) = path.strip_prefix("pci ") {
+        args = format!("{args} at={at}");
+    }
+    if selftest {
+        args = format!("{args} selftest");
+    }
+    let args = String::from(args.trim());
     let spawned = process::spawn(&Spawn {
         name: &name,
         program: d.program,

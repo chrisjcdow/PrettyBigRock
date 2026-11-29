@@ -422,7 +422,9 @@ fn add(
     let mut history = History::new();
     history.started(supervise::now_ms());
     let started = plan.and_then(|plan| {
-        drivers::start(d, &plan, host_ep, id, &label, selftest).map(|s| (s, plan)).map_err(|e| e.0)
+        drivers::start(d, &plan, host_ep, id, &label, &path, selftest)
+            .map(|s| (s, plan))
+            .map_err(|e| e.0)
     });
     let (state, process, plan) = match started {
         Ok((s, p)) => (DeviceState::Starting, Some(s), Some(p)),
@@ -695,15 +697,23 @@ impl devices::Server for Public {
                 }
                 Some(e) if e.declined => Err(DevicesError::NoSuchDevice),
                 Some(e) => {
-                    // The process serving it: its own, or for a child its parent's. One that
-                    // has ended but hasn't been noticed yet is not ready either.
-                    let owner = if e.parent == 0 { Some(e) } else { find(e.parent) };
+                    // The process serving it: its own (a USB interface's class driver has its
+                    // own), or for an AHCI controller's disk its parent's. One that has ended
+                    // but hasn't been noticed yet is not ready either.
+                    let owner =
+                        if e.parent == 0 || e.usb.is_some() { Some(e) } else { find(e.parent) };
                     let alive =
                         owner.and_then(|o| o.process.as_ref()).is_some_and(supervise::alive);
                     match (&e.service, e.state) {
                         (Some(h), DeviceState::Running) if alive => h
                             .duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE)
-                            .map_err(|_| DevicesError::NotReady),
+                            .map_err(|err| {
+                                granite::println!(
+                                    "devmgr: {}: its endpoint can't be copied: {err}",
+                                    e.name
+                                );
+                                DevicesError::NotReady
+                            }),
                         _ => Err(DevicesError::NotReady),
                     }
                 }

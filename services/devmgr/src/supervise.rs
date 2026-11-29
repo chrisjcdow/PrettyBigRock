@@ -274,11 +274,11 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
     } else {
         None
     };
-    let (plan, driver, function, name) = {
+    let (plan, driver, function, name, path) = {
         let mut g = REGISTRY.lock();
         let Some(e) = entry(&mut g, id) else { return };
         e.due = None;
-        (e.plan.take(), e.driver, e.label.clone(), e.name.clone())
+        (e.plan.take(), e.driver, e.label.clone(), e.name.clone(), e.path.clone())
     };
     let mut plan = plan;
     if let (Some(p), Some(Ok(cap))) = (plan.as_mut(), fresh.as_ref().map(|r| r.as_ref()))
@@ -291,7 +291,7 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
         plan = None;
     }
     let result = match (&plan, drivers.get(driver)) {
-        (Some(plan), Some(d)) => drivers::start(d, plan, host, id, &function, selftest),
+        (Some(plan), Some(d)) => drivers::start(d, plan, host, id, &function, &path, selftest),
         _ => Err(drivers::PlanError("nothing to start it with".into())),
     };
     let mut g = REGISTRY.lock();

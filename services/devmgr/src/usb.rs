@@ -249,8 +249,8 @@ fn added(
             speed: speed(i.speed),
         };
         let plan = drivers::plan_usb(&record, cap).map_err(|e| e.0)?;
-        let s =
-            drivers::start(&drivers[d], &plan, host_ep, id, &label, selftest).map_err(|e| e.0)?;
+        let s = drivers::start(&drivers[d], &plan, host_ep, id, &label, "", selftest)
+            .map_err(|e| e.0)?;
         Ok((s, plan))
     });
     let mut history = History::new();
