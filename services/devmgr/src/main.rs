@@ -22,6 +22,7 @@ mod drivers;
 mod ecam;
 mod phys;
 mod supervise;
+mod usb;
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -104,6 +105,13 @@ struct Entry {
     due: Option<u64>,
     /// When the driver was last started (milliseconds on the clock).
     started_at: u64,
+    /// For a USB interface: what the device manager knows of it on its host driver.
+    usb: Option<usb::UsbPart>,
+    /// For a USB host driver: whether it is being watched for changes since it was last ready,
+    /// and, after a restart, until when (milliseconds) its interfaces from before may be found
+    /// again.
+    watched: bool,
+    lost_until: Option<u64>,
 }
 
 struct Registry {
@@ -129,9 +137,12 @@ impl Registry {
         self.watchers.retain(|(_, n, bits)| n.signal(*bits).is_ok());
     }
 
-    /// The children of device `parent`.
+    /// The children of device `parent` that its own process serves (an AHCI controller's
+    /// disks). A USB host driver's interfaces have processes of their own, and aren't these.
     fn children_of(&mut self, parent: u32) -> impl Iterator<Item = &mut Entry> {
-        self.devices.iter_mut().filter(move |e| e.parent == parent && parent != 0)
+        self.devices
+            .iter_mut()
+            .filter(move |e| e.parent == parent && parent != 0 && e.usb.is_none())
     }
 }
 
@@ -205,6 +216,9 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     // devices might still be doing DMA into memory the supervisor is keeping for them. Only then
     // is that memory released. (Functions no driver is chosen for were never given to anyone,
     // and are left alone: one of them may be the display the kernel's own console is on.)
+    // The ACPI service: for routing the interrupt pins of PCI functions without MSI, and for
+    // the devices its tables describe (below).
+    let acpi = keeper.as_ref().and_then(acpi_client);
     let reader = phys::PhysReader::new(&memory);
     let mut regions = Vec::new();
     if machine.rsdp != 0
@@ -287,6 +301,11 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                 }
             };
             let mut page = page;
+            // A USB controller is taken from the firmware before it is switched off (note 0029,
+            // section 2), whether or not its driver is ever started.
+            if (f.class, f.subclass, f.prog_if) == pbr_devices::handover::EHCI_CLASS {
+                take_from_firmware(&f, &mut page, &memory, &label);
+            }
             pci::quiet(&mut page);
             found.push((segment, f, i, config, page));
         }
@@ -301,10 +320,19 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             Err(e) => granite::println!("devmgr: can't release what was kept: {e}"),
         }
     }
-    for (segment, f, i, config, page) in found {
+    for (segment, f, i, config, mut page) in found {
         let d = &drivers[i];
         let a = f.addr;
         let id = REGISTRY.lock().new_id();
+        // A function without MSI or MSI-X raises its interrupt on a wired line, which the
+        // firmware's `_PRT` says (note 0027, section 2). Its pin is in configuration space.
+        let msi = f.capabilities.iter().any(|c| c.id == 5 || c.id == 0x11);
+        let wired = if d.manifest.irqs > 0 && !msi {
+            let pin = (pbr_devices::pci::Config::read(&mut page, 0x3C) >> 8 & 0xFF) as u8;
+            route(acpi.as_ref(), segment, a, pin)
+        } else {
+            None
+        };
         let plan = drivers::plan(
             &f,
             &all_bars,
@@ -315,6 +343,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             pool.as_ref(),
             keeper.as_ref(),
             log_control.as_ref(),
+            wired.as_ref().and_then(|w| lines.as_ref().map(|l| (l, *w))),
         )
         .map_err(|e| e.0);
         let label = alloc::format!("{:02x}:{:02x}.{}", a.bus, a.device, a.function);
@@ -325,7 +354,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     // The devices the firmware's ACPI tables describe (note 0028, section 7): the ACPI service
     // lists them, and a driver whose manifest matches one of a device's IDs is started for it.
     // Without the service, only what needs no AML is found: PCI devices with MSI.
-    match keeper.as_ref().map(acpi_devices) {
+    match acpi.as_ref().map(acpi_devices) {
         Some(Ok(listed)) => {
             if let (Some(io), Some(lines)) = (&io_ports, &lines) {
                 for d in &listed {
@@ -336,7 +365,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         Some(Err(e)) => granite::println!(
             "devmgr: the ACPI service can't be asked ({e}): only PCI devices with MSI are found."
         ),
-        None => granite::println!("devmgr: no supervisor to find the ACPI service through."),
+        None => granite::println!("devmgr: no ACPI service: only PCI devices with MSI are found."),
     }
     // The firmware's screen. One is served; more would need a way to pick between them. If
     // it is drawn by a PCI device that has a display driver of its own, that driver has it:
@@ -423,6 +452,9 @@ fn add(
         history,
         due: None,
         started_at: supervise::now_ms(),
+        usb: None,
+        watched: false,
+        lost_until: None,
     });
     g.changed();
 }
@@ -439,11 +471,101 @@ fn clip(mut s: String, max: usize) -> String {
     s
 }
 
+/// The ACPI service, found through the supervisor.
+fn acpi_client(keeper: &supervisor::Client) -> Option<acpi_if::Client> {
+    match keeper.lookup("acpi") {
+        Ok(ep) => {
+            let mut c = acpi_if::Client::new(Endpoint(ep));
+            c.set_timeout_ms(30_000);
+            Some(c)
+        }
+        Err(e) => {
+            granite::println!("devmgr: the ACPI service can't be found ({e}).");
+            None
+        }
+    }
+}
+
+/// Where the firmware routes PCI function `a`'s interrupt pin `pin` (1 to 4, INTA to INTD).
+fn route(
+    acpi: Option<&acpi_if::Client>,
+    segment: u16,
+    a: pci::Address,
+    pin: u8,
+) -> Option<drivers::Wired> {
+    let label = alloc::format!("{:02x}:{:02x}.{}", a.bus, a.device, a.function);
+    if !(1..=4).contains(&pin) {
+        granite::println!("devmgr: {label}: no MSI and no interrupt pin.");
+        return None;
+    }
+    let Some(acpi) = acpi else {
+        granite::println!("devmgr: {label}: no MSI, and no ACPI service to route its pin.");
+        return None;
+    };
+    match acpi.route(segment, a.bus, a.device, pin) {
+        Ok(l) => {
+            granite::println!(
+                "devmgr: {label}: INT{} is line {} ({}, active {}).",
+                char::from(b'A' + pin - 1),
+                l.number,
+                if l.level { "level" } else { "edge" },
+                if l.active_low { "low" } else { "high" }
+            );
+            Some(drivers::Wired { number: l.number, level: l.level, active_low: l.active_low })
+        }
+        Err(e) => {
+            granite::println!("devmgr: {label}: its pin can't be routed ({e}).");
+            None
+        }
+    }
+}
+
+/// Takes EHCI controller `f` from the firmware (note 0029, section 2), reading its `HCCPARAMS`
+/// through a mapping of its registers' page made for the purpose.
+fn take_from_firmware(
+    f: &pci::Function,
+    page: &mut ConfigPage,
+    memory: &DeviceMemory,
+    label: &str,
+) {
+    use pbr_devices::handover::{self, Handover};
+    use pbr_devices::regs::Registers;
+    // Memory decoding off: the firmware isn't using it either.
+    if pbr_devices::pci::Config::read(page, 4) & 2 == 0 {
+        return;
+    }
+    let Some(bar) = f.bars.iter().find(|b| b.index == 0 && b.kind != pci::BarKind::Io) else {
+        return;
+    };
+    let base = bar.base & !0xFFF;
+    let at = (bar.base & 0xFFF) as usize;
+    let hcc = memory
+        .slice(base, 4096, rights::READ | rights::MAP)
+        .and_then(|m| m.map(0, 4096, perm::READ))
+        .map(|m| Mmio::new(m).read32(at + pbr_usb_regs::HCCPARAMS));
+    let hcc = match hcc {
+        Ok(v) => v,
+        Err(e) => {
+            granite::println!("devmgr: {label}: can't read its registers to take it ({e}).");
+            return;
+        }
+    };
+    match handover::ehci(page, hcc, |ms| granite::time::sleep_ms(u64::from(ms))) {
+        Handover::NoCapability => {}
+        Handover::Taken => granite::println!("devmgr: {label}: taken from the firmware."),
+        Handover::Late => granite::println!(
+            "devmgr: {label}: the firmware didn't let go in a second; taken anyway."
+        ),
+    }
+}
+
+/// EHCI's register holding `EECP` (`pbr-usb` has the rest; the device manager needs this one).
+mod pbr_usb_regs {
+    pub const HCCPARAMS: usize = 0x08;
+}
+
 /// Every device the ACPI service lists.
-fn acpi_devices(keeper: &supervisor::Client) -> Result<Vec<acpi_if::Device>, String> {
-    let ep = keeper.lookup("acpi").map_err(|e| alloc::format!("{e}"))?;
-    let mut c = acpi_if::Client::new(Endpoint(ep));
-    c.set_timeout_ms(30_000);
+fn acpi_devices(c: &acpi_if::Client) -> Result<Vec<acpi_if::Device>, String> {
     let mut out = Vec::new();
     let mut first = 0;
     loop {
@@ -568,7 +690,9 @@ impl devices::Server for Public {
                 Some(e) if e.state == DeviceState::Disabled => Err(DevicesError::Disabled),
                 // A controller's driver is the device manager's to talk to; its children are
                 // what clients open.
-                Some(e) if e.class == Class::Controller => Err(DevicesError::NotAllowed),
+                Some(e) if matches!(e.class, Class::Controller | Class::UsbHost) => {
+                    Err(DevicesError::NotAllowed)
+                }
                 Some(e) if e.declined => Err(DevicesError::NoSuchDevice),
                 Some(e) => {
                     // The process serving it: its own, or for a child its parent's. One that
@@ -693,7 +817,8 @@ impl host::Server for Host {
                         c.state = DeviceState::Running;
                     }
                 }
-                g.devices.retain(|e| e.parent != id || e.service.is_some());
+                // (A USB host driver's interfaces are its class drivers', not its own.)
+                g.devices.retain(|e| e.parent != id || e.service.is_some() || e.usb.is_some());
                 g.changed();
             }
             r
@@ -732,6 +857,24 @@ impl host::Server for Host {
             Ok(id) => reply.ok(id),
             Err(e) => reply.err(e),
         });
+    }
+
+    fn reconnect(&mut self, reply: host::reconnect::Reply) {
+        // Answered later, by the supervising thread, once the interface is found again (or
+        // isn't): it is the one that talks to host drivers (`usb::poll`).
+        let id = reply.badge() as u32;
+        let mut g = REGISTRY.lock();
+        match g.devices.iter_mut().find(|e| e.id == id).and_then(|e| e.usb.as_mut()) {
+            Some(u) => {
+                u.waiting = Some(reply);
+                drop(g);
+                supervise::wake_up();
+            }
+            None => {
+                drop(g);
+                answered(reply.err(HostError::Gone));
+            }
+        }
     }
 
     fn decline(&mut self, reason: String, reply: host::decline::Reply) {
@@ -815,6 +958,9 @@ fn child(
         history: History::new(),
         due: None,
         started_at: supervise::now_ms(),
+        usb: None,
+        watched: false,
+        lost_until: None,
     });
     g.changed();
     Ok(id)

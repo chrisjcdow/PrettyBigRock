@@ -69,6 +69,8 @@ pub fn device_class(c: Class) -> pbr_interfaces::pbr_devices::DeviceClass {
         Class::Serial => DeviceClass::Serial,
         Class::Display => DeviceClass::Display,
         Class::Controller => DeviceClass::Controller,
+        Class::UsbHost => DeviceClass::UsbHost,
+        Class::Test => DeviceClass::Test,
     }
 }
 
@@ -120,6 +122,21 @@ pub struct Plan {
     /// drives the screen must be able to stop the kernel drawing its text on it
     /// (`console_screen_release`, note 0010 section 7). Nothing else is given it.
     pub log_control: Option<Handle>,
+    /// A USB class driver's capability to its interface on the host driver (note 0029,
+    /// section 6), opened afresh for each start.
+    pub usb: Option<Handle>,
+}
+
+/// A wired interrupt line, as the firmware's `_PRT` routes a PCI function's pin to it (note
+/// 0027, section 2): for a function without MSI, such as Roxy's EHCI controllers.
+#[derive(Clone, Copy, Debug)]
+pub struct Wired {
+    /// The line's number (x86-64: the global system interrupt; ARM64: the GIC's ID).
+    pub number: u32,
+    /// Level-triggered (PCI's lines are, and may be shared).
+    pub level: bool,
+    /// Active low.
+    pub active_low: bool,
 }
 
 /// Why a plan couldn't be made.
@@ -148,7 +165,8 @@ fn givable<'a>(
 /// manager's own mapping of the configuration space `config`. A copy of the DMA memory goes to
 /// `keeper` (the supervisor) to keep, so that it outlives this device manager if it dies
 /// (note 0018, section 4). `log_control` is the device manager's kernel log with `CONTROL`;
-/// a display driver gets a copy with only that right.
+/// a display driver gets a copy with only that right. `wired`, for a function without MSI, is
+/// the line its pin is routed to and the device manager's lines to slice it from.
 #[allow(clippy::too_many_arguments)] // each is a different root capability or its mapping
 pub fn plan(
     f: &Function,
@@ -160,6 +178,7 @@ pub fn plan(
     pool: Option<&Interrupts>,
     keeper: Option<&supervisor::Client>,
     log_control: Option<&Handle>,
+    wired: Option<(&Interrupts, Wired)>,
 ) -> Result<Plan, PlanError> {
     let mut record = Record::new(Kind::Pci);
     record.vendor = f.vendor;
@@ -181,7 +200,25 @@ pub fn plan(
     }
 
     let mut msis = Vec::new();
-    for i in 0..m.irqs as usize {
+    if let (Some((lines, w)), true) = (wired, m.irqs > 0) {
+        // One line, whatever the manifest asks: a function has one pin. The driver tells it
+        // apart from a message-signalled interrupt by the record's address, 0. The line's
+        // trigger and polarity are set before anyone binds it; a second function on the same
+        // line finds it set already (and possibly bound), which is fine.
+        let one =
+            lines.slice(u64::from(w.number), 1, rights::ALL).map_err(err("slicing a line"))?;
+        let mode = if w.level { granite::device::line_mode::LEVEL } else { 0 }
+            | if w.active_low { granite::device::line_mode::ACTIVE_LOW } else { 0 };
+        if let Err(e) = one.configure(0, mode) {
+            granite::println!(
+                "devmgr: line {} can't be configured now ({e}); it is shared.",
+                w.number
+            );
+        }
+        record.interrupts[0] = Message { address: 0, data: w.number };
+        msis.push(one);
+    }
+    for i in 0..if wired.is_some() { 0 } else { m.irqs as usize } {
         let pool = pool
             .ok_or_else(|| PlanError("the driver wants interrupts and there is no pool".into()))?;
         let msi = pool.msi_allocate().map_err(err("allocating an interrupt"))?;
@@ -242,6 +279,43 @@ pub fn plan(
         ports: None,
         ports2: None,
         log_control: if m.class == Class::Display { copy_log_control(log_control) } else { None },
+        usb: None,
+    })
+}
+
+/// What the device record of a USB interface says (note 0029, section 6).
+pub struct UsbRecord {
+    pub vendor: u16,
+    pub product: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    pub number: u8,
+    /// 1 low, 2 full, 3 high speed.
+    pub speed: u8,
+}
+
+/// Makes the plan for a USB class driver: its record, and `usb`, its capability to the
+/// interface. It gets nothing else (note 0029, section 1).
+pub fn plan_usb(r: &UsbRecord, usb: Handle) -> Result<Plan, PlanError> {
+    let mut record = Record::new(Kind::UsbInterface);
+    (record.vendor, record.device) = (r.vendor, r.product);
+    (record.class, record.subclass, record.prog_if, record.revision) =
+        (r.class, r.subclass, r.protocol, r.number);
+    record.usb_speed = r.speed;
+    Ok(Plan {
+        record: write_record(&record)?,
+        kind: Kind::UsbInterface,
+        pci: None,
+        bars: Vec::new(),
+        irqs: Vec::new(),
+        dma: None,
+        dma_root: None,
+        buffers: Vec::new(),
+        ports: None,
+        ports2: None,
+        log_control: None,
+        usb: Some(usb),
     })
 }
 
@@ -326,6 +400,7 @@ pub fn plan_legacy(
         ports: Some(slice),
         ports2,
         log_control: None,
+        usb: None,
     })
 }
 
@@ -360,6 +435,7 @@ pub fn plan_framebuffer(
         ports: None,
         ports2: None,
         log_control,
+        usb: None,
     })
 }
 
@@ -442,6 +518,11 @@ pub fn start(
         && d.manifest.class == Class::Display
     {
         grants.push((role::LOG_CONTROL, log.raw(), rights::CONTROL, false));
+    }
+    // A USB class driver's one device capability: its interface. Sending to it is all it
+    // needs; copying it would let a class driver hand its interface to someone else.
+    if let Some(usb) = &plan.usb {
+        grants.push((role::USB, usb.raw(), rights::SEND, false));
     }
     // In self-test runs the driver also serves `pbr.driver.debug`.
     let args =

@@ -16,8 +16,10 @@ use crate::{REGISTRY, Registry};
 use alloc::vec;
 use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
+use granite::lock::Lock;
 use granite::notification::Notification;
 use granite::process::State;
+use granite::sys::rights;
 use granite::time;
 use pbr_devices::pci;
 use pbr_interfaces::pbr_devices::DeviceState;
@@ -26,6 +28,20 @@ use pbr_supervise::Decision;
 /// How long to wait at most for a notification. The kernel tells us when a process ends; this
 /// only makes sure a missed wake-up can't leave a crash unnoticed for long.
 const POLL_MS: u64 = 500;
+
+/// The bit other threads signal to have the supervising thread look again now (a class driver
+/// asked to `reconnect`).
+const LOOK: u64 = 4;
+
+/// A copy of the supervising thread's notification, for [`wake_up`].
+static WAKE: Lock<Option<Notification>> = Lock::new(None);
+
+/// Has the supervising thread look again now, instead of at its next round.
+pub fn wake_up() {
+    if let Some(n) = WAKE.lock().as_ref() {
+        let _ = n.signal(LOOK);
+    }
+}
 
 /// The clock, in milliseconds.
 pub fn now_ms() -> u64 {
@@ -46,6 +62,9 @@ pub fn run(drivers: &[Driver<'_>], host: &Endpoint, selftest: bool) -> ! {
             granite::process::exit(1);
         }
     };
+    if let Ok(h) = n.0.duplicate(rights::SIGNAL) {
+        *WAKE.lock() = Some(Notification(h));
+    }
     for e in REGISTRY.lock().devices.iter() {
         if let Some(p) = &e.process {
             let _ = p.process.watch(&n, 1);
@@ -59,7 +78,14 @@ pub fn run(drivers: &[Driver<'_>], host: &Endpoint, selftest: bool) -> ! {
         for id in due(now) {
             restart(id, drivers, host, selftest, &n);
         }
-        let wait = next_due().map_or(POLL_MS, |t| t.saturating_sub(now_ms()).min(POLL_MS));
+        // USB host drivers' changes, and class drivers waiting to reconnect (note 0029,
+        // section 6).
+        crate::usb::poll(drivers, host, selftest, &n);
+        let next = match (next_due(), crate::usb::next_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let wait = next.map_or(POLL_MS, |t| t.saturating_sub(now_ms()).min(POLL_MS));
         // Timing out is how the loop gets round again.
         let _ = n.wait(time::after_ms(wait));
     }
@@ -170,12 +196,19 @@ fn crashed(id: u32) {
             }
         }
     }
-    if e.state == DeviceState::Disabled {
+    let usb_host = e.class == pbr_devices::manifest::Class::UsbHost;
+    let disabled = e.state == DeviceState::Disabled;
+    if disabled {
         for c in g.children_of(id) {
             c.state = DeviceState::Disabled;
         }
     }
     g.changed();
+    drop(g);
+    // A USB host driver's interfaces wait for it, their class drivers still running.
+    if usb_host {
+        crate::usb::host_crashed(id, disabled);
+    }
 }
 
 /// Removes the copies of everything the plan holds (the driver's own table went when it ended;
@@ -224,12 +257,39 @@ fn zero(mem: &granite::memory::Memory) {
 
 /// Starts the driver for device `id` again.
 fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: &Notification) {
+    let usb = REGISTRY.lock().devices.iter().any(|e| e.id == id && e.usb.is_some());
+    // A USB class driver starts with a fresh capability to its interface; while its host
+    // driver is finding it again, it waits.
+    let fresh = if usb {
+        match crate::usb::reopen(id) {
+            None => {
+                let mut g = REGISTRY.lock();
+                if let Some(e) = entry(&mut g, id) {
+                    e.due = Some(now_ms() + 500);
+                }
+                return;
+            }
+            Some(r) => Some(r),
+        }
+    } else {
+        None
+    };
     let (plan, driver, function, name) = {
         let mut g = REGISTRY.lock();
         let Some(e) = entry(&mut g, id) else { return };
         e.due = None;
         (e.plan.take(), e.driver, e.label.clone(), e.name.clone())
     };
+    let mut plan = plan;
+    if let (Some(p), Some(Ok(cap))) = (plan.as_mut(), fresh.as_ref().map(|r| r.as_ref())) {
+        if let Ok(h) = cap.duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE) {
+            p.usb = Some(h);
+        }
+    }
+    if let Some(Err(why)) = &fresh {
+        granite::println!("devmgr: {name}: {why}");
+        plan = None;
+    }
     let result = match (&plan, drivers.get(driver)) {
         (Some(plan), Some(d)) => drivers::start(d, plan, host, id, &function, selftest),
         _ => Err(drivers::PlanError("nothing to start it with".into())),
