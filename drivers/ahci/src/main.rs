@@ -168,7 +168,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
 
     // Each disk is listed, then the controller says it is ready.
     let mut parent = host::Client::new(host_ep);
-    parent.set_deadline(time::after_ms(10_000));
+    parent.set_deadline(time::after_ms(pbr_driver::READY_MS));
     for (i, d) in controller.disks().iter().enumerate() {
         let id = &d.identity;
         granite::println!(

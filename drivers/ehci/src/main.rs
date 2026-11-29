@@ -189,7 +189,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         .mint(CLIENT_BADGE, rights::SEND | rights::TRANSFER | rights::DUPLICATE)
         .map_err(|_| "can't make the device manager's capability")?;
     let mut parent = pbr_interfaces::pbr_driver_host::Client::new(host_ep);
-    parent.set_deadline(time::after_ms(10_000));
+    parent.set_deadline(time::after_ms(pbr_driver::READY_MS));
     parent.ready(own.0).map_err(|_| "the device manager didn't take the endpoint")?;
     // Served through a copy: the driver keeps the original, to mint class drivers' badges from.
     let service =

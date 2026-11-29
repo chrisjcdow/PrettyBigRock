@@ -82,6 +82,12 @@ pub fn serve(ep: &Endpoint, buffer_size: usize, service: &mut impl Service) -> !
 /// copies with any badge it likes (note 0006, section 5).
 pub const CLIENT_BADGE: u64 = 1;
 
+/// How long a driver waits for the device manager to answer its `ready`. The device manager
+/// answers once it has started every device it found, which under emulation can take many
+/// seconds (the ACPI service runs AML to describe the legacy devices); a device manager that
+/// takes longer than this has hung, and the driver ends.
+pub const READY_MS: u64 = 60_000;
+
 /// Tells the device manager (`parent`) that the driver is serving, and gives it an endpoint
 /// clients may send to: a copy of `service` that can be sent, copied and passed on, but not
 /// received from, carrying [`CLIENT_BADGE`].
@@ -90,6 +96,6 @@ pub fn host_ready(parent: Endpoint, service: &Endpoint) -> Result<(), CallError<
         .mint(CLIENT_BADGE, rights::SEND | rights::TRANSFER | rights::DUPLICATE)
         .map_err(CallError::Call)?;
     let mut client = host::Client::new(parent);
-    client.set_deadline(time::after_ms(10_000));
+    client.set_deadline(time::after_ms(READY_MS));
     client.ready(send.0)
 }

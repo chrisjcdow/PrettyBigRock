@@ -1577,3 +1577,10 @@ class driver duplicated a capability it may only send to; QEMU's HID devices sta
 driver's process. The USB self-test passes on both configurations: the host driver crashed under
 the class driver, which reconnected within 0.7 s (KVM) or 1.9 s (emulated), and a mouse pulled
 out during a restart was gone after 10.6 s.
+Stress then failed now and then on the Roxy-like self-test (and CI once): under GitHub's
+emulation, drivers started first waited more than their 10 seconds for `ready` to be answered,
+which the device manager does only once it has started every device, and the ACPI service's AML
+(routing the EHCI pins, listing the legacy devices) took most of that. Every pin is now routed
+before any driver starts, and a driver waits up to 60 seconds (`pbr_driver::READY_MS`). Serving
+drivers from the start was tried and undone: the AHCI disks' numbers then depend on timing, and
+until stage 6 the storage service finds its disks again after a device manager restart by number.
