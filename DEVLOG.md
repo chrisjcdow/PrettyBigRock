@@ -1584,3 +1584,18 @@ which the device manager does only once it has started every device, and the ACP
 before any driver starts, and a driver waits up to 60 seconds (`pbr_driver::READY_MS`). Serving
 drivers from the start was tried and undone: the AHCI disks' numbers then depend on timing, and
 until stage 6 the storage service finds its disks again after a device manager restart by number.
+
+**Stage 5, 29 November (USB keyboards and mice, note 0030, section 2):** Sonnet wrote `lib/hid`
+and `drivers/usb-hid` from the note; I reviewed both. Its QEMU report descriptors were from
+memory and wrong (the mouse and tablet have five buttons now), so the test class driver printed
+the real ones from QEMU's devices for one experiment boot, and those are in the tests. In review,
+usage 0x32 (the `#` key of UK keyboards) was mapped rather than left dead. On QEMU: the tablet
+repeated its position with every click, so positions are posted only when they change; on ARM64
+EL1 the USB tablet, tied beside the virtio mouse, took the mouse's movement once polled, so it
+became that configuration's only tablet, untied; and a window dragged with the tablet ended a
+pixel short, because the compositor kept the grab's offset in 1/256 pixels (windows now move by
+whole pointer pixels). The Roxy-like desktop boot now runs on its USB keyboard and tablet alone,
+and `usb-hid` reconnected through both of the USB self-test's host driver crashes. Stress on
+`7d9ceb1` had found, once in six jobs, the storage service refusing to shut down: after the
+supervision test restarts the device manager, AHCI disks and USB interfaces had taken numbers in a
+different order; USB interfaces now have their own range from 65536 (note 0029, Changes).

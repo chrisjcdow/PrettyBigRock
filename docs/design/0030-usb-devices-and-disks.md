@@ -513,3 +513,11 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   The supervision test waits for `Home` to be writable. A users service started afresh while
   the storage service still runs skips a volume with users whose disk isn't the system's
   (`system_volume` answers `Unsupported`) and looks further.
+- 29 November 2026 (stage 5): `lib/hid` and `drivers/usb-hid` built (by Sonnet, reviewed by
+  Opus). QEMU's report descriptors in the host tests are the bytes QEMU 10.2's devices answer
+  with, recorded through the test class driver: its mouse and tablet have five buttons. A
+  tablet's position is posted only when it changes (QEMU's repeats it in every report, with each
+  click). Keyboard usage 0x32 (the ISO keyboards' key beside Enter) is the backslash key, as 0x31
+  is. `pbr.input` has codes for three buttons, so buttons 4 and 5 are read and not passed on yet.
+  Manifests: a class match naming a sub-class or protocol beats one naming less (the test
+  driver's boot mice over `usb-hid`'s every HID interface).

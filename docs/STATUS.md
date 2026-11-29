@@ -120,7 +120,9 @@ budget is 176 MiB for it. After the storage service restarts, an internal system
 read-only until the users service names it again (note 0030, Changes).
 
 **Stage 4 (USB, note 0029), 29 November**, built; every boot passed locally (x86-64 under KVM,
-ARM64 emulated) and CI passed on `0cc3f4b`; Stress 46251651861 is running:
+ARM64 emulated) and CI passed on `0cc3f4b`. Stress then found three things, fixed in `4917295`,
+`7d9ceb1` and `10f221e` (drivers' `ready` answered too late under emulation; USB and AHCI numbers
+interleaving after a device manager restart); Stress 46274704001 runs on `60e9004`, with stage 5:
 - `a77c321` `lib/usb`: descriptors, `pbr.usb`'s rules, EHCI's structures, the pools, the
   periodic plan, and hubs and finding devices against a simulated bus (46 tests);
 - `77639e2` every test program runs through `tools/test-runner.py` (8 GiB of data, a stuck
@@ -136,8 +138,19 @@ Working notes: run `cargo test` as usual; the runner's limits are `PBR_TEST_MEMO
 `PBR_TEST_GRACE_S`, `PBR_TEST_TIMEOUT_S` (and `PBR_TEST_LIMITS=0`). QEMU's HID devices stall
 `CLEAR_FEATURE(ENDPOINT_HALT)`; `usb-storage` (stage 6) will exercise `clear_halt` for real.
 
-**Next**: stage 5 (USB keyboards and mice: `lib/hid`, `drivers/usb-hid`; the Roxy-like desktop
-boot on USB input only, which retires its `secondary-vga`); a Roxy visit when the serial cable
+**Stage 5 (USB keyboards and mice, note 0030, section 2), 29 November**, built; every boot
+passed locally:
+- `d0fa6d4` `lib/hid` (by Sonnet, reviewed): report descriptors and reports, with QEMU's real
+  descriptors recorded from its devices; `from_hid`;
+- `af01ea7` `drivers/usb-hid` (by Sonnet, reviewed);
+- `7a5ee33` the self-tests' USB keyboard and tablet; closer class matches win; `decline` from
+  USB class drivers; positions posted only when they change;
+- `c911dec` windows dragged by whole pointer pixels; `60e9004` the Roxy-like desktop boot on USB
+  input only, and ARM64 EL1's tablet the USB one.
+
+**Next**: stage 6 (USB storage and disks that come and go: `drivers/usb-storage`, the storage
+service watching, identities, the boot disk, `/Volumes`; the Roxy-like configuration boots from
+its stick); a Roxy visit when the serial cable
 and adapter arrive, to see the microcode update, KPTI's cost, COM2's log, the ACPI service's
 summary against Linux's, PS/2 found through AML, the power button, the AHCI driver's list of
 Roxy's ports (its disks disconnected), and now the EHCI hand-over and both controllers'

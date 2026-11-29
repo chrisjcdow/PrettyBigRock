@@ -354,3 +354,9 @@ Chris tries is the one the release will be.
   the newest untied keyboard or pointer, which would have taken the PS/2 test's. ARM64 EL1's USB
   tablet is tied to `gpu`. The coming-and-going test plugs in a `usb-mouse` (note 0029,
   Changes). CI's longest job took 51 minutes with USB, against 55 before.
+- 29 November 2026 (stage 5): the Roxy-like desktop boot has only USB input, as planned; its
+  self-test boot keeps the virtio keyboard and mouse (the driver test's ring and display checks
+  use them) and the `secondary-vga` its USB devices are tied to, and checks the USB keyboard and
+  tablet through `usb-hid`. ARM64 EL1's one tablet is the USB tablet, untied as its virtio tablet
+  was: tied to `gpu` beside the virtio mouse, it took the mouse's movement once its driver polled
+  it. The virtio tablet driver stays tested on x86-64 UEFI and ARM64 EL2.

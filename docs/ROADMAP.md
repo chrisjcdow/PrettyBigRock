@@ -188,7 +188,8 @@ lines, the boot partition, `console=`, the lock-order checker) done 27 November;
 power button) done 28 November (CI and Stress passed); stage 3 (AHCI, `pbr.devices` version 2,
 which disks are written, the foreign disk test) done 28 November (CI passed); stage 4 (USB:
 `lib/usb`, the EHCI driver, hubs, `pbr.usb`, class drivers coming and going and `reconnect`,
-wired lines) built 29 November (CI passed; Stress running).
+wired lines) and stage 5 (USB keyboards, mice and tablets: `lib/hid`, `usb-hid`, the Roxy-like
+desktop on USB input only) built 29 November (Stress running).
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
