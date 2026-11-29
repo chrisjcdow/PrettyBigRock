@@ -1553,3 +1553,27 @@ still running 60 seconds after the harness said it had run for 60, and stops any
 20 minutes; each is set through the environment (`PBR_TEST_MEMORY_MB`, `PBR_TEST_GRACE_S`,
 `PBR_TEST_TIMEOUT_S`). Rust's harness can't stop one test by itself on stable Rust, so a stuck
 test stops its whole program, and the runner names the test.
+
+**Stage 4, continued, 29 November (USB, note 0029).** With `lib/usb` passing, the rest was built
+in order: the interfaces (`pbr.usb`, `pbr.usb.host`, `pbr.driver.host.reconnect`, and
+`pbr.test.usb` for a test class driver); the USB interface record (kind 4) and manifests' `class
+usb-host`, `class test`, `match usb VENDOR:PRODUCT` and `match usb class CC[:SS[:PP]]`;
+`lib/driver`'s `next_wake` and `wake`; the EHCI hand-over from the firmware in the device
+manager's PCI scan; wired lines for PCI functions without MSI, routed through the ACPI service
+and configured before anyone binds them; the device manager's USB side (`services/devmgr/src/
+usb.rs`: watching host drivers, class drivers started and stopped as interfaces come and go,
+`reconnect` after a host driver restart); `drivers/ehci`; and `drivers/usbtest` with the
+program self-test's USB part, for which the runner plugs QEMU's `usb-mouse` in and pulls it out
+over QMP. On QEMU, SeaBIOS let go of both of the Roxy-like configuration's controllers, and q35
+routes 00:1d.0 and 00:1a.0 to the same line (19), as Roxy's share one; ARM64 EL1's controller is
+on GIC line 38 through `_PRT`. What QEMU found that the simulator hadn't: the second device on a
+bus never got address 0 (address 0's queue head stayed in the schedule; the bus logic now hands
+it back after `SET_ADDRESS`, and the simulated controller holds an address until it is
+forgotten, so 11 tests fail without the fix); QEMU gives keys "to no screen" to the newest untied
+keyboard, which took the PS/2 test's keys, so the USB keyboard and tablet are tied to a
+`secondary-vga` until stage 5 (a `ramfb` brought its own video BIOS and took the screen); the test
+class driver duplicated a capability it may only send to; QEMU's HID devices stall
+`CLEAR_FEATURE(ENDPOINT_HALT)`; and the device manager judged a class driver alive by its host
+driver's process. The USB self-test passes on both configurations: the host driver crashed under
+the class driver, which reconnected within 0.7 s (KVM) or 1.9 s (emulated), and a mouse pulled
+out during a restart was gone after 10.6 s.
