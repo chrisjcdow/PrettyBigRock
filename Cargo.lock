@@ -265,6 +265,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-driver-usb-hid"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+ "pbr-driver",
+ "pbr-granite",
+ "pbr-hid",
+ "pbr-interfaces",
+ "pbr-usb",
+]
+
+[[package]]
 name = "pbr-driver-usbtest"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# The USB keyboard, mouse and tablet driver (docs/design/0030-usb-devices-and-disks.md, section
+# 2). It claims every USB interface of class 3 (HID) and serves `pbr.input` for those that are
+# a keyboard, a mouse or a tablet; for any other it tells the device manager to decline it. Like
+# every class driver it gets one capability, to its interface, and no device memory of its own.
+class input
+match usb class 3
+budget 2M

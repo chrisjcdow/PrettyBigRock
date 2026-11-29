@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-driver-usb-hid"
+description = "The USB keyboard, mouse and tablet driver (note 0030)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "usb-hid"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+pbr-granite = { path = "../../lib/granite" }
+pbr-driver = { path = "../../lib/driver" }
+pbr-usb = { path = "../../lib/usb" }
+pbr-hid = { path = "../../lib/hid" }
+pbr-devices = { path = "../../lib/devices" }
+pbr-interfaces = { path = "../../lib/interfaces" }
+
+[lints]
+workspace = true

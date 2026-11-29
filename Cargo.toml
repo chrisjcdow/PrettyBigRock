@@ -28,6 +28,7 @@ members = [
     "drivers/ahci",
     "drivers/ehci",
     "drivers/usbtest",
+    "drivers/usb-hid",
     "drivers/virtio-blk",
     "drivers/virtio-gpu",
     "drivers/virtio-input",
