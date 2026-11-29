@@ -281,10 +281,10 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
         (e.plan.take(), e.driver, e.label.clone(), e.name.clone())
     };
     let mut plan = plan;
-    if let (Some(p), Some(Ok(cap))) = (plan.as_mut(), fresh.as_ref().map(|r| r.as_ref())) {
-        if let Ok(h) = cap.duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE) {
-            p.usb = Some(h);
-        }
+    if let (Some(p), Some(Ok(cap))) = (plan.as_mut(), fresh.as_ref().map(|r| r.as_ref()))
+        && let Ok(h) = cap.duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE)
+    {
+        p.usb = Some(h);
     }
     if let Some(Err(why)) = &fresh {
         granite::println!("devmgr: {name}: {why}");

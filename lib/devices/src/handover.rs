@@ -53,7 +53,7 @@ pub fn ehci(cfg: &mut impl Config, hccparams: u32, mut wait: impl FnMut(u32)) ->
     let mut at = (hccparams >> 8) & 0xFF;
     for _ in 0..MAX_CAPABILITIES {
         // Extended capabilities are after the standard header (0x40), dword aligned.
-        if at < 0x40 || at > 0xF8 || at % 4 != 0 {
+        if !(0x40..=0xF8).contains(&at) || !at.is_multiple_of(4) {
             return Handover::NoCapability;
         }
         let offset = at as u16;
