@@ -330,17 +330,29 @@ const TABLET_AT: (u32, u32) = (4000, 3000);
 fn tablets(c: &seat::Client, seat: &mut Taken) -> Result<usize, String> {
     let devices = c.devices().map_err(|e| format!("listing the seat's devices: {e}"))?;
     // In the order the device manager found them, which is the order of QEMU's command line.
+    // A USB tablet is reached elsewhere (`xtask/src/qemu.rs`), and asked for by a marker of
+    // its own after these.
+    let usb = |d: &seat::Device| d.name.starts_with("QEMU USB");
     let mut tablets: Vec<&seat::Device> =
-        devices.iter().filter(|d| d.kind == DeviceKind::Tablet).collect();
+        devices.iter().filter(|d| d.kind == DeviceKind::Tablet && !usb(d)).collect();
     tablets.sort_by_key(|d| d.device);
-    for (n, tablet) in tablets.iter().enumerate() {
+    let usb_tablets: Vec<&seat::Device> =
+        devices.iter().filter(|d| d.kind == DeviceKind::Tablet && usb(d)).collect();
+    let mut asked: Vec<(&seat::Device, u32, &str)> =
+        tablets.iter().enumerate().map(|(n, t)| (*t, n as u32, "")).collect();
+    asked.extend(usb_tablets.iter().map(|t| (*t, 0, "usb ")));
+    for &(tablet, n, which) in &asked {
         seat.all(200)?;
-        granite::println!("Seat self-test: point tablet {n}");
+        if which.is_empty() {
+            granite::println!("Seat self-test: point tablet {n}");
+        } else {
+            granite::println!("Seat self-test: point usb tablet");
+        }
         // The driver scales a place on the tablet to 0 to 65535, rounding down; the seat
         // gives x in the value and y in the field after it.
-        let scaled = |v: u32| v * (n as u32 + 1) * 65535 / 32767;
+        let scaled = |v: u32| v * (n + 1) * 65535 / 32767;
         let want = (scaled(TABLET_AT.0) as i32, scaled(TABLET_AT.1));
-        let who = format!("tablet {n}");
+        let who = format!("{which}tablet {n}");
         let (place, _) = seat.until(30_000, &who, |e| e.kind == seat::EVENT_POSITION)?;
         if (place.value, place.first) != want || place.device != tablet.id {
             return Err(format!(
@@ -358,7 +370,7 @@ fn tablets(c: &seat::Client, seat: &mut Taken) -> Result<usize, String> {
             }
         }
     }
-    Ok(tablets.len())
+    Ok(asked.len())
 }
 
 /// The input service's self-test. Starts the input service, which stays running for the

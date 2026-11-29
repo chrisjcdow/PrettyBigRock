@@ -900,7 +900,11 @@ impl host::Server for Host {
         let id = reply.badge() as u32;
         let result = {
             let mut g = REGISTRY.lock();
-            let r = match g.devices.iter_mut().find(|e| e.id == id && e.parent == 0) {
+            // A driver of its own: a device without a parent, or a USB interface (whose class
+            // driver is its own process). An AHCI disk can't decline; its controller's driver
+            // serves it.
+            let own = |e: &Entry| e.parent == 0 || e.usb.is_some();
+            let r = match g.devices.iter_mut().find(|e| e.id == id && own(e)) {
                 Some(e) if matches!(e.state, DeviceState::Starting | DeviceState::Restarting) => {
                     granite::println!("devmgr: {} declined {}: {reason}", e.name, e.path);
                     e.declined = true;

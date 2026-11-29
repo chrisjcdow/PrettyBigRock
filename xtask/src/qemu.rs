@@ -571,6 +571,16 @@ pub(crate) fn command_on(
     Ok(cmd)
 }
 
+/// Where the runner reaches a configuration's USB keyboard and tablet (the display device they
+/// are tied to, or `None` for "no screen in particular"), as [`command`] ties them.
+fn usb_targets(cfg: &Config) -> (Option<&'static str>, Option<&'static str>) {
+    match cfg.usb {
+        Usb::Two => (Some("usbscreen"), Some("usbscreen")),
+        Usb::One => (None, Some("gpu")),
+        Usb::None => (None, None),
+    }
+}
+
 /// The QEMU screen the virtio keyboard and mouse are tied to, and through which the runner
 /// reaches them: its device's name and which of its outputs.
 pub(crate) fn input_screen(cfg: &Config, headless: bool) -> (&'static str, u32) {
@@ -645,6 +655,8 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
     let mut injected = [false; STAGES.len()];
     // The USB self-test's plugs and unplugs, done so far.
     let mut usb_plugs = [false; 4];
+    // The USB keyboard and tablet's two markers, answered so far.
+    let mut usb_injected = [false; 2];
     let mut typed = 0;
     // How many tablets have been pointed with.
     let mut tablets = 0u32;
@@ -706,6 +718,26 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
                 format!(r#"{{"execute":"device_del","arguments":{{"id":"usbmouse{round}"}}}}"#)
             };
             if let Err(e) = qmp.connect().and_then(|_| qmp.command(&cmd)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{marker}: {e}\n--- serial output ---\n{text}"));
+            }
+        }
+        // The USB keyboard and tablet: typed on and pointed with where they are tied
+        // ([`usb_targets`]), for the driver test and the input service's.
+        for (i, marker) in ["Device self-test: inject usb", "Seat self-test: point usb tablet"]
+            .into_iter()
+            .enumerate()
+        {
+            if usb_injected[i] || !text.contains(marker) {
+                continue;
+            }
+            usb_injected[i] = true;
+            eprintln!("  (sending input for: {marker})");
+            let (keys, tablet) = usb_targets(cfg);
+            let sent = if i == 0 { qmp.usb_type(keys) } else { Ok(()) }
+                .and_then(|_| qmp.usb_point(tablet));
+            if let Err(e) = sent {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("{marker}: {e}\n--- serial output ---\n{text}"));
@@ -1429,6 +1461,46 @@ impl Qmp {
                 r#"{{"execute":"input-send-event","arguments":{{{target}"events":[{}]}}}}"#,
                 events.join(",")
             ))?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    /// Sends `events` to the devices tied to display `device` (its head 0), or to no screen in
+    /// particular.
+    fn to(&mut self, device: Option<&str>, events: &[String]) -> Result<(), String> {
+        self.connect()?;
+        let target = device.map(|d| format!(r#""device":"{d}","head":0,"#)).unwrap_or_default();
+        self.command(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{{target}"events":[{}]}}}}"#,
+            events.join(",")
+        ))
+    }
+
+    /// Presses and releases A on the USB keyboard, reached through `device`.
+    fn usb_type(&mut self, device: Option<&str>) -> Result<(), String> {
+        for down in [true, false] {
+            let key = format!(
+                r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"a"}}}}}}"#
+            );
+            self.to(device, &[key])?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    /// Points with the USB tablet, reached through `device`, at ([`TABLET_X`], [`TABLET_Y`])
+    /// and clicks, as [`Qmp::point`] does with the first virtio tablet.
+    fn usb_point(&mut self, device: Option<&str>) -> Result<(), String> {
+        let abs = |axis: &str, v: u32| {
+            format!(r#"{{"type":"abs","data":{{"axis":"{axis}","value":{v}}}}}"#)
+        };
+        let button =
+            |down: bool| format!(r#"{{"type":"btn","data":{{"button":"left","down":{down}}}}}"#);
+        for events in
+            [vec![abs("x", TABLET_X), abs("y", TABLET_Y)], vec![button(true)], vec![button(false)]]
+        {
+            self.to(device, &events)?;
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())

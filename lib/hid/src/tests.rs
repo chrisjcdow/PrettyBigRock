@@ -156,13 +156,14 @@ fn qemu_tablet_scales_to_the_full_range() {
     assert_eq!(dec.report(&[0, 0xFF, 0x7F, 0xFF, 0x7F, 0]), [pos(65535, 65535)]);
     assert_eq!(dec.report(&[0, 0x00, 0x40, 0x00, 0x40, 0]), [pos(32768, 32768)]);
     assert_eq!(dec.report(&[0, 0xFF, 0x7F, 0, 0, 0]), [pos(65535, 0)]);
-    // A click and the wheel come with the position.
-    assert_eq!(
-        dec.report(&[1, 0xFF, 0x7F, 0, 0, 1]),
-        [button(1, true), Event::Wheel(1), pos(65535, 0)]
-    );
+    // A click and the wheel at the same place: the position isn't posted again.
+    assert_eq!(dec.report(&[1, 0xFF, 0x7F, 0, 0, 1]), [button(1, true), Event::Wheel(1)]);
+    assert_eq!(dec.report(&[0, 0xFF, 0x7F, 0, 0, 0]), [button(1, false)]);
     // Out of range (above 0x7FFF): that axis is ignored, the other still counts.
-    assert_eq!(dec.report(&[1, 0x00, 0x80, 0x00, 0x40, 0]), [pos(65535, 32768)]);
+    assert_eq!(dec.report(&[1, 0x00, 0x80, 0x00, 0x40, 0]), [button(1, true), pos(65535, 32768)]);
+    // After `release_all`, the next position is posted even if it is the same.
+    assert_eq!(dec.release_all(), [button(1, false)]);
+    assert_eq!(dec.report(&[0, 0xFF, 0x7F, 0x00, 0x40, 0]), [pos(65535, 32768)]);
 }
 
 #[test]

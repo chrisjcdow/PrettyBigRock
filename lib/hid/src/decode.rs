@@ -61,6 +61,9 @@ pub struct Decoder {
     buttons: u32,
     abs_x: Option<u16>,
     abs_y: Option<u16>,
+    /// The last position posted: a tablet repeats its position in every report (with each
+    /// click), and only a new one is posted, as virtio tablets do.
+    posted: Option<(u16, u16)>,
 }
 
 /// What one report said, gathered field by field before any event is made.
@@ -82,7 +85,7 @@ struct Gathered {
 impl Decoder {
     /// A decoder for reports laid out as `desc` says, with nothing down.
     pub fn new(desc: Descriptor) -> Decoder {
-        Decoder { desc, keys: BTreeSet::new(), buttons: 0, abs_x: None, abs_y: None }
+        Decoder { desc, keys: BTreeSet::new(), buttons: 0, abs_x: None, abs_y: None, posted: None }
     }
 
     /// Reads one report (as the device sent it, starting with the report ID byte if the
@@ -138,11 +141,15 @@ impl Decoder {
         if got.hwheel != 0 {
             events.push(Event::HWheel(clamp(got.hwheel)));
         }
-        // A position is sent when either axis was in this report and both have been seen.
+        // A position is sent when either axis was in this report, both have been seen, and
+        // it isn't the one sent last.
         if got.x.is_some() || got.y.is_some() {
             self.abs_x = got.x.or(self.abs_x);
             self.abs_y = got.y.or(self.abs_y);
-            if let (Some(x), Some(y)) = (self.abs_x, self.abs_y) {
+            if let (Some(x), Some(y)) = (self.abs_x, self.abs_y)
+                && self.posted != Some((x, y))
+            {
+                self.posted = Some((x, y));
                 events.push(Event::Position { x, y });
             }
         }
@@ -161,6 +168,9 @@ impl Decoder {
         }
         self.keys.clear();
         self.buttons = 0;
+        // The next position is posted whatever it is: whoever reads the events may have lost
+        // track of the last.
+        self.posted = None;
         events
     }
 }

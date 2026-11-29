@@ -118,7 +118,7 @@ pub fn run(d: &Devmgr, inputs: &Inputs) -> Result<String, String> {
     // points with each at a place of its own, so a tablet that got another's events, or a
     // position scaled wrongly, is caught.
     let tablets: Vec<usize> =
-        (0..pads.len()).filter(|i| pads[*i].kind == InputKind::Tablet).collect();
+        (0..pads.len()).filter(|i| pads[*i].kind == InputKind::Tablet && !pads[*i].usb).collect();
     for (n, pad) in tablets.iter().enumerate() {
         granite::println!("Device self-test: inject tablet {n}");
         tablet_events(&mut pads[*pad], n as u32)?;
@@ -137,11 +137,24 @@ pub fn run(d: &Devmgr, inputs: &Inputs) -> Result<String, String> {
     done.push("a full ring");
 
     if cfg!(target_arch = "x86_64") {
-        let ps2 = pads.iter().position(|p| !p.virtio).ok_or("no PS/2 controller")?;
+        let ps2 = pads.iter().position(|p| !p.virtio && !p.usb).ok_or("no PS/2 controller")?;
         granite::println!("Device self-test: inject ps2");
         keyboard_events(&mut pads[ps2], "the PS/2 keyboard")?;
         mouse_events(&mut pads[ps2], "the PS/2 mouse")?;
         done.push("a PS/2 keyboard and mouse");
+    }
+
+    // USB (note 0030, section 2): the runner types A on the USB keyboard and points with the
+    // USB tablet, each reached where `xtask/src/qemu.rs` ties it.
+    let usb_kb = pads.iter().position(|p| p.usb && p.kind == InputKind::Keyboard);
+    let usb_tablet = pads.iter().position(|p| p.usb && p.kind == InputKind::Tablet);
+    if usb_kb.is_some() || usb_tablet.is_some() {
+        granite::println!("Device self-test: inject usb");
+        let k = usb_kb.ok_or("a USB tablet but no USB keyboard")?;
+        keyboard_events(&mut pads[k], "the USB keyboard")?;
+        let t = usb_tablet.ok_or("a USB keyboard but no USB tablet")?;
+        tablet_events(&mut pads[t], 0)?;
+        done.push("a USB keyboard and tablet");
     }
     Ok(done.join(", "))
 }
@@ -152,7 +165,8 @@ const USB_DEVICES: usize = 2;
 /// Checks the USB host controllers and the interfaces found through them (note 0029, section
 /// 7): how many controllers (two on the Roxy-like configuration, one on ARM64 EL1, else none)
 /// and interfaces there are. Each interface is its controller's child, at a path below the
-/// controller's, with QEMU's strings, and has no driver until stage 5.
+/// controller's, with QEMU's strings: a keyboard or tablet served by `usb-hid`, or the test
+/// class driver's mouse, or unclaimed.
 fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
     let hosts: Vec<&DeviceInfo> = list.iter().filter(|x| x.kind == DeviceClass::UsbHost).collect();
     let want = if cfg!(target_arch = "x86_64") { [0, 2] } else { [0, 1] };
@@ -169,7 +183,11 @@ fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
             && x.path.ends_with(":0")
             && x.product.starts_with("QEMU QEMU USB")
             && !x.serial.is_empty()
-            && (x.state == DeviceState::Unclaimed || x.name == "usbtest");
+            && (x.state == DeviceState::Unclaimed
+                || x.name == "usbtest"
+                || (x.name == "usb-hid"
+                    && x.kind == DeviceClass::Input
+                    && x.state == DeviceState::Running));
         if !fine {
             return Err(format!("a USB device is listed as {x:?}, on {host:?}"));
         }
@@ -359,6 +377,8 @@ fn com2(ep: Endpoint, ports: &IoPorts) -> Result<(), String> {
 pub struct Pad {
     kind: InputKind,
     virtio: bool,
+    /// A USB keyboard, mouse or tablet (`usb-hid`, note 0030, section 2).
+    usb: bool,
     ring: Consumer,
     doorbell: Notification,
     capacity: usize,
@@ -391,6 +411,7 @@ impl Pad {
         Ok(Pad {
             kind: info.kind,
             virtio: name.starts_with("virtio-input"),
+            usb: name == "usb-hid",
             ring,
             doorbell: opened.doorbell,
             capacity,

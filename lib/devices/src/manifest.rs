@@ -419,10 +419,12 @@ pub enum Target {
     },
 }
 
-/// How well a match fits: an exact vendor and device beats a class.
+/// How well a match fits: an exact vendor and device beats a class, and a class match naming
+/// more (a sub-class, a protocol) beats one naming less, so that a driver for boot mice is
+/// chosen over one for every HID interface. The number is how many parts of the class matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fit {
-    Class,
+    Class(u8),
     Exact,
 }
 
@@ -434,7 +436,8 @@ fn fit(m: &Match, t: &Target) -> Option<Fit> {
         (
             Match::PciClass { class, subclass, prog_if },
             Target::Pci { class: c, subclass: s, prog_if: p, .. },
-        ) => (class == c && subclass == s && prog_if.is_none_or(|x| x == *p)).then_some(Fit::Class),
+        ) => (class == c && subclass == s && prog_if.is_none_or(|x| x == *p))
+            .then_some(Fit::Class(2 + u8::from(prog_if.is_some()))),
         (Match::Legacy(l), Target::Legacy(k)) => (l == k).then_some(Fit::Exact),
         (Match::Acpi(a), Target::Acpi(b)) => (a == b).then_some(Fit::Exact),
         (Match::Usb { vendor, product }, Target::Usb { vendor: v, product: p, .. }) => {
@@ -444,13 +447,13 @@ fn fit(m: &Match, t: &Target) -> Option<Fit> {
             Match::UsbClass { class, subclass, protocol },
             Target::Usb { class: c, subclass: s, protocol: p, .. },
         ) => (class == c && subclass.is_none_or(|x| x == *s) && protocol.is_none_or(|x| x == *p))
-            .then_some(Fit::Class),
+            .then_some(Fit::Class(1 + u8::from(subclass.is_some()) + u8::from(protocol.is_some()))),
         _ => None,
     }
 }
 
 /// The driver for `target`: the first whose `match` lines fit it exactly, otherwise the first
-/// that fits it by class. Returns an index into `manifests`.
+/// of those that fit it by class naming the most of it. Returns an index into `manifests`.
 pub fn choose(manifests: &[Manifest], target: &Target) -> Option<usize> {
     let mut best: Option<(Fit, usize)> = None;
     for (i, m) in manifests.iter().enumerate() {
@@ -616,7 +619,7 @@ mod tests {
         };
         assert_eq!(drivers[2].class, Class::Test);
         assert_eq!(choose(&drivers, &t(0x0627, 1, 3, 1, 1)), Some(2), "exact beats class");
-        assert_eq!(choose(&drivers, &t(0x046D, 1, 3, 1, 2)), Some(0), "the first class match");
+        assert_eq!(choose(&drivers, &t(0x046D, 1, 3, 1, 2)), Some(1), "the closer class match");
         assert_eq!(choose(&drivers, &t(0x046D, 1, 3, 0, 0)), Some(0));
         assert_eq!(choose(&drivers, &t(0x0781, 1, 8, 6, 0x50)), Some(3));
         assert_eq!(choose(&drivers, &t(0x0781, 1, 8, 5, 0x50)), None);
