@@ -320,19 +320,28 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             Err(e) => granite::println!("devmgr: can't release what was kept: {e}"),
         }
     }
-    for (segment, f, i, config, mut page) in found {
+    // A function without MSI or MSI-X raises its interrupt on a wired line, which the
+    // firmware's `_PRT` says (note 0027, section 2); its pin is in configuration space. Every
+    // pin is routed before any driver starts: asking the ACPI service takes a while (it runs
+    // AML), and drivers started meanwhile would wait for their `ready` to be answered, which
+    // happens only once every device is started.
+    let mut found: Vec<_> = found
+        .into_iter()
+        .map(|(segment, f, i, config, mut page)| {
+            let msi = f.capabilities.iter().any(|c| c.id == 5 || c.id == 0x11);
+            let wired = if drivers[i].manifest.irqs > 0 && !msi {
+                let pin = (pbr_devices::pci::Config::read(&mut page, 0x3C) >> 8 & 0xFF) as u8;
+                route(acpi.as_ref(), segment, f.addr, pin)
+            } else {
+                None
+            };
+            (segment, f, i, config, page, wired)
+        })
+        .collect();
+    for (segment, f, i, config, page, wired) in found.drain(..) {
         let d = &drivers[i];
         let a = f.addr;
         let id = REGISTRY.lock().new_id();
-        // A function without MSI or MSI-X raises its interrupt on a wired line, which the
-        // firmware's `_PRT` says (note 0027, section 2). Its pin is in configuration space.
-        let msi = f.capabilities.iter().any(|c| c.id == 5 || c.id == 0x11);
-        let wired = if d.manifest.irqs > 0 && !msi {
-            let pin = (pbr_devices::pci::Config::read(&mut page, 0x3C) >> 8 & 0xFF) as u8;
-            route(acpi.as_ref(), segment, a, pin)
-        } else {
-            None
-        };
         let plan = drivers::plan(
             &f,
             &all_bars,
