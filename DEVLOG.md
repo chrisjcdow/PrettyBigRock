@@ -1604,3 +1604,6 @@ device manager couldn't open the tablet's interface ("timed out"). Its client to
 had one deadline, 5 seconds after the client was made, and one client serves a whole look at the
 host driver, which starts class drivers between its calls; on a slow runner, starting the
 keyboard's driver used up the tablet's time. Each call now has its own 5 seconds.
+Stress 46295240474 on `015aac9`: 29 of 30 runs passed. The one failure was QEMU itself
+(SIGSEGV, core dumped) early in the x86-64 UEFI self-test, which has no USB controller: GitHub's
+QEMU 8.2.2 crash, seen since M6 and still without a backtrace. **Stages 4 and 5 are done.**

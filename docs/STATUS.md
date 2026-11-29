@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 29 November 2026 (M7 stage 4). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 30 November 2026 (M7 stages 4 and 5 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -119,10 +119,12 @@ the x86-64 boot disk is listed (as `OtherDisk`) and has a FAT32 server; the stor
 budget is 176 MiB for it. After the storage service restarts, an internal system disk is
 read-only until the users service names it again (note 0030, Changes).
 
-**Stage 4 (USB, note 0029), 29 November**, built; every boot passed locally (x86-64 under KVM,
-ARM64 emulated) and CI passed on `0cc3f4b`. Stress then found three things, fixed in `4917295`,
-`7d9ceb1` and `10f221e` (drivers' `ready` answered too late under emulation; USB and AHCI numbers
-interleaving after a device manager restart); Stress 46274704001 runs on `60e9004`, with stage 5:
+**Stage 4 (USB, note 0029), 29 November**, done; every boot passed locally (x86-64 under KVM,
+ARM64 emulated) and CI passed on `0cc3f4b`. Stress found four things, fixed in `4917295`,
+`7d9ceb1`, `10f221e` and `015aac9` (drivers' `ready` answered too late under emulation; USB and
+AHCI numbers interleaving after a device manager restart; one deadline for a whole look at a USB
+host driver). Stress 46295240474 on `015aac9`, with stage 5: 29 of 30 runs passed, and the one
+failure was QEMU 8.2.2's own SIGSEGV on x86-64 UEFI (no USB there; see "Left open" below):
 - `a77c321` `lib/usb`: descriptors, `pbr.usb`'s rules, EHCI's structures, the pools, the
   periodic plan, and hubs and finding devices against a simulated bus (46 tests);
 - `77639e2` every test program runs through `tools/test-runner.py` (8 GiB of data, a stuck
@@ -138,8 +140,8 @@ Working notes: run `cargo test` as usual; the runner's limits are `PBR_TEST_MEMO
 `PBR_TEST_GRACE_S`, `PBR_TEST_TIMEOUT_S` (and `PBR_TEST_LIMITS=0`). QEMU's HID devices stall
 `CLEAR_FEATURE(ENDPOINT_HALT)`; `usb-storage` (stage 6) will exercise `clear_halt` for real.
 
-**Stage 5 (USB keyboards and mice, note 0030, section 2), 29 November**, built; every boot
-passed locally:
+**Stage 5 (USB keyboards and mice, note 0030, section 2), 29 November**, done (Stress as
+stage 4's); every boot passed locally:
 - `d0fa6d4` `lib/hid` (by Sonnet, reviewed): report descriptors and reports, with QEMU's real
   descriptors recorded from its devices; `from_hid`;
 - `af01ea7` `drivers/usb-hid` (by Sonnet, reviewed);
