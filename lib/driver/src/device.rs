@@ -36,6 +36,8 @@ pub mod role {
     pub const PORTS: u32 = 1040;
     /// A second range of I/O ports, for a device whose ports aren't together.
     pub const PORTS_2: u32 = 1060;
+    /// A USB class driver's interface, on its host driver (`pbr.usb`, note 0029, section 6).
+    pub const USB: u32 = 1070;
     /// Legacy interrupt 0; interrupt *i* is this plus *i*.
     pub const LEGACY_IRQ: u32 = 1041;
     /// The kernel log with the right to take over the screen.
@@ -89,6 +91,8 @@ pub struct Device {
     pub ports2: Option<IoPorts>,
     /// An endpoint to the device manager.
     pub host: Option<Endpoint>,
+    /// A USB class driver's interface (`pbr.usb`).
+    pub usb: Option<Endpoint>,
     /// The kernel log with `CONTROL` (the display driver only).
     pub log_control: Option<Handle>,
     /// The arguments from the manifest.
@@ -200,6 +204,12 @@ impl Device {
             buffers.push((mem, bus));
         }
 
+        // A USB class driver has one capability for its device: its interface.
+        let usb = match (record.kind, start.take(role::USB)) {
+            (Kind::UsbInterface, Some(h)) => Some(Endpoint(h)),
+            (Kind::UsbInterface, None) => return bad("no USB interface"),
+            _ => None,
+        };
         Ok(Device {
             record,
             config,
@@ -211,6 +221,7 @@ impl Device {
             ports: start.take(role::PORTS).map(IoPorts),
             ports2: start.take(role::PORTS_2).map(IoPorts),
             host: start.take(role::HOST).map(Endpoint),
+            usb,
             log_control: start.take(role::LOG_CONTROL),
             args: String::from(start.args()),
         })

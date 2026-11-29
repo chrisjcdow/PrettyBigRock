@@ -23,6 +23,8 @@ flexible enum DeviceClass {
     /// A controller whose driver lists the devices behind it as its children (an AHCI
     /// controller's disks): only the device manager talks to it.
     Controller @7,
+    /// A test driver, started only in self-test runs (`pbr.test.usb`).
+    Test @8,
 }
 
 /// Where a device's driver is.

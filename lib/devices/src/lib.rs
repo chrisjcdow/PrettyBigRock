@@ -16,6 +16,7 @@ extern crate alloc;
 
 pub mod display;
 pub mod edid;
+pub mod handover;
 pub mod keys;
 pub mod machine;
 pub mod manifest;

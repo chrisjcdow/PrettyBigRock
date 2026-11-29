@@ -25,6 +25,11 @@ pub enum Kind {
     Legacy = 2,
     /// The firmware's framebuffer.
     Framebuffer = 3,
+    /// One interface of a USB device (note 0029, section 6): its class driver gets no device
+    /// capabilities, only one to its interface on the host driver. `vendor` and `device` are the
+    /// device's vendor and product; `class`, `subclass` and `prog_if` the interface's class,
+    /// sub-class and protocol; `revision` its interface number; `usb_speed` its speed.
+    UsbInterface = 4,
 }
 
 /// What to program into a device so it raises an interrupt.
@@ -86,6 +91,8 @@ pub struct Record {
     pub buffers: [(u64, u64); MAX_BUFFERS],
     /// How many of `buffers` are real.
     pub buffer_count: u8,
+    /// For [`Kind::UsbInterface`]: 1 low, 2 full, 3 high speed (at byte 20; 0 otherwise).
+    pub usb_speed: u8,
 }
 
 /// What was wrong with a record.
@@ -124,6 +131,7 @@ impl Record {
             screen: Screen::default(),
             buffers: [(0, 0); MAX_BUFFERS],
             buffer_count: 0,
+            usb_speed: 0,
         }
     }
 
@@ -139,6 +147,7 @@ impl Record {
         b[16] = self.bars.iter().filter(|&&s| s != 0).count() as u8;
         b[17] = self.interrupt_count;
         b[18] = self.buffer_count;
+        b[20] = self.usb_speed;
         for (i, s) in self.bars.iter().enumerate() {
             b[24 + 8 * i..32 + 8 * i].copy_from_slice(&s.to_le_bytes());
         }
@@ -175,6 +184,7 @@ impl Record {
             1 => Kind::Pci,
             2 => Kind::Legacy,
             3 => Kind::Framebuffer,
+            4 => Kind::UsbInterface,
             _ => return Err(Error::BadKind),
         };
         let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
@@ -201,8 +211,15 @@ impl Record {
         if usize::from(r.buffer_count) > MAX_BUFFERS {
             return Err(Error::BadCount);
         }
-        if b[19..24].iter().any(|&x| x != 0) {
+        // Byte 20 is a USB interface's speed; the rest are reserved.
+        if b[19] != 0 || b[21..24].iter().any(|&x| x != 0) {
             return Err(Error::NotZero);
+        }
+        r.usb_speed = b[20];
+        match (kind, r.usb_speed) {
+            (Kind::UsbInterface, 1..=3) | (Kind::Pci | Kind::Legacy | Kind::Framebuffer, 0) => {}
+            (Kind::UsbInterface, _) => return Err(Error::BadCount),
+            _ => return Err(Error::NotZero),
         }
         for i in 0..MAX_INTERRUPTS {
             r.interrupts[i] = Message { address: u64_at(72 + 16 * i), data: u32_at(80 + 16 * i) };
@@ -261,6 +278,18 @@ mod tests {
         let mut f = Record::new(Kind::Framebuffer);
         f.screen = Screen { width: 1280, height: 800, stride: 5120, format: 1 };
         assert_eq!(Record::decode(&f.encode()), Ok(f));
+        let mut u = Record::new(Kind::UsbInterface);
+        (u.vendor, u.device, u.class, u.subclass, u.prog_if, u.revision) = (0x0627, 1, 3, 1, 2, 0);
+        u.usb_speed = 3;
+        let b = u.encode();
+        assert_eq!((b[6], b[20]), (4, 3));
+        assert_eq!(Record::decode(&b), Ok(u.clone()));
+        // A USB interface has a speed; nothing else has one.
+        u.usb_speed = 0;
+        assert_eq!(Record::decode(&u.encode()), Err(Error::BadCount));
+        let mut p = sample();
+        p.usb_speed = 3;
+        assert_eq!(Record::decode(&p.encode()), Err(Error::NotZero));
     }
 
     #[test]

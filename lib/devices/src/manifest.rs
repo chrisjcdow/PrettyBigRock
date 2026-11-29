@@ -51,6 +51,11 @@ pub enum Class {
     /// Nothing of its own: the driver serves devices it finds itself, each listed with it as
     /// their parent (an AHCI controller's disks, note 0030, section 4).
     Controller,
+    /// A USB host controller (`class usb-host`): its driver tells the device manager what is
+    /// plugged in, through `pbr.usb.host` (note 0029, section 6).
+    UsbHost,
+    /// A test driver (`pbr.test.usb`), started only in self-test runs.
+    Test,
 }
 
 /// The devices that are neither on PCI nor described by ACPI: only the firmware's framebuffer
@@ -106,6 +111,22 @@ pub enum Match {
     /// `match acpi ID`: a device the ACPI service lists whose `_HID` or one of whose `_CID`s
     /// is `ID` (note 0028, section 7).
     Acpi(AcpiId),
+    /// `match usb VENDOR:PRODUCT`: a USB device's interfaces (note 0029, section 6).
+    Usb {
+        /// The device's vendor ID.
+        vendor: u16,
+        /// Its product ID.
+        product: u16,
+    },
+    /// `match usb class CLASS[:SUBCLASS[:PROTOCOL]]`: a USB interface by its class.
+    UsbClass {
+        /// The interface's class.
+        class: u8,
+        /// Its sub-class, if it matters.
+        subclass: Option<u8>,
+        /// Its protocol, if it matters (only with a sub-class).
+        protocol: Option<u8>,
+    },
 }
 
 /// A parsed manifest.
@@ -152,6 +173,9 @@ pub enum Error {
     TooManyMatches,
     /// No `class`, `budget` or `match`.
     Missing,
+    /// A USB class driver asked for DMA memory, interrupts or buffers, which it can't have
+    /// (note 0029, section 6), or mixed USB matches with others.
+    NotForUsb,
 }
 
 fn hex(s: &str, max: u32) -> Result<u32, Error> {
@@ -200,6 +224,21 @@ fn parse_match(rest: &str) -> Result<Match, Error> {
             _ => return Err(Error::BadValue),
         }),
         "acpi" => Match::Acpi(AcpiId::parse(a).ok_or(Error::BadValue)?),
+        "usb" if a == "class" => {
+            let spec = w.next().ok_or(Error::BadValue)?;
+            let mut p = spec.split(':');
+            let class = hex(p.next().ok_or(Error::BadValue)?, 0xFF)? as u8;
+            let subclass = p.next().map(|x| hex(x, 0xFF)).transpose()?.map(|x| x as u8);
+            let protocol = p.next().map(|x| hex(x, 0xFF)).transpose()?.map(|x| x as u8);
+            if p.next().is_some() {
+                return Err(Error::BadValue);
+            }
+            Match::UsbClass { class, subclass, protocol }
+        }
+        "usb" => {
+            let (v, d) = a.split_once(':').ok_or(Error::BadValue)?;
+            Match::Usb { vendor: hex(v, 0xFFFF)? as u16, product: hex(d, 0xFFFF)? as u16 }
+        }
         _ => return Err(Error::BadValue),
     };
     if w.next().is_some() {
@@ -247,6 +286,8 @@ impl Manifest {
                         "serial" => Class::Serial,
                         "display" => Class::Display,
                         "controller" => Class::Controller,
+                        "usb-host" => Class::UsbHost,
+                        "test" => Class::Test,
                         _ => return Err(Error::BadValue),
                     },
                 )?,
@@ -312,6 +353,20 @@ impl Manifest {
                 _ => return Err(Error::UnknownKey),
             }
         }
+        // A USB class driver gets one capability, to its interface: no device memory, DMA or
+        // interrupts of its own.
+        let usb = matches
+            .iter()
+            .filter(|m| matches!(m, Match::Usb { .. } | Match::UsbClass { .. }))
+            .count();
+        if usb > 0
+            && (usb != matches.len()
+                || dma.is_some_and(|d| d != 0)
+                || irqs.is_some_and(|i| i != 0)
+                || buffers.is_some())
+        {
+            return Err(Error::NotForUsb);
+        }
         match (class, budget) {
             (Some(class), Some(budget)) if !matches.is_empty() => Ok(Manifest {
                 class,
@@ -349,6 +404,19 @@ pub enum Target {
     /// A device the ACPI service lists, by one of its IDs: the device manager tries its
     /// `_HID`, then each `_CID`.
     Acpi(AcpiId),
+    /// An interface of a USB device.
+    Usb {
+        /// The device's vendor ID.
+        vendor: u16,
+        /// Its product ID.
+        product: u16,
+        /// The interface's class, sub-class and protocol.
+        class: u8,
+        /// See `class`.
+        subclass: u8,
+        /// See `class`.
+        protocol: u8,
+    },
 }
 
 /// How well a match fits: an exact vendor and device beats a class.
@@ -369,6 +437,14 @@ fn fit(m: &Match, t: &Target) -> Option<Fit> {
         ) => (class == c && subclass == s && prog_if.is_none_or(|x| x == *p)).then_some(Fit::Class),
         (Match::Legacy(l), Target::Legacy(k)) => (l == k).then_some(Fit::Exact),
         (Match::Acpi(a), Target::Acpi(b)) => (a == b).then_some(Fit::Exact),
+        (Match::Usb { vendor, product }, Target::Usb { vendor: v, product: p, .. }) => {
+            (vendor == v && product == p).then_some(Fit::Exact)
+        }
+        (
+            Match::UsbClass { class, subclass, protocol },
+            Target::Usb { class: c, subclass: s, protocol: p, .. },
+        ) => (class == c && subclass.is_none_or(|x| x == *s) && protocol.is_none_or(|x| x == *p))
+            .then_some(Fit::Class),
         _ => None,
     }
 }
@@ -478,7 +554,7 @@ mod tests {
         assert_eq!(ok("class block\nmatch pci class 1:2:3:4\nbudget 1M\n"), Err(Error::BadValue));
         assert_eq!(ok("class block\nmatch legacy fax\nbudget 1M\n"), Err(Error::BadValue));
         assert_eq!(ok("class flying\nmatch pci 1:2\nbudget 1M\n"), Err(Error::BadValue));
-        assert_eq!(ok("class block\nmatch usb 1:2\nbudget 1M\n"), Err(Error::BadValue));
+        assert_eq!(ok("class block\nmatch isa 1:2\nbudget 1M\n"), Err(Error::BadValue));
         assert_eq!(ok(&format!("{base}args {}\n", "x".repeat(129))), Err(Error::OutOfRange));
         let many = "match pci 1:2\n".repeat(17);
         assert_eq!(ok(&format!("class block\nbudget 1M\n{many}")), Err(Error::TooManyMatches));
@@ -520,6 +596,57 @@ mod tests {
         let t = |p| Target::Pci { vendor: 1, device: 1, class: 0xc, subclass: 3, prog_if: p };
         assert_eq!(choose(&usb, &t(0x30)), Some(0));
         assert_eq!(choose(&usb, &t(0x20)), None);
+    }
+
+    #[test]
+    fn usb_class_drivers_match_interfaces_and_get_nothing_else() {
+        let m = |s: &str| Manifest::parse(s.as_bytes());
+        let drivers = vec![
+            m("class input\nmatch usb class 3\nbudget 1M\n").unwrap(),
+            m("class input\nmatch usb class 3:1:2\nbudget 1M\n").unwrap(),
+            m("class test\nmatch usb 0627:0001\nbudget 1M\n").unwrap(),
+            m("class block\nmatch usb class 8:6\nbudget 1M\n").unwrap(),
+        ];
+        let t = |vendor, product, class, subclass, protocol| Target::Usb {
+            vendor,
+            product,
+            class,
+            subclass,
+            protocol,
+        };
+        assert_eq!(drivers[2].class, Class::Test);
+        assert_eq!(choose(&drivers, &t(0x0627, 1, 3, 1, 1)), Some(2), "exact beats class");
+        assert_eq!(choose(&drivers, &t(0x046D, 1, 3, 1, 2)), Some(0), "the first class match");
+        assert_eq!(choose(&drivers, &t(0x046D, 1, 3, 0, 0)), Some(0));
+        assert_eq!(choose(&drivers, &t(0x0781, 1, 8, 6, 0x50)), Some(3));
+        assert_eq!(choose(&drivers, &t(0x0781, 1, 8, 5, 0x50)), None);
+        // A PCI device isn't a USB interface.
+        let pci = Target::Pci { vendor: 0x0627, device: 1, class: 3, subclass: 1, prog_if: 2 };
+        assert_eq!(choose(&drivers, &pci), None);
+        // No DMA, interrupts or buffers for a class driver; no mixing with other matches.
+        for bad in [
+            "class input\nmatch usb class 3\nbudget 1M\ndma 64K\n",
+            "class input\nmatch usb class 3\nbudget 1M\nirqs 1\n",
+            "class input\nmatch usb class 3\nbudget 1M\nbuffers 1 4K\n",
+            "class input\nmatch usb class 3\nmatch pci 1:2\nbudget 1M\n",
+        ] {
+            assert_eq!(m(bad), Err(Error::NotForUsb), "{bad}");
+        }
+        for bad in [
+            "match usb class\n",
+            "match usb class 3:1:2:4\n",
+            "match usb 0627\n",
+            "match usb class 100\n",
+        ] {
+            let text = alloc::format!("class input\n{bad}budget 1M\n");
+            assert!(m(&text).is_err(), "{bad}");
+        }
+        assert_eq!(
+            m("class usb-host\nmatch pci class c:3:20\nbudget 4M\ndma 1M low\nirqs 1\n")
+                .unwrap()
+                .class,
+            Class::UsbHost
+        );
     }
 
     #[test]

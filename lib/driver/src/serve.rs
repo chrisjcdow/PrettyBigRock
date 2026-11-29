@@ -23,6 +23,17 @@ pub trait Service {
     /// Only drivers that hand out such capabilities hear this; the others needn't write it,
     /// because a trait can give a function a body of its own, used unless a type replaces it.
     fn gone(&mut self, _badge: u64) {}
+
+    /// When (nanoseconds on the kernel's clock, as `granite::time::now`) the service next wants
+    /// [`wake`](Service::wake) called, if ever: its earliest deadline. The loop waits until
+    /// then at the latest, so a driver with timers never has to sleep inside a handler (note
+    /// 0029, section 3). Asked again after every event.
+    fn next_wake(&self) -> Option<u64> {
+        None
+    }
+
+    /// The time [`next_wake`](Service::next_wake) gave has come.
+    fn wake(&mut self) {}
 }
 
 /// How many receive failures in a row end the driver (it is restarted by the device manager).
@@ -34,7 +45,12 @@ pub fn serve(ep: &Endpoint, buffer_size: usize, service: &mut impl Service) -> !
     let mut buffer = alloc::vec![0u8; buffer_size];
     let mut failures = 0;
     loop {
-        match ep.receive(&mut buffer, time::FOREVER) {
+        let deadline = service.next_wake().unwrap_or(time::FOREVER);
+        if deadline <= time::now() {
+            service.wake();
+            continue;
+        }
+        match ep.receive(&mut buffer, deadline) {
             Ok(Event::Call(msg, reply)) => {
                 failures = 0;
                 service.call(msg, &buffer, reply);
@@ -47,6 +63,8 @@ pub fn serve(ep: &Endpoint, buffer_size: usize, service: &mut impl Service) -> !
                 failures = 0;
                 service.gone(badge);
             }
+            // The deadline came: `wake` is called at the top of the loop.
+            Err(granite::Error::TimedOut) => failures = 0,
             Err(e) => {
                 failures += 1;
                 if failures >= MAX_FAILURES {
