@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# The EHCI (USB 2) host driver (docs/design/0029-usb.md, section 3): one per controller. Class
+# 0C:03:20 is "USB controller, EHCI": Roxy's two and QEMU's ich9-usb-ehci1 alike. Its DMA memory
+# holds the frame list, the queue heads and transfer descriptors, and pages for data, all below
+# 4 GiB, so that every address is 32 bits whether or not the controller can do 64. One
+# interrupt: a wired line on Roxy (shared by both controllers), MSI where there is one.
+class usb-host
+match pci class c:3:20
+budget 8M
+dma 1M low
+irqs 1

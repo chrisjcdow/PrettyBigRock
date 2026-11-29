@@ -26,6 +26,8 @@ members = [
     "drivers/ps2",
     "drivers/serial16550",
     "drivers/ahci",
+    "drivers/ehci",
+    "drivers/usbtest",
     "drivers/virtio-blk",
     "drivers/virtio-gpu",
     "drivers/virtio-input",

@@ -224,6 +224,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-driver-ehci"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+ "pbr-driver",
+ "pbr-granite",
+ "pbr-interfaces",
+ "pbr-usb",
+]
+
+[[package]]
 name = "pbr-driver-framebuffer"
 version = "0.0.0"
 dependencies = [
@@ -251,6 +262,16 @@ dependencies = [
  "pbr-driver",
  "pbr-granite",
  "pbr-interfaces",
+]
+
+[[package]]
+name = "pbr-driver-usbtest"
+version = "0.0.0"
+dependencies = [
+ "pbr-driver",
+ "pbr-granite",
+ "pbr-interfaces",
+ "pbr-usb",
 ]
 
 [[package]]
