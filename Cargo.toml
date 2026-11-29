@@ -71,6 +71,7 @@ members = [
     "lib/testpng",
     "lib/virtio",
     "lib/ahci",
+    "lib/usb",
     "lib/window",
     "services/acpi",
     "services/console",
