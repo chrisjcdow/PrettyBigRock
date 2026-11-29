@@ -44,6 +44,14 @@ pub struct Config {
     pub usb: Usb,
 }
 
+impl Config {
+    /// True if the desktop boot has only USB input (the Roxy-like configuration, note 0031,
+    /// section 3): the runner then points with the USB tablet's absolute positions.
+    pub(crate) fn usb_desktop(&self) -> bool {
+        self.usb == Usb::Two
+    }
+}
+
 /// The EHCI controllers a configuration has (note 0031, section 3), each with QEMU's
 /// keyboard and tablet ([`command`] says how they are kept from the runner's input).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,7 +369,7 @@ pub(crate) fn command(
     work: &Path,
     headless: bool,
 ) -> Result<Command, String> {
-    command_on(cfg, image, work, headless, true)
+    command_on(cfg, image, work, headless, true, false)
 }
 
 /// Whether to run x86-64 machines with KVM: `PBR_QEMU_KVM=1` asked for it and `/dev/kvm` can
@@ -391,7 +399,12 @@ pub(crate) fn command_on(
     work: &Path,
     headless: bool,
     fresh: bool,
+    desktop: bool,
 ) -> Result<Command, String> {
+    // The Roxy-like configuration's desktop boot has only USB input, as Roxy does (note 0031,
+    // section 3): its USB keyboard and tablet are tied to the screen the runner sends to, and
+    // there is no virtio keyboard or mouse. (PS/2 is there, and is sent nothing.)
+    let usb_desktop = desktop && cfg.usb_desktop();
     let firmware_screen = !matches!(cfg.screens, Screens::TwoVirtioGpu);
     let drive = format!("format=raw,file={},snapshot=on", image.display());
     let mut cmd;
@@ -502,19 +515,24 @@ pub(crate) fn command_on(
         // configuration's input, they are tied to a screen of their own there, which nothing
         // is sent to: a `secondary-vga`, which has no video BIOS for the firmware to use, and
         // no driver (a `ramfb` brings its own video BIOS, which takes the screen from the
-        // VGA). On ARM64 the runner sends every key to `gpu`, where the virtio keyboard is, and
-        // the tablet is tied to `gpu`, which is sent only relative movement.
+        // VGA). On ARM64 EL1 the USB tablet is the configuration's one tablet, untied as its
+        // virtio tablet was (the virtio mouse is tied to `gpu`, and a tablet there, once its
+        // driver polls it, takes the mouse's movement); the runner sends every key to `gpu`,
+        // where the virtio keyboard is, so the USB keyboard gets none of them.
         Usb::Two => {
-            cmd.args(["-device", "secondary-vga,id=usbscreen"]);
+            let screen = if usb_desktop { "gpu" } else { "usbscreen" };
+            if !usb_desktop {
+                cmd.args(["-device", "secondary-vga,id=usbscreen"]);
+            }
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci,addr=1d.0"]);
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci2,addr=1a.0"]);
-            cmd.args(["-device", "usb-kbd,bus=ehci.0,port=1,display=usbscreen"]);
-            cmd.args(["-device", "usb-tablet,bus=ehci.0,port=2,display=usbscreen"]);
+            cmd.arg("-device").arg(format!("usb-kbd,bus=ehci.0,port=1,display={screen}"));
+            cmd.arg("-device").arg(format!("usb-tablet,bus=ehci.0,port=2,display={screen}"));
         }
         Usb::One => {
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci"]);
             cmd.args(["-device", "usb-kbd,bus=ehci.0,port=1"]);
-            cmd.args(["-device", "usb-tablet,bus=ehci.0,port=2,display=gpu"]);
+            cmd.args(["-device", "usb-tablet,bus=ehci.0,port=2"]);
         }
     }
     let classic = if fresh {
@@ -537,7 +555,8 @@ pub(crate) fn command_on(
         let outputs = if headless { 3 } else { 2 };
         cmd.arg("-device").arg(format!("virtio-gpu-pci,id=gpu2,max_outputs={outputs}"));
     }
-    if firmware_screen || headless {
+    if usb_desktop {
+    } else if firmware_screen || headless {
         cmd.arg("-device").arg(format!("virtio-keyboard-pci,id=vkbd,display={device},head={head}"));
         cmd.arg("-device").arg(format!("virtio-mouse-pci,id=vmouse,display={device},head={head}"));
     } else {
@@ -552,6 +571,8 @@ pub(crate) fn command_on(
     // `head`), as a touch screen is.
     match cfg.screens {
         Screens::Firmware => {}
+        // With USB (ARM64 EL1), its tablet is the USB one, below.
+        Screens::FirmwareWithTablet if cfg.usb != Usb::None => {}
         Screens::FirmwareWithTablet => {
             // Not tied to the screen: the virtio mouse is, and its clicks would go to the
             // tablet instead. An untied tablet gets only what is sent to no particular screen.
@@ -576,7 +597,7 @@ pub(crate) fn command_on(
 fn usb_targets(cfg: &Config) -> (Option<&'static str>, Option<&'static str>) {
     match cfg.usb {
         Usb::Two => (Some("usbscreen"), Some("usbscreen")),
-        Usb::One => (None, Some("gpu")),
+        Usb::One => (None, None),
         Usb::None => (None, None),
     }
 }

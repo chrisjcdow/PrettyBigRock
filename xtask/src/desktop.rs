@@ -489,7 +489,7 @@ impl<'a> Run<'a> {
         let log = work.join(format!("{name}-{tag}.txt"));
         let _ = fs::remove_file(&log);
         let fresh = matches!(boot, Boot::First | Boot::Text);
-        let mut cmd = qemu::command_on(cfg, image, work, true, fresh)?;
+        let mut cmd = qemu::command_on(cfg, image, work, true, fresh, true)?;
         cmd.args(["-display", "none", "-monitor", "none"]);
         let two = cfg.screens == Screens::TwoVirtioGpu;
         let vnc_path = work.join(format!("vnc-desktop-{tag}.sock"));
@@ -603,6 +603,9 @@ impl Run<'_> {
     /// A relative move can land somewhere else now and then (seen once in Stress: a long move
     /// ran into the screen's corner), so it is put right from wherever it landed, a few times.
     fn move_to(&mut self, x: i32, y: i32) -> Result<View, String> {
+        if self.cfg.usb_desktop() {
+            return self.tablet_to(x, y);
+        }
         let rel = |axis: &str, v: i32| {
             format!(r#"{{"type":"rel","data":{{"axis":"{axis}","value":{v}}}}}"#)
         };
@@ -625,6 +628,28 @@ impl Run<'_> {
             // Give a move split in parts time to finish before judging where it landed.
             std::thread::sleep(Duration::from_millis(300));
         }
+        self.view(&format!("the pointer at {x},{y}"), |v| v.pointer == Some((x, y)))
+    }
+
+    /// [`move_to`](Self::move_to) with the USB tablet (the Roxy-like configuration, which has no
+    /// mouse in its desktop boot): an absolute position on the screen showing (`x`, `y`), which
+    /// lands exactly.
+    fn tablet_to(&mut self, x: i32, y: i32) -> Result<View, String> {
+        let view = last_view(&self.text()).ok_or("no description of the screens yet")?;
+        let s = view
+            .screens
+            .iter()
+            .find(|s| x >= s.x && y >= s.y && x < s.x + s.width && y < s.y + s.height)
+            .ok_or_else(|| format!("no screen shows {x},{y}"))?;
+        // QEMU's tablets measure 0 to 32767 across the screen; aim at the middle of the pixel.
+        let at = |v: i32, len: i32| {
+            ((2 * i64::from(v) + 1) * 32767 / (2 * i64::from(len.max(1)))) as u32
+        };
+        let abs = |axis: &str, v: u32| {
+            format!(r#"{{"type":"abs","data":{{"axis":"{axis}","value":{v}}}}}"#)
+        };
+        let (ax, ay) = (at(x - s.x, s.width), at(y - s.y, s.height));
+        self.qmp.send(true, &[abs("x", ax), abs("y", ay)])?;
         self.view(&format!("the pointer at {x},{y}"), |v| v.pointer == Some((x, y)))
     }
 
@@ -774,11 +799,22 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Waits for the input service to be using the keyboard and pointer: USB ones on the
+    /// Roxy-like configuration, virtio ones elsewhere.
+    fn inputs_up(&mut self) -> Result<(), String> {
+        if self.cfg.usb_desktop() {
+            self.line("input: using QEMU USB Keyboard")?;
+            self.line("input: using QEMU USB Tablet").map(|_| ())
+        } else {
+            self.line("input: using QEMU Virtio Keyboard")?;
+            self.line("input: using QEMU Virtio Mouse").map(|_| ())
+        }
+    }
+
     /// Waits for the input devices and the desktop, without the screens arranged (a user with
     /// no `screens.txt`, such as dana).
     fn desktop_up(&mut self, times: usize) -> Result<(), String> {
-        self.line("input: using QEMU Virtio Keyboard")?;
-        self.line("input: using QEMU Virtio Mouse")?;
+        self.inputs_up()?;
         // (Only now: QEMU makes its control socket a moment after it starts.)
         self.qmp.connect()?;
         match self.cfg.screens {
@@ -1302,7 +1338,9 @@ impl Run<'_> {
         // The shell's prompt can come before the input service has the keyboard the runner
         // types on (seen with release builds, whose shell starts sooner): keys sent before then
         // go nowhere.
-        self.line("input: using QEMU Virtio Keyboard")?;
+        let keyboard =
+            if self.cfg.usb_desktop() { "QEMU USB Keyboard" } else { "QEMU Virtio Keyboard" };
+        self.line(&format!("input: using {keyboard}"))?;
         self.shell("poweroff")?;
         self.line("users: chris asked to turn the computer off")?;
         self.stopped("guest-shutdown")
