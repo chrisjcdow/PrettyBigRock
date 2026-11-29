@@ -217,7 +217,7 @@ fn added(
     let chosen = choose(&manifests, &target)
         .filter(|&d| selftest || drivers[d].manifest.class != Class::Test);
     let product = clip(String::from(format!("{} {}", i.maker, i.name).trim()), crate::MAX_PATH);
-    let id = REGISTRY.lock().new_id();
+    let id = REGISTRY.lock().new_usb_id();
     let label = format!("{:04x}:{:04x}", i.vendor, i.product);
     let part = UsbPart { child: i.child, iface: i.clone(), lost: false, waiting: None };
     let Some(d) = chosen else {

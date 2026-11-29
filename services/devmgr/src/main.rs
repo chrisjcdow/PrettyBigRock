@@ -118,6 +118,8 @@ struct Registry {
     devices: Vec<Entry>,
     /// The next id to give: ids are never reused while this device manager runs.
     next_id: u32,
+    /// The next id to give a USB interface, from a range of their own ([`FIRST_USB_ID`]).
+    next_usb_id: u32,
     /// Who to signal when the list changes, by the badge of the client's capability (0 for
     /// clients that can't be told apart, which are each kept), and the bits to signal.
     watchers: Vec<(u64, Notification, u64)>,
@@ -128,6 +130,13 @@ impl Registry {
     fn new_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
+        id
+    }
+
+    /// A fresh id for a USB interface.
+    fn new_usb_id(&mut self) -> u32 {
+        let id = self.next_usb_id;
+        self.next_usb_id += 1;
         id
     }
 
@@ -146,8 +155,18 @@ impl Registry {
     }
 }
 
-static REGISTRY: Lock<Registry> =
-    Lock::new(Registry { devices: Vec::new(), next_id: 1, watchers: Vec::new() });
+static REGISTRY: Lock<Registry> = Lock::new(Registry {
+    devices: Vec::new(),
+    next_id: 1,
+    next_usb_id: FIRST_USB_ID,
+    watchers: Vec::new(),
+});
+
+/// USB interfaces are numbered from here. They are found by the supervising thread while the
+/// AHCI controllers' disks are being listed by the drivers' thread, so in one numbering the two
+/// would interleave differently each time; and until stage 6 the storage service finds its disks
+/// again after a device manager restart by their numbers (note 0029, section 7, changes).
+const FIRST_USB_ID: u32 = 1 << 16;
 
 /// How many PCI functions this instance switched off at start, and when it had finished
 /// (nanoseconds on the kernel's clock), for `pbr.devices.debug.quieted`.
