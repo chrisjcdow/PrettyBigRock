@@ -215,6 +215,7 @@ const PROGRAM_CRATES: &[&str] = &[
 /// Crates tested on this computer.
 const HOST_CRATES: &[&str] = &[
     "pbr-ahci",
+    "pbr-usb",
     "pbr-archive",
     "pbr-blockcache",
     "pbr-bmp",
@@ -1058,11 +1059,21 @@ fn test(root: &Path) -> Result {
     for c in HOST_CRATES {
         cmd.args(["--package", c]);
     }
+    // Cargo runs each test program through `tools/test-runner.py` (`.cargo/config.toml`),
+    // which limits its memory and time; the Python tests go through it too.
     status(&mut cmd)?;
-    status(Command::new("python3").current_dir(root).arg("tools/test_rockfs.py"))?;
+    status(limited(root).args(["python3", "tools/test_rockfs.py"]))?;
     rockfs_cross(root, None)?;
     println!("test: all passed");
     Ok(())
+}
+
+/// A command that runs a test program with the memory and time limits of
+/// `tools/test-runner.py`, which says what they are; the program and its arguments follow.
+fn limited(root: &Path) -> Command {
+    let mut cmd = Command::new(root.join("tools").join("test-runner.py"));
+    cmd.current_dir(root).arg("--any");
+    cmd
 }
 
 /// Builds `rockfs-rs` and runs `tools/rockfs_cross.py`: the Rust RockFS against the Python tool
@@ -1070,8 +1081,8 @@ fn test(root: &Path) -> Result {
 fn rockfs_cross(root: &Path, rfs_host: Option<&Path>) -> Result {
     status(cargo(root).args(["build", "--release", "--package", "rockfs-rs"]))?;
     let work = env::temp_dir().join("pbr-rockfs-cross");
-    let mut cmd = Command::new("python3");
-    cmd.current_dir(root)
+    let mut cmd = limited(root);
+    cmd.arg("python3")
         .arg("tools/rockfs_cross.py")
         .arg(root.join("target").join("release").join("rockfs-rs"))
         .arg(&work);

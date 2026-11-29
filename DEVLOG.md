@@ -1525,3 +1525,31 @@ EL1, after the supervision test crashed the storage service, the users service c
 volume with users on it, since the disks were listed in a new order (AHCI's after every PCI
 device); it now looks first for the volume with the identity it had.
 CI passed on `753e319`. (Stage 3 has no Stress run of its own: note 0031, section 5.)
+
+**Stage 4 begins, 29 November (USB, note 0029): a test that took Impala down.** `lib/usb` was
+written first: descriptors, `pbr.usb`'s rules, EHCI's structures, the pools that free nothing
+the controller may still read, the periodic schedule's plan, and hubs and finding devices as a
+state machine, tested against a simulated bus. At 10:14 its first test run grew to about 26 GB
+and Impala ran out of memory: the kernel killed the test, and systemd then stopped the whole
+tmux scope, ending the session. (Chris has since set `OOMPolicy=continue` for tmux scopes.)
+Chris reran it capped at 8 GB: 38 passed, 2 failed, 8 hung until the cap stopped them.
+The cause was the simulator, not the bus logic. When a hub's status endpoint answered, the bus
+started the next read at once, but the port's change bits are only cleared by a control
+request a millisecond later, so the simulated hub answered the same change again within the
+same millisecond, for ever, and each round queued another status read. A real hub answers at
+most once per polling interval; the simulator now does too, and its per-millisecond loops stop
+at 10,000 events with a failed test. With the hang gone, the bus's own checks found two real
+mistakes. First, ports waited for address 0 only after their reset, so two devices reset at once
+both answered at address 0; a port now waits its turn before it is reset and keeps it until its
+device has its own address (note 0029, Changes). Second, a device that failed was left on an
+enabled port, still answering at address 0 during the next port's turn; it is now disabled at
+once. One rules test was wrong (a standard request 9 is `SET_CONFIGURATION`, rightly refused).
+All 46 tests pass, in under 5 seconds.
+So that a runaway test fails instead of taking the machine with it, every test program now
+runs through `tools/test-runner.py`, as cargo's runner for Linux (`.cargo/config.toml`), so
+for plain `cargo test` and `cargo xtask test` alike; xtask starts its Python tests through it
+too. It limits each program's data to 8 GiB (`RLIMIT_DATA`), stops a program whose test is
+still running 60 seconds after the harness said it had run for 60, and stops any program after
+20 minutes; each is set through the environment (`PBR_TEST_MEMORY_MB`, `PBR_TEST_GRACE_S`,
+`PBR_TEST_TIMEOUT_S`). Rust's harness can't stop one test by itself on stable Rust, so a stuck
+test stops its whole program, and the runner names the test.

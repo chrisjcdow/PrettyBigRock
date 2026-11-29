@@ -2,3 +2,10 @@
 [alias]
 # `cargo xtask build`, `cargo xtask test`, `cargo xtask ci` ... see xtask/src/main.rs
 xtask = "run --quiet --package xtask --"
+
+# Every program cargo runs on this computer goes through the test runner, which gives test
+# programs a memory limit and time limits (tools/test-runner.py says why and how much) and
+# starts anything else as it is. PrettyBigRock's own targets are not Linux, so their programs
+# (run by QEMU, never by cargo) aren't affected.
+[target.'cfg(target_os = "linux")']
+runner = "tools/test-runner.py"
