@@ -1131,6 +1131,9 @@ impl Bus {
         match step {
             Step::WaitAddress => self.choose_address(key, t),
             Step::AddressRest => {
+                // Address 0's endpoint is finished with: the controller lets go of it (its
+                // queue head), and the next port may have address 0 once it has.
+                t.forget(0);
                 self.release_address0(key);
                 let setup = Setup::get_descriptor(
                     desc::kind::DEVICE,

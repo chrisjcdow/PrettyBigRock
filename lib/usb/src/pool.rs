@@ -143,6 +143,11 @@ impl Pool {
         });
     }
 
+    /// True if `unit` was retired and is still waiting to be freed.
+    pub fn is_waiting(&self, unit: u16) -> bool {
+        self.waiting.iter().any(|w| w.0 == unit)
+    }
+
     /// True if any unit waits for the frame counter.
     pub fn waiting_for_frames(&self) -> bool {
         self.waiting.iter().any(|w| matches!(w.1, Wait::Frame(_)))

@@ -403,6 +403,9 @@ pub struct Sim {
     flight: Vec<InFlight>,
     /// Addresses forgotten, and when the controller will have let go of them.
     releasing: Vec<(u8, u64)>,
+    /// Addresses that have had transfers since they were last forgotten: as a real controller
+    /// keeps an address's queue heads until told, these aren't released.
+    used: Vec<u8>,
     /// A root port changed (what `USBSTS`'s port-change bit would say).
     pub root_changed: bool,
     /// What the bus logic did wrong, if anything.
@@ -417,6 +420,7 @@ impl Sim {
             now: 0,
             flight: Vec::new(),
             releasing: Vec::new(),
+            used: Vec::new(),
             root_changed: false,
             violations: Vec::new(),
             transfers: 0,
@@ -712,6 +716,9 @@ impl Transport for Sim {
         timeout_ms: u32,
     ) {
         self.transfers += 1;
+        if !self.used.contains(&target.address) {
+            self.used.push(target.address);
+        }
         if !setup.is_in() && data.len() != usize::from(setup.length) {
             self.violations.push(alloc::format!(
                 "a request sent {} bytes, saying {}",
@@ -745,10 +752,12 @@ impl Transport for Sim {
 
     fn forget(&mut self, address: u8) {
         self.flight.retain(|f| f.address != address);
+        self.used.retain(|&a| a != address);
         self.releasing.push((address, self.now + 2));
     }
 
     fn released(&self, address: u8) -> bool {
-        !self.releasing.iter().any(|&(a, t)| a == address && t > self.now)
+        !self.used.contains(&address)
+            && !self.releasing.iter().any(|&(a, t)| a == address && t > self.now)
     }
 }
