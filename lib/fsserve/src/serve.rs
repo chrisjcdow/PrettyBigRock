@@ -11,6 +11,7 @@
 use crate::core::{Badge, Core, Error, Info};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use granite::endpoint::{Endpoint, Event};
 use granite::interface::OutCap;
 use granite::notification::Notification;
@@ -77,6 +78,21 @@ fn answered(r: granite::Result<()>) {
 /// `pbr.file`, for one request: `badge` is the capability it came through.
 struct Files<'a, F: Filesystem> {
     core: &'a mut Core<F>,
+    /// Set by the server's disk when the storage service said the volume's disk has gone.
+    gone: Option<&'a AtomicBool>,
+}
+
+impl<F: Filesystem> Files<'_, F> {
+    /// The answer for `e`: a disk failure on a disk that has been taken away (a USB stick
+    /// pulled out) is `Gone`, so that programs can say what happened
+    /// (docs/design/0030-usb-devices-and-disks.md, section 5).
+    fn error(&self, e: Error) -> FileError {
+        if e == Error::DiskError && self.gone.is_some_and(|g| g.load(Ordering::Relaxed)) {
+            FileError::Gone
+        } else {
+            error(e)
+        }
+    }
 }
 
 impl<F: Filesystem> file::Server for Files<'_, F> {
@@ -84,7 +100,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.info(b) {
             Ok(i) => reply.ok(&node_info(&i)),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -96,7 +112,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
                     self.core.gone(nb);
                 }
             }
-            Err(e) => answered(reply.err(error(e))),
+            Err(e) => answered(reply.err(self.error(e))),
         }
     }
 
@@ -108,7 +124,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
                     self.core.gone(nb);
                 }
             }
-            Err(e) => answered(reply.err(error(e))),
+            Err(e) => answered(reply.err(self.error(e))),
         }
     }
 
@@ -121,7 +137,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
                 label: s.label,
                 filesystem: String::from(s.filesystem),
             }),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -129,7 +145,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.read(b, offset, max) {
             Ok(d) => reply.ok(&d),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -137,7 +153,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.write(b, offset, &data) {
             Ok(n) => reply.ok(n),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -145,7 +161,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.set_size(b, size) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -153,7 +169,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.sync(b) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -170,7 +186,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
                     self.core.gone(nb);
                 }
             }
-            Err(e) => answered(reply.err(error(e))),
+            Err(e) => answered(reply.err(self.error(e))),
         }
     }
 
@@ -190,7 +206,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
                     self.core.gone(nb);
                 }
             }
-            Err(e) => answered(reply.err(error(e))),
+            Err(e) => answered(reply.err(self.error(e))),
         }
     }
 
@@ -210,7 +226,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
                     .collect();
                 reply.ok(&out, next)
             }
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -218,7 +234,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.remove(b, &path) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 
@@ -226,7 +242,7 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         let b = reply.badge();
         answered(match self.core.rename(b, &from, &to, replace) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.err(error(e)),
+            Err(e) => reply.err(self.error(e)),
         })
     }
 }
@@ -259,6 +275,9 @@ pub const STOP: u64 = 1;
 /// first. Returns the exit status for the program: 0 if the volume was saved and marked clean
 /// when it was unmounted, 1 if not.
 ///
+/// `gone`, if given, is set by the volume's disk when the storage service says the disk has
+/// been taken away: disk failures are then answered `Gone`.
+///
 /// It is unmounted by `pbr.fs.control`'s `unmount`, or when [`STOP`] is signalled on `stop`.
 /// The storage service uses `stop`: signalling never waits, and the storage service must never
 /// wait for a server, since a server may at that moment be waiting for it (to write to its
@@ -270,6 +289,7 @@ pub fn run<F: Filesystem>(
     parent: Endpoint,
     label: &str,
     stop: Option<Notification>,
+    gone: Option<&AtomicBool>,
 ) -> i32 {
     if let Some(n) = &stop
         && let Err(e) = endpoint.bind(n)
@@ -311,7 +331,7 @@ pub fn run<F: Filesystem>(
                         return unmount(&mut core);
                     }
                 } else if let Some((_, r)) =
-                    file::dispatch(&mut Files { core: &mut core }, msg, &buffer, reply)
+                    file::dispatch(&mut Files { core: &mut core, gone }, msg, &buffer, reply)
                 {
                     granite::interface::unknown(r);
                 }

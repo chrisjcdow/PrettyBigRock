@@ -412,12 +412,11 @@ fn coming_and_going(s: &Storage, devmgr: &Devmgr, other: u32) -> Result<String, 
             return Err(String::from("writing kept working after the stick was pulled out"));
         }
     };
-    // The filesystem server says the volume has gone, or has itself ended with it.
+    // The filesystem server says the volume has gone, or has itself ended with it (its
+    // capability then fails).
     let why = match why {
-        CallError::Service(FileError::Gone | FileError::DiskError) | CallError::Call(_) => {
-            format!("{why}")
-        }
-        other => return Err(format!("the write failed with {other}")),
+        CallError::Service(FileError::Gone) | CallError::Call(_) => format!("{why}"),
+        other => return Err(format!("the write failed with {other}, not Gone")),
     };
     let end = time::after_ms(30_000);
     loop {

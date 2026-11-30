@@ -393,6 +393,12 @@ impl Disks {
         }
     }
 
+    /// Whether disk `id` has been found to have gone (and not yet dealt with), or is no longer
+    /// known at all: a request that failed on it failed because it was taken away.
+    pub fn has_gone(&self, id: u32) -> bool {
+        self.went.contains(&id) || (!self.real.contains_key(&id) && !self.ram.contains_key(&id))
+    }
+
     /// Forgets disk `id` (it has gone).
     pub fn forget(&mut self, id: u32) {
         self.real.remove(&id);

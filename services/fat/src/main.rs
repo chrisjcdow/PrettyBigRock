@@ -23,13 +23,15 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use granite::endpoint::Endpoint;
+use granite::interface::CallError;
 use granite::notification::Notification;
 use granite::process::role;
 use granite::time;
 use pbr_fat::{Fat, MountError};
 use pbr_fs::{BlockDevice, DeviceError};
-use pbr_interfaces::pbr_block as block;
+use pbr_interfaces::pbr_block::{self as block, BlockError};
 use pbr_interfaces::pbr_fs_host::{self as host, FsFailure};
 
 granite::main!(main);
@@ -51,7 +53,23 @@ struct Volume {
     client: block::Client,
     sectors: u64,
     read_only: bool,
+    /// Set once the storage service says the disk has been taken away (note 0030, section 5).
+    /// It is `'static` because the server's loop reads it for as long as the program runs.
+    gone: &'static AtomicBool,
 }
+
+/// A failed `pbr.block` call, noting whether it failed because the disk has gone.
+fn failed(gone: &AtomicBool, e: CallError<BlockError>) -> DeviceError {
+    if matches!(e, CallError::Service(BlockError::Gone)) {
+        gone.store(true, Ordering::Relaxed);
+    }
+    DeviceError
+}
+
+/// Whether the volume's disk has gone: shared by the disk and the server's loop. (An
+/// `AtomicBool` is a true-or-false that can be read and set from anywhere without a lock, and a
+/// `static` lives as long as the program.)
+static GONE: AtomicBool = AtomicBool::new(false);
 
 impl BlockDevice for Volume {
     fn sectors(&self) -> u64 {
@@ -63,8 +81,10 @@ impl BlockDevice for Volume {
     fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), DeviceError> {
         for (i, chunk) in buf.chunks_mut(MAX_SECTORS * SECTOR).enumerate() {
             let at = sector + (i * MAX_SECTORS) as u64;
-            let data =
-                self.client.read(at, (chunk.len() / SECTOR) as u32).map_err(|_| DeviceError)?;
+            let data = self
+                .client
+                .read(at, (chunk.len() / SECTOR) as u32)
+                .map_err(|e| failed(self.gone, e))?;
             if data.len() != chunk.len() {
                 return Err(DeviceError);
             }
@@ -75,12 +95,12 @@ impl BlockDevice for Volume {
     fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
         for (i, chunk) in data.chunks(MAX_SECTORS * SECTOR).enumerate() {
             let at = sector + (i * MAX_SECTORS) as u64;
-            self.client.write(at, chunk).map_err(|_| DeviceError)?;
+            self.client.write(at, chunk).map_err(|e| failed(self.gone, e))?;
         }
         Ok(())
     }
     fn flush(&mut self) -> Result<(), DeviceError> {
-        self.client.flush().map_err(|_| DeviceError)
+        self.client.flush().map_err(|e| failed(self.gone, e))
     }
 }
 
@@ -118,7 +138,7 @@ fn main(mut start: granite::Start) -> i32 {
         Ok(i) => return fail(&host, FsFailure::Unsupported, &i.sector_size),
         Err(e) => return fail(&host, FsFailure::Disk, &e),
     };
-    let dev = Volume { client, sectors: info.sector_count, read_only: info.read_only };
+    let dev = Volume { client, sectors: info.sector_count, read_only: info.read_only, gone: &GONE };
     let fs = match Fat::mount(dev, time::wall_seconds, read_only) {
         Ok(fs) => fs,
         Err(e) => {
@@ -139,5 +159,5 @@ fn main(mut start: granite::Start) -> i32 {
     // From here `lib/fsserve` does everything: tells the storage service the volume is
     // ready, then answers `pbr.file` until it is unmounted.
     let stop = start.take(STOP).map(Notification);
-    pbr_fsserve::serve::run(fs, Endpoint(own), host.into_endpoint(), &label, stop)
+    pbr_fsserve::serve::run(fs, Endpoint(own), host.into_endpoint(), &label, stop, Some(&GONE))
 }

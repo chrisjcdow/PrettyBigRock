@@ -960,6 +960,12 @@ fn block_error(e: CacheError) -> BlockError {
 }
 
 impl Block<'_> {
+    /// What to answer for a request on `disk` that the cache failed: `Gone` if the disk has
+    /// been taken away meanwhile (note 0030, section 5), so that programs can say so.
+    fn failed(&self, disk: u32, e: CacheError) -> BlockError {
+        if self.s.disks.has_gone(disk) { BlockError::Gone } else { block_error(e) }
+    }
+
     /// The volume, if it exists and the service hasn't shut down.
     fn get(&self) -> Result<(u32, u64, u64, bool, bool), BlockError> {
         if self.s.shut_down {
@@ -1022,7 +1028,10 @@ impl block::Server for Block<'_> {
                 return Err(BlockError::BadArgument);
             }
             let mut buf = vec![0u8; len];
-            self.s.cache.read(&mut self.s.disks, self.id, sector, &mut buf).map_err(block_error)?;
+            self.s
+                .cache
+                .read(&mut self.s.disks, self.id, sector, &mut buf)
+                .map_err(|e| self.failed(disk, e))?;
             Ok(buf)
         })();
         answered(match r {
@@ -1047,7 +1056,7 @@ impl block::Server for Block<'_> {
             self.s
                 .cache
                 .write(&mut self.s.disks, self.id, sector, &data, now_ms())
-                .map_err(block_error)
+                .map_err(|e| self.failed(disk, e))
         })();
         answered(match r {
             Ok(()) => reply.ok(),
@@ -1074,11 +1083,11 @@ impl block::Server for Block<'_> {
 
     fn flush(&mut self, reply: block::flush::Reply) {
         let r = (|| {
-            let (_, _, _, _, in_memory) = self.get()?;
+            let (disk, _, _, _, in_memory) = self.get()?;
             if in_memory {
                 return Ok(());
             }
-            self.s.cache.flush(&mut self.s.disks, self.id).map_err(block_error)
+            self.s.cache.flush(&mut self.s.disks, self.id).map_err(|e| self.failed(disk, e))
         })();
         answered(match r {
             Ok(()) => reply.ok(),
