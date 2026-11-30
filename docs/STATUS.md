@@ -169,7 +169,8 @@ answers: a write to a disk taken away fails with `Gone` all the way to the progr
 Roxy-like desktop boot pulls its keyboard out and plugs it back, and plugs a stick in during a
 session, which `/Volumes` and the picker show. Taking `/Volumes` itself back from a running
 trusted app leaves what it opened (note 0030's open questions; accepted for M7, for stage 7's
-review). Two sticks holding the boot partition are tested on the host only (Chris agreed).
+review). Two sticks holding the boot partition are tested on the host only (Chris agreed). CI passed on
+`f71b531`.
 
 **Next**: Stress for stage 6, then a Roxy visit (note 0031, section 4: the desktop from
 the stick with its files on it, a file saved across a restart, a second stick plugged in,
