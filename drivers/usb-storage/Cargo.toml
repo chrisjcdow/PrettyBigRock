@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-driver-usb-storage"
+description = "The USB mass-storage (bulk-only, SCSI) disk driver (note 0030, section 3)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The bulk-only transport and SCSI logic is a library, tested on the host against a pretend
+# stick; the program is the thin layer that connects it to `pbr.usb` and serves `pbr.block`.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "usb-storage"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+pbr-interfaces = { path = "../../lib/interfaces" }
+
+[target.'cfg(target_os = "prettybigrock")'.dependencies]
+pbr-granite = { path = "../../lib/granite" }
+pbr-driver = { path = "../../lib/driver" }
+
+[lints]
+workspace = true
