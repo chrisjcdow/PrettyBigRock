@@ -209,6 +209,13 @@ impl Connection {
         Ok(Notification(self.wake.0.duplicate(rights::SIGNAL)?))
     }
 
+    /// The same, but able to be sent to another program too (it still only signals): for a
+    /// service that signals the app when something changes, such as `pbr.users`'
+    /// `watch_system`.
+    pub fn notifier_to_send(&self) -> Result<Notification, Error> {
+        Ok(Notification(self.wake.0.duplicate(rights::SIGNAL | rights::TRANSFER)?))
+    }
+
     /// The last error met while handling events inside the library (asking for buffers after
     /// a configure, say), which `next_event` could not return. Taking it clears it.
     pub fn take_error(&mut self) -> Option<Error> {

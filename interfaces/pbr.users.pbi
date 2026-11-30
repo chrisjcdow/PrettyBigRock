@@ -109,6 +109,27 @@ struct Setting {
 /// their own.
 @13 fn add_first(user: User) -> () error UsersError;
 
+/// Where the users and their files are kept (docs/design/0030-usb-devices-and-disks.md,
+/// section 8; docs/design/0031-stick-tests-and-stages.md, section 2).
+flexible enum SystemState {
+    /// On a disk, which is there.
+    Normal @1,
+    /// In memory: there is no system disk, so files are gone after a restart.
+    InMemory @2,
+    /// The disk PrettyBigRock started from was taken out: nothing more can be saved.
+    SystemDiskGone @3,
+    /// Two disks look like the one PrettyBigRock started from, so neither is used: files are
+    /// in memory until one is taken out and the computer restarted.
+    TwoBootDisks @4,
+}
+
+/// Signals `bits` on `note` whenever `system` would answer differently. Replaces this
+/// session's earlier watch.
+@14 fn watch_system(note: handle<notification>, bits: u64) -> () error UsersError;
+
+/// Where the users and their files are kept.
+@15 fn system() -> (state: SystemState) error UsersError;
+
 /// What can go wrong.
 flexible enum UsersError {
     /// Only administrators may.

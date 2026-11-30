@@ -11,12 +11,16 @@
 //! volume, and hands each session only its part:
 //! - every user: their home, `Users/NAME` on the system volume, at `/Home`, and their rules
 //!   file, `System/rules/NAME.txt`, read only, at `/System/rules.txt`;
-//! - an administrator also: every volume's root folder, at `/Volumes/LABEL`.
+//! - an administrator also: `/Volumes`, a folder this service serves itself, with every volume
+//!   that is ready in it, as volumes come and go (`volumes.rs`; note 0030, section 8).
 //!
-//! The **system volume** is the first RockFS volume the storage service lists that has
-//! `System/users.txt`. Without one, the users are kept on a volume in memory, with one
+//! The **system volume** is the first RockFS volume with `System/users.txt`, looked for first
+//! on the disk the machine started from, once the storage service has found it (note 0030,
+//! section 7). Without one, the users are kept on a volume in memory, with one
 //! administrator called `owner`, and the service says so. (A damaged `users.txt` is treated the
 //! same way, so that someone can still log in, as `owner`, to repair it through `/Volumes`.)
+//! If the system volume's disk is taken out (a stick pulled), nothing more can be saved: the
+//! desktop is told (`system`), and asks for a restart.
 //!
 //! It serves, on one endpoint, told apart by badges (a badge is a number a service stamps on
 //! each capability it hands out, so it knows who is calling; note 0008):
@@ -60,6 +64,8 @@
 
 extern crate alloc;
 
+mod volumes;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -77,16 +83,18 @@ use pbr_interfaces::pbr_display_sessions as sessions_if;
 use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
 use pbr_interfaces::pbr_power::{self as power_if, PowerError};
 use pbr_interfaces::pbr_seat::{self as seat, SeatError};
-use pbr_interfaces::pbr_storage::{self as storage, StorageError, VolumeState};
+use pbr_interfaces::pbr_storage::{self as storage, BootDisk, StorageError, VolumeState};
 use pbr_interfaces::pbr_supervisor::{self as supervisor, SupervisorError};
 use pbr_interfaces::pbr_sysinfo::{self as sysinfo_if, SysinfoError};
 use pbr_interfaces::pbr_terminal as terminal;
-use pbr_interfaces::pbr_users::{self as users_if, UserKind, UsersError};
+use pbr_interfaces::pbr_users::{self as users_if, SystemState, UserKind, UsersError};
 use pbr_interfaces::pbr_users_debug::{self as debug_if, DebugError};
 use pbr_manifest::settings::{self, Settings};
 use pbr_manifest::users::{self as users_txt, Kind, User};
-use pbr_manifest::{Place, is_name, volume_names};
+use pbr_manifest::{Place, is_name};
+use pbr_partition::rules::{self as disk_rules, Answer, Candidate};
 use pbr_supervise::{Decision, History};
+use volumes::Volumes;
 
 granite::main!(main);
 
@@ -151,7 +159,15 @@ const VOLUME_GONE: u64 = 1 << 61;
 /// The power service signals this bit when the power button is pressed (note 0028, section
 /// 7): the computer is then turned off as when someone chooses Turn off.
 const POWER_BUTTON: u64 = 1 << 60;
-const WATCHED: u64 = INPUT_GONE | FRONT_GONE | VOLUME_GONE | POWER_BUTTON;
+/// The storage service signals this bit when its list of volumes changes (`pbr.storage`'s
+/// `watch`): `/Volumes` is brought up to date, and the system volume looked for.
+const STORAGE_CHANGED: u64 = 1 << 59;
+const WATCHED: u64 = INPUT_GONE | FRONT_GONE | VOLUME_GONE | POWER_BUTTON | STORAGE_CHANGED;
+/// How long to wait for the storage service to find the disk the machine started from: it
+/// gives up itself after a minute.
+const BOOT_DISK_MS: u64 = 90_000;
+/// The most sessions' `watch_system`s kept at once.
+const MAX_SYSTEM_WATCHERS: usize = 16;
 
 /// Where the users are kept.
 struct System {
@@ -161,6 +177,9 @@ struct System {
     /// The volume's identity (`pbr.storage`'s, note 0030, section 5), so that the same volume
     /// is chosen again after the storage service restarts, whatever order it lists them in.
     identity: String,
+    /// Where it is, for `pbr.users`' `system`: `Normal`, `InMemory`, `TwoBootDisks`, and
+    /// `SystemDiskGone` once its disk has been taken out.
+    state: SystemState,
 }
 
 /// A user's session.
@@ -231,6 +250,10 @@ struct Service {
     /// Whether the input service has been told the layout of the user at the keyboard. It
     /// starts with `us` every time it starts, so this is false again whenever it has gone.
     layout_set: bool,
+    /// The `/Volumes` folder every administrator's session has.
+    volumes: Volumes,
+    /// Sessions' desktops' `watch_system`s: (session number, notification, bits).
+    system_watchers: Vec<(u32, Notification, u64)>,
 }
 
 fn main(mut start: granite::Start) -> i32 {
@@ -286,7 +309,11 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         next_test_badge: 0,
         input: None,
         layout_set: false,
+        volumes: Volumes::new(),
+        system_watchers: Vec::new(),
     };
+    s.watch_storage();
+    s.volumes.refresh(&s.storage);
     s.watch(s.storage.endpoint(), VOLUME_GONE);
     s.watch(s.system.root.endpoint(), VOLUME_GONE);
     s.watch_power_button();
@@ -500,24 +527,30 @@ fn find_system(
     ignore: bool,
     again: &str,
 ) -> Result<(System, Vec<User>), String> {
+    let boot = boot_disk(storage);
     let list = settled(storage)?;
-    let mut candidates: Vec<&storage::VolumeInfo> = list
+    let facts: Vec<Candidate<'_>> = list
         .iter()
-        .filter(|v| {
-            !ignore && v.filesystem == storage::Filesystem::RockFs && v.state == VolumeState::Ready
+        .map(|v| Candidate {
+            id: v.id,
+            usable: !ignore
+                && v.filesystem == storage::Filesystem::RockFs
+                && v.state == VolumeState::Ready,
+            boot_disk: v.boot_disk,
+            identity: &v.identity,
         })
         .collect();
-    // `sort_by_key` keeps the list's order otherwise (it is a stable sort).
-    candidates.sort_by_key(|v| again.is_empty() || v.identity != again);
-    for v in candidates {
+    let order = disk_rules::system_candidates(&facts, boot, again);
+    for v in order.iter().filter_map(|id| list.iter().find(|v| v.id == *id)) {
         let Ok(root) = open_ready(storage, v.id) else { continue };
         match read_file(&root, "System/users.txt", users_txt::MAX_SIZE) {
             Ok(text) => match users_txt::parse(&text) {
                 Ok(users) => {
                     granite::println!(
-                        "users: the system volume is \"{}\", with {} users.",
+                        "users: the system volume is \"{}\", with {} users{}.",
                         v.label,
-                        users.len()
+                        users.len(),
+                        if v.boot_disk { ", on the disk the machine started from" } else { "" }
                     );
                     // The storage service is told, so that its disk may be written even if it
                     // is inside the machine (note 0030, sections 6 and 7). A volume it was
@@ -545,7 +578,8 @@ fn find_system(
                         root
                     };
                     let identity = v.identity.clone();
-                    let system = System { volume: v.id, in_memory: false, root, identity };
+                    let state = SystemState::Normal;
+                    let system = System { volume: v.id, in_memory: false, root, identity, state };
                     return Ok((system, users));
                 }
                 Err((e, line)) => {
@@ -566,10 +600,48 @@ fn find_system(
         .map_err(|e| format!("making a volume in memory: {e}"))?;
     let root = open_ready(storage, id)?;
     let users = set_up(&root, "owner", "Owner")?;
-    granite::println!(
-        "There's no system disk, so your files are kept in memory and are gone after a restart."
-    );
-    Ok((System { volume: id, in_memory: true, root, identity: String::new() }, users))
+    let state = if boot == Answer::TwoFound {
+        granite::println!(
+            "Two disks look like the one PrettyBigRock started from, so neither is being used \
+             for your files. Take out the one you didn't start from, then restart."
+        );
+        SystemState::TwoBootDisks
+    } else {
+        granite::println!(
+            "There's no system disk, so your files are kept in memory and are gone after a \
+             restart."
+        );
+        SystemState::InMemory
+    };
+    Ok((System { volume: id, in_memory: true, root, identity: String::new(), state }, users))
+}
+
+/// Whether the storage service has found the disk the machine started from, waiting (up to
+/// [`BOOT_DISK_MS`]) while it says it is still looking: a USB stick appears only once the USB
+/// host driver, the hubs and its own driver have started (note 0030, section 7).
+fn boot_disk(storage: &storage::Client) -> Answer {
+    let end = time::after_ms(BOOT_DISK_MS);
+    let mut said = false;
+    loop {
+        match storage.boot_disk() {
+            Ok(BootDisk::Waiting) if time::now() < end => {
+                if !said {
+                    granite::println!("users: waiting for the disk the machine started from.");
+                    said = true;
+                }
+                time::sleep_ms(100);
+            }
+            // (The answer says which disk only through the volumes' `boot_disk`.)
+            Ok(BootDisk::Found) => return Answer::Found(0),
+            Ok(BootDisk::TwoFound) => return Answer::TwoFound,
+            Ok(BootDisk::NotFound | BootDisk::Waiting) => return Answer::NotFound,
+            Ok(_) => return Answer::NotExpected,
+            Err(e) => {
+                granite::println!("users: asking for the boot disk: {e}");
+                return Answer::NotExpected;
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -606,22 +678,17 @@ impl Service {
         if let Some(r) = rules {
             tree.push(("/System/rules.txt".into(), r.into_endpoint().0, false));
         }
+        // What the session holds on the system volume: its parents, and how a volume going
+        // is noticed. (`/Volumes`, below, is served here, so it isn't watched.)
+        let system_entries = tree.len();
+        let number = self.next_session;
         if user.kind == Kind::Admin {
-            let list = self.storage.list().map_err(|e| format!("listing volumes: {e}"))?;
-            let ready: Vec<&storage::VolumeInfo> =
-                list.iter().filter(|v| v.state == VolumeState::Ready).collect();
-            let labels: Vec<&str> = ready.iter().map(|v| v.label.as_str()).collect();
-            for (v, name) in ready.iter().zip(volume_names(&labels)) {
-                match self.storage.open(v.id) {
-                    Ok(h) => tree.push((format!("/Volumes/{name}"), h, true)),
-                    Err(e) => granite::println!("users: volume {} can't be opened: {e}", v.id),
-                }
-            }
+            let volumes = self.volumes.session_root(&self.endpoint, number)?;
+            tree.push(("/Volumes".into(), volumes.0, true));
         }
 
         // Its sandbox manager: its own endpoint, this session's `pbr.users`, the archive, the
         // kernel log (without the right to take over the screen) and the tree.
-        let number = self.next_session;
         // (Bit 63 is `INPUT_GONE`.)
         let bit = (0..63)
             .find(|b| !self.sessions.iter().any(|s| s.bit == *b))
@@ -697,7 +764,10 @@ impl Service {
             tied: true,
             file_tree: &file_tree,
         })
-        .map_err(|e| format!("starting a sandbox manager: {e}"))?;
+        .map_err(|e| {
+            self.volumes.end_session(number);
+            format!("starting a sandbox manager: {e}")
+        })?;
         if let Err(e) = sandbox.process.watch(&self.ended, 1 << bit) {
             let _ = sandbox.process.stop(0);
             return Err(format!("watching the sandbox manager: {e}"));
@@ -717,6 +787,8 @@ impl Service {
             }
         );
         history.started(now_ms());
+        // (The sandbox manager has its own copy of `/Volumes`; this one goes.)
+        tree.truncate(system_entries);
         let held: Vec<file::Client> = tree
             .into_iter()
             .map(|(_, h, _)| {
@@ -753,6 +825,8 @@ impl Service {
                 continue;
             }
             let mut s = self.sessions.remove(i);
+            self.volumes.end_session(s.number);
+            self.system_watchers.retain(|w| w.0 != s.number);
             match s.history.crashed(now_ms()) {
                 Decision::Restart { delay_ms } => {
                     granite::println!(
@@ -801,12 +875,20 @@ impl Service {
             return;
         }
         let storage_gone = self.storage.list().is_err_and(|e| lost(&e));
-        let system_gone = self.system.root.info().is_err_and(|e| lost(&e));
+        // Once the system disk has been taken out, nothing more is saved until a restart
+        // (note 0030, section 8): the system volume isn't looked for again.
+        let disk_gone = self.system.state == SystemState::SystemDiskGone;
+        let system_gone = !disk_gone && self.system.root.info().is_err_and(|e| lost(&e));
+        if !storage_gone && system_gone && self.system_disk_gone() {
+            return;
+        }
         if storage_gone || system_gone {
             self.recover(storage_gone);
             return;
         }
-        let mut i = 0;
+        // Every session's home was on the disk that has gone: starting them again would only
+        // fail, and take away the desktop saying so.
+        let mut i = if disk_gone { self.sessions.len() } else { 0 };
         while i < self.sessions.len() {
             if !self.sessions[i].held.iter().any(|c| c.info().is_err_and(|e| lost(&e))) {
                 i += 1;
@@ -821,6 +903,62 @@ impl Service {
         }
         self.check_front();
         self.keep_layout();
+    }
+
+    /// Whether the system volume's disk has been taken out: the storage service no longer
+    /// lists the volume, or lists it as `Gone`. If so, says so, once, to the log and to the
+    /// desktops watching (`system`), and answers true.
+    fn system_disk_gone(&mut self) -> bool {
+        if self.system.in_memory {
+            return false;
+        }
+        if self.system.state == SystemState::SystemDiskGone {
+            return true;
+        }
+        let Ok(list) = self.storage.list() else { return false };
+        let gone = list
+            .iter()
+            .find(|v| v.id == self.system.volume)
+            .is_none_or(|v| v.state == VolumeState::Gone);
+        if gone {
+            granite::println!(
+                "The disk PrettyBigRock started from was removed, so nothing more can be saved. \
+                 Put it back, then restart."
+            );
+            self.system.state = SystemState::SystemDiskGone;
+            self.tell_system_watchers();
+        }
+        gone
+    }
+
+    /// Signals every desktop watching `system`.
+    fn tell_system_watchers(&self) {
+        for (_, note, bits) in &self.system_watchers {
+            let _ = note.signal(*bits);
+        }
+    }
+
+    /// Asks the storage service to signal [`STORAGE_CHANGED`] whenever its volumes change.
+    fn watch_storage(&self) {
+        let r = self
+            .ended
+            .0
+            .duplicate(rights::SIGNAL | rights::TRANSFER)
+            .map_err(CallError::Call)
+            .and_then(|h| self.storage.watch(Notification(h), STORAGE_CHANGED));
+        if let Err(e) = r {
+            granite::println!("users: can't watch the storage service's volumes: {e}");
+        }
+    }
+
+    /// The storage service's volumes have changed: `/Volumes` is brought up to date, and the
+    /// system volume's disk checked for.
+    fn storage_changed(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        self.volumes.refresh(&self.storage);
+        self.system_disk_gone();
     }
 
     /// Asks the kernel to signal `bit` once nobody can receive on `ep` any more. The watch
@@ -981,6 +1119,8 @@ impl Service {
     /// Stops a session's sandbox manager and starts the session afresh, keeping its history.
     fn restart_session(&mut self, s: Session) {
         let _ = s.sandbox.process.stop(0);
+        self.volumes.end_session(s.number);
+        self.system_watchers.retain(|w| w.0 != s.number);
         // Its memory comes back to this service's budget only once it has ended, which takes
         // a moment (its apps end with it): wait for that, up to two seconds, so that the new
         // session's budget fits.
@@ -1012,8 +1152,10 @@ impl Service {
         let mut logged: Vec<(User, History)> = Vec::new();
         for s in self.sessions.drain(..) {
             let _ = s.sandbox.process.stop(0);
+            self.volumes.end_session(s.number);
             logged.push((s.user, s.history));
         }
+        self.system_watchers.clear();
         logged.extend(self.pending.drain(..).map(|p| (p.user, p.history)));
         let end = time::after_ms(60_000);
         let mut find_storage_again = storage_gone;
@@ -1028,6 +1170,8 @@ impl Service {
             match found {
                 Ok((system, users)) => {
                     self.system = system;
+                    self.watch_storage();
+                    self.volumes.refresh(&self.storage);
                     self.watch(self.storage.endpoint(), VOLUME_GONE);
                     self.watch(self.system.root.endpoint(), VOLUME_GONE);
                     // The terminal belongs to the first administrator in the users read now.
@@ -1088,6 +1232,8 @@ fn serve(s: &mut Service) {
                 let badge = msg.badge;
                 let unknown = if badge == DEBUG && s.selftest {
                     debug_if::dispatch(s, msg, &buffer, reply)
+                } else if Volumes::is_ours(badge) {
+                    s.volumes.dispatch(msg, &buffer, reply)
                 } else if badge & SYSINFO != 0 {
                     // (Only while the session is there: what it may see is the user's.)
                     match s.session(badge & !SYSINFO) {
@@ -1127,9 +1273,14 @@ fn serve(s: &mut Service) {
                 if bits & (FRONT_GONE | VOLUME_GONE) != 0 {
                     check_at = Some(time::now());
                 }
+                if bits & STORAGE_CHANGED != 0 {
+                    s.storage_changed();
+                }
                 s.ended(bits & !WATCHED)
             }
-            Ok(Event::Gone(_)) | Err(granite::Error::TimedOut) => {}
+            // The last copy of a `/Volumes` capability has gone.
+            Ok(Event::Gone(badge)) => s.volumes.gone(badge),
+            Err(granite::Error::TimedOut) => {}
             Err(e) => {
                 granite::println!("users: receive failed: {e}");
                 time::sleep_ms(10);
@@ -1542,6 +1693,26 @@ impl users_if::Server for Calls<'_> {
             Ok(()) => reply.ok(),
             Err(e) => reply.err(e),
         });
+    }
+
+    fn watch_system(
+        &mut self,
+        note: Notification,
+        bits: u64,
+        reply: users_if::watch_system::Reply,
+    ) {
+        let number = self.s.sessions[self.session].number;
+        let w = &mut self.s.system_watchers;
+        w.retain(|w| w.0 != number);
+        if w.len() >= MAX_SYSTEM_WATCHERS {
+            w.remove(0);
+        }
+        w.push((number, note, bits));
+        answered(reply.ok())
+    }
+
+    fn system(&mut self, reply: users_if::system::Reply) {
+        answered(reply.ok(self.s.system.state))
     }
 
     fn volumes(&mut self, reply: users_if::volumes::Reply) {
