@@ -149,7 +149,8 @@ stage 4's); every boot passed locally:
   input only, and ARM64 EL1's tablet the USB one.
 
 **Stage 6 (USB storage and disks that come and go, note 0030, sections 3, 5, 7, 8), 30
-November**, built; every x86-64 boot passed locally under KVM; CI on ARM64 and Stress to come:
+November**, built; every x86-64 boot passed locally under KVM, and CI passed on `fdf5b25`
+(after `fdf5b25` made the driver test wait for the stick under emulation); Stress to come:
 - `e180b67`, `c8e388d` `drivers/usb-storage` (by Sonnet, reviewed): bulk-only and SCSI as a
   host-tested library (41 tests);
 - `3402127` `lib/partition`: identities (`rockfs`, `fat`), `BootDisk` with `TwoFound`,
@@ -168,7 +169,7 @@ than `Gone` (the error reaches the FAT server through the cache's flush). Not ye
 QEMU: a keyboard pulled and plugged back (note 0031, section 3), `/Volumes` gaining a stick
 while a session runs, and two sticks holding the boot partition (on the host only).
 
-**Next**: CI and Stress for stage 6, then a Roxy visit (note 0031, section 4: the desktop from
+**Next**: Stress for stage 6, then a Roxy visit (note 0031, section 4: the desktop from
 the stick with its files on it, a file saved across a restart, a second stick plugged in,
 written and pulled out, the system stick pulled out), together with the visits waiting for the
 serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
