@@ -995,7 +995,7 @@ impl Run<'_> {
         // with Restart, which Enter chooses. That boot has nothing to check after it.
         if self.cfg.usb_desktop() {
             self.qmp.command(r#"{"execute":"device_del","arguments":{"id":"stickdev"}}"#)?;
-            self.line("users: The disk PrettyBigRock started from was removed")?;
+            self.line("The disk PrettyBigRock started from was removed")?;
             self.line("desktop: notice: The start-up disk was removed")?;
             std::thread::sleep(Duration::from_secs(1));
             self.chord(&["ret"])?;
