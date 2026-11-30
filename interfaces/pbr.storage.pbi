@@ -43,11 +43,27 @@ flexible enum Access {
     WriteProtected @3,
 }
 
+/// Whether the disk the machine started from has been found (note 0030, section 7; note 0031,
+/// section 2).
+flexible enum BootDisk {
+    /// The loader didn't say which partition it was read from, so none is looked for.
+    NotExpected @1,
+    /// Not yet: a USB stick takes several seconds to appear. `watch` says when the list changes.
+    Waiting @2,
+    Found @3,
+    /// Not within a minute of the storage service starting.
+    NotFound @4,
+    /// Two disks hold the partition the machine started from (two sticks written from one
+    /// image), so neither is taken to be it, and both are read-only.
+    TwoFound @5,
+}
+
 /// One volume.
 struct VolumeInfo {
     /// Its number, for the other operations.
     id: u32,
-    /// The disk it's on: the device manager's id for the disk, or 1000 and up for a disk in
+    /// The disk it's on: the device manager's id for the disk when it was first found (kept
+    /// if the device manager restarts and numbers it afresh), or 1000 and up for a disk in
     /// memory.
     disk: u32,
     /// Its partition's number from 1, or 0 for a whole disk.
@@ -64,8 +80,9 @@ struct VolumeInfo {
     boot_disk: bool,
     /// The disk is a USB device.
     usb: bool,
-    /// The volume's identity, which stays the same across boots: `gpt GUID` on a GPT disk;
-    /// otherwise empty for now (note 0030, section 5).
+    /// The volume's identity, which stays the same across boots (note 0030, section 5): `gpt
+    /// GUID` on a GPT disk, otherwise `rockfs UUID` or `fat SERIAL DISKSERIAL`; empty for
+    /// anything else.
     identity: string<80>,
     /// The disk's model, for people ("QEMU HARDDISK").
     disk_name: string<64>,
@@ -98,6 +115,13 @@ struct VolumeInfo {
 /// problems were found. FAT32 volumes: `Unsupported`; repairing a read-only one: `ReadOnly`; a check
 /// already under way: `NotReady`.
 @6 fn check(id: u32, repair: bool) -> (report: string<4000>, problems: u32) error StorageError;
+
+/// Signals `bits` on `note` whenever the list changes: a volume appears, goes, or changes its
+/// state or access. Replaces any earlier watch.
+@7 fn watch(note: handle<notification>, bits: u64) -> () error StorageError;
+
+/// Whether the disk the machine started from has been found.
+@8 fn boot_disk() -> (state: BootDisk) error StorageError;
 
 /// The users service has chosen this volume as the system volume (note 0030, section 7): its
 /// disk may be written from now on, and its volumes' servers are started again writable if

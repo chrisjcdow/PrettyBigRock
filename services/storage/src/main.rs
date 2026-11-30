@@ -20,6 +20,13 @@
 //! each reaching only its own volume. The server says when the volume is ready, and from then
 //! `open` hands out copies of its root folder's capability.
 //!
+//! **Disks come and go** (note 0030, sections 5 and 7). The device manager signals whenever
+//! its list changes; a new disk's volumes are found and served, and a disk that has gone (a USB
+//! stick pulled out) has its volumes marked `Gone`, their servers stopped, and whatever was
+//! waiting in the cache for it dropped. The disk the machine started from (the one with the
+//! partition the loader was read from, `boot-partition=GUID` among the arguments) may always be
+//! written; `boot_disk` says whether it has been found yet.
+//!
 //! It handles one request at a time (note 0015, section 7). That shapes shutting down: a
 //! server saves its volume by writing through this service, so this service must never wait
 //! for a server (the server may at that moment be waiting for it). It asks each server to
@@ -48,10 +55,10 @@ use pbr_blockcache::{Cache, Error as CacheError};
 use pbr_interfaces::pbr_block::{self as block, BlockError, BlockInfo};
 use pbr_interfaces::pbr_fs_host::{self as host, FsFailure, HostError};
 use pbr_interfaces::pbr_storage::{
-    self as storage, Filesystem, StorageError, VolumeInfo, VolumeState,
+    self as storage, BootDisk, Filesystem, StorageError, VolumeInfo, VolumeState,
 };
 use pbr_interfaces::pbr_storage_debug::{self as debug, DebugError};
-use pbr_partition::rules::{self, Access, Bus, Facts};
+use pbr_partition::rules::{self, Access, Answer, Bus, Facts};
 use pbr_supervise::{Decision, History};
 
 granite::main!(main);
@@ -98,6 +105,11 @@ const WRITE_BACK_MS: u64 = 30_000;
 const TICK_MS: u64 = 5_000;
 /// The largest volume in memory.
 const MAX_RAM_VOLUME: u64 = 256 * 1024 * 1024;
+/// How long after start the disk the machine started from may take to appear before
+/// `boot_disk` says `NotFound` (note 0030, section 7).
+const BOOT_DISK_MS: u64 = 60_000;
+/// The bit the device manager signals on this service's notification when its list changes.
+const DEVICES_CHANGED: u64 = 1;
 
 /// One volume.
 struct Volume {
@@ -115,6 +127,8 @@ struct Volume {
     in_memory: bool,
     /// On a GPT disk, its partition's unique GUID.
     unique: Option<[u8; 16]>,
+    /// Its identity (note 0030, section 5): `gpt GUID`, `rockfs UUID`, `fat SERIAL DISKSERIAL`.
+    identity: String,
     /// Its server is being stopped to be started again with other access (its disk became
     /// the system's, `system_volume`): its ending is no crash.
     reopen: bool,
@@ -179,6 +193,23 @@ struct Storage {
     /// The disk the users service chose the system volume on (`system_volume`), which may be
     /// written whatever else is true of it.
     system_disk: Option<u32>,
+    /// The partition the loader was read from, as text (`7B2E5C01-…`), if it said.
+    boot_partition: Option<String>,
+    /// Which disk that partition is on, and when to stop waiting for it (nanoseconds).
+    boot: rules::BootDisk,
+    boot_deadline: u64,
+    /// The `pbr.storage` client's `watch`: signalled with these bits when the list changes.
+    watcher: Option<(Notification, u64)>,
+    /// What the list looked like when the watcher was last signalled.
+    last_seen: Seen,
+}
+
+/// What a `pbr.storage` watcher is told has changed: each volume's state and access, and
+/// whether the boot disk has been found.
+#[derive(PartialEq)]
+struct Seen {
+    volumes: Vec<(u32, VolumeState, Access, bool)>,
+    boot: Answer,
 }
 
 fn main(mut start: granite::Start) -> i32 {
@@ -202,6 +233,12 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         Some(h) => programs(Memory(h), ["rockfs", "fat"]),
         None => [None, None],
     };
+    // The root program says which partition the loader was read from (note 0030, section 7).
+    let boot_partition = start
+        .args()
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("boot-partition="))
+        .map(String::from);
     let mut s = Storage {
         disks: Disks::new(parent),
         cache: Cache::new(CACHE_PAGES),
@@ -213,21 +250,31 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         fat,
         shutting_down: None,
         system_disk: None,
+        boot: rules::BootDisk::new(boot_partition.is_some()),
+        boot_partition,
+        boot_deadline: time::after_ms(BOOT_DISK_MS),
+        watcher: None,
+        last_seen: Seen { volumes: Vec::new(), boot: Answer::Waiting },
     };
+    match &s.boot_partition {
+        Some(g) => granite::println!("storage: the machine started from partition {g}."),
+        None => granite::println!("storage: the loader didn't say which disk it was read from."),
+    }
     for (name, p) in [("RockFS", &s.rockfs), ("FAT32", &s.fat)] {
         if p.is_none() {
             granite::println!("storage: no {name} server in the start-up archive.");
         }
     }
-    s.disks.find();
-    let ids: Vec<u32> = s.disks.real.keys().copied().collect();
-    for id in ids {
-        s.scan(id);
-    }
-    let ids: Vec<u32> = s.volumes.iter().map(|v| v.id).collect();
-    for id in ids {
-        s.start_server(id, None);
-    }
+    // The device manager signals a notification bound to this service's endpoint whenever its
+    // list changes, which arrives here as a signal between requests.
+    let changed = Notification::create().map_err(|e| alloc::format!("a notification: {e}"))?;
+    s.endpoint.bind(&changed).map_err(|e| alloc::format!("binding a notification: {e}"))?;
+    s.disks.watch(changed, DEVICES_CHANGED);
+    // At start, the disks the device manager already lists are waited for (up to 30 seconds),
+    // so that a disk inside the machine or a virtual one is there before anyone looks for the
+    // system volume. Disks that appear later (USB sticks) come through the watch.
+    s.disks.poll(true);
+    s.disks_changed();
     serve(&mut s, selftest);
     Ok(())
 }
@@ -266,7 +313,6 @@ impl Storage {
     fn scan(&mut self, disk: u32) {
         let sectors = self.disks.sectors(disk);
         let in_memory = self.disks.ram.contains_key(&disk);
-        let access = self.access(disk);
         let name = self.disks.real.get(&disk).map_or(String::from("memory"), |d| d.name.clone());
         if !in_memory {
             self.cache.add_disk(disk, sectors);
@@ -278,6 +324,16 @@ impl Storage {
                 return;
             }
         };
+        // The disk the machine started from: one of its partitions is the one the loader was
+        // read from.
+        let boot = self.boot_partition.as_deref().is_some_and(|g| {
+            found.volumes.iter().any(|v| v.unique.is_some_and(|u| rules::guid_text(&u) == g))
+        });
+        if boot && !in_memory {
+            self.boot.appeared(disk);
+            granite::println!("storage: disk {disk} is the one the machine started from.");
+        }
+        let access = self.access(disk);
         granite::println!(
             "storage: disk {disk} ({name}, {} MiB, {:?}, {access:?}): {} volumes.",
             sectors * SECTOR as u64 / (1024 * 1024),
@@ -287,7 +343,11 @@ impl Storage {
         for p in &found.problems {
             granite::println!("storage: disk {disk}: {p:?}");
         }
-        for v in found.volumes {
+        let serial = self.disks.real.get(&disk).map(|d| d.print.serial.clone()).unwrap_or_default();
+        let identities: Vec<String> =
+            found.volumes.iter().map(|v| rules::identity(v.unique, v.own, &serial)).collect();
+        self.disks.set_identities(disk, identities.clone());
+        for (v, identity) in found.volumes.into_iter().zip(identities) {
             let filesystem = match v.filesystem {
                 pbr_partition::Filesystem::RockFs => Filesystem::RockFs,
                 pbr_partition::Filesystem::Fat32 => Filesystem::Fat32,
@@ -298,7 +358,119 @@ impl Storage {
                 self.add_volume(disk, v.partition, v.start, v.sectors, filesystem, v.label, access);
             if let Some(vol) = self.volume_mut(id) {
                 vol.unique = v.unique;
+                vol.identity = identity;
             }
+        }
+        // A second disk holding the boot partition makes the first doubtful too.
+        self.refresh_access();
+    }
+
+    /// The device manager's list has changed (or a disk was found to have gone during a
+    /// call): gone disks' volumes go, and new disks' volumes are found and served.
+    fn disks_changed(&mut self) {
+        let (arrived, went) = self.disks.take_changes();
+        for disk in went {
+            self.disk_gone(disk);
+        }
+        for disk in arrived {
+            self.scan(disk);
+            let ids: Vec<u32> =
+                self.volumes.iter().filter(|v| v.disk == disk).map(|v| v.id).collect();
+            for id in ids {
+                self.start_server(id, None);
+            }
+        }
+    }
+
+    /// Disk `disk` has been taken away (note 0030, section 5): its volumes are `Gone`, their
+    /// servers are asked to stop (their saves fail with `Gone`), and whatever was waiting in
+    /// the cache for it is dropped. Each volume leaves the list once its server has ended.
+    fn disk_gone(&mut self, disk: u32) {
+        let name = self.disks.real.get(&disk).map(|d| d.name.clone()).unwrap_or_default();
+        granite::println!("storage: disk {disk} ({name}) has gone.");
+        self.boot.gone(disk);
+        for v in self.volumes.iter_mut().filter(|v| v.disk == disk) {
+            v.state = VolumeState::Gone;
+            v.due = None;
+            v.reopen = false;
+            if let Some(server) = &mut v.server
+                && !server.unmounting
+            {
+                if let Err(e) = server.stop.signal(STOP_BIT) {
+                    granite::println!("storage: volume {}: can't ask it to stop: {e}", v.id);
+                }
+                server.unmounting = true;
+            }
+            // A check waiting on it gets its answer now.
+            if let Some(c) = v.check.take() {
+                answered(c.reply.err(StorageError::DiskError));
+            }
+        }
+        let lost = self.cache.remove_disk(disk);
+        if lost > 0 {
+            granite::println!(
+                "storage: {} KiB written to {name} couldn't be saved: the disk was removed.",
+                lost.div_ceil(1024)
+            );
+        }
+        self.volumes.retain(|v| v.disk != disk || v.server.is_some());
+        self.disks.forget(disk);
+        if self.system_disk == Some(disk) {
+            granite::println!("storage: the system volume's disk has gone.");
+        }
+    }
+
+    /// Works out again whether each real disk may be written (the boot disk was found, a second
+    /// copy of it appeared, or the system volume was chosen). A volume whose server serves it
+    /// with the wrong access is asked to unmount, and started again with the right one once it
+    /// has gone (`server_gone`).
+    fn refresh_access(&mut self) {
+        let disks: Vec<u32> = self.disks.real.keys().copied().collect();
+        for disk in disks {
+            let access = self.access(disk);
+            for v in self.volumes.iter_mut().filter(|v| v.disk == disk) {
+                if v.access == access || v.state == VolumeState::Gone {
+                    continue;
+                }
+                granite::println!("storage: volume {} is now {access:?}.", v.id);
+                let was = v.read_only;
+                v.access = access;
+                v.read_only = access != Access::Writable;
+                if was != v.read_only
+                    && let Some(server) = &mut v.server
+                    && !server.checker
+                {
+                    v.reopen = true;
+                    v.state = VolumeState::Starting;
+                    if !server.unmounting {
+                        if let Err(e) = server.stop.signal(STOP_BIT) {
+                            granite::println!(
+                                "storage: volume {}: can't ask it to unmount: {e}",
+                                v.id
+                            );
+                        }
+                        server.unmounting = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Signals the `pbr.storage` client's watch if the list (or the boot disk's state) has
+    /// changed since it was last signalled.
+    fn tell_watcher(&mut self) {
+        let seen = Seen {
+            volumes: self.volumes.iter().map(|v| (v.id, v.state, v.access, v.read_only)).collect(),
+            boot: self.boot.answer(),
+        };
+        if seen == self.last_seen {
+            return;
+        }
+        self.last_seen = seen;
+        if let Some((note, bits)) = &self.watcher
+            && let Err(e) = note.signal(*bits)
+        {
+            granite::println!("storage: can't signal the watcher: {e}");
         }
     }
 
@@ -306,11 +478,11 @@ impl Storage {
     fn access(&self, disk: u32) -> Access {
         let Some(d) = self.disks.real.get(&disk) else { return Access::Writable };
         rules::access(Facts {
-            bus: d.bus,
-            // The boot disk is known from stage 6 (note 0031, section 5).
-            boot: false,
+            bus: d.print.bus,
+            boot: self.boot.is_boot(disk),
             system: self.system_disk == Some(disk),
-            write_protected: d.read_only,
+            write_protected: d.print.read_only,
+            doubtful: self.boot.doubtful(disk),
         })
     }
 
@@ -352,6 +524,7 @@ impl Storage {
             read_only: access != Access::Writable,
             in_memory,
             unique: None,
+            identity: String::new(),
             reopen: false,
             server: None,
             history: History::new(),
@@ -462,6 +635,12 @@ impl Storage {
         let stopping = self.shut_down || self.shutting_down.is_some();
         let Some(v) = self.volume_mut(id) else { return };
         let Some(server) = v.server.take() else { return };
+        // Its disk has gone: so does the volume, now its server has ended.
+        if v.state == VolumeState::Gone {
+            granite::println!("storage: volume {id} has gone.");
+            self.volumes.retain(|v| v.id != id);
+            return;
+        }
         if server.checker {
             return self.checked(id);
         }
@@ -640,26 +819,14 @@ impl Storage {
             None => {}
         }
         self.system_disk = Some(disk);
-        let access = self.access(disk);
-        granite::println!("storage: disk {disk} holds the system volume ({access:?}).");
-        for v in self.volumes.iter_mut().filter(|v| v.disk == disk) {
-            let was = v.read_only;
-            v.access = access;
-            v.read_only = access != Access::Writable;
-            if was
-                && !v.read_only
-                && let Some(server) = &mut v.server
-            {
-                v.reopen = true;
-                v.state = VolumeState::Starting;
-                if !server.unmounting {
-                    if let Err(e) = server.stop.signal(STOP_BIT) {
-                        granite::println!("storage: volume {}: can't ask it to unmount: {e}", v.id);
-                    }
-                    server.unmounting = true;
-                }
-            }
-        }
+        // From now on the boot disk is whatever it is now: a copy of the stick plugged in later
+        // is just another USB stick (note 0031, section 2).
+        self.boot.decide();
+        granite::println!(
+            "storage: disk {disk} holds the system volume ({:?}).",
+            self.access(disk)
+        );
+        self.refresh_access();
         Ok(())
     }
 
@@ -706,6 +873,9 @@ fn serve(s: &mut Storage, selftest: bool) {
     granite::println!("storage: serving {} volumes.", s.volumes.len());
     loop {
         let mut wake = s.shutting_down.as_ref().map_or(next_tick, |sd| next_tick.min(sd.deadline));
+        if s.boot.answer() == Answer::Waiting {
+            wake = wake.min(s.boot_deadline);
+        }
         if let Some(t) = s.next_due() {
             wake = wake.min(t);
         }
@@ -732,21 +902,33 @@ fn serve(s: &mut Storage, selftest: bool) {
                     s.server_gone(id);
                 }
             }
-            Ok(Event::Signal(_)) => {}
+            Ok(Event::Signal(bits)) => {
+                if bits & DEVICES_CHANGED != 0 && !s.shut_down {
+                    s.disks.poll(false);
+                }
+            }
             Err(granite::Error::TimedOut) => {}
             Err(e) => {
                 granite::println!("storage: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
-        s.finish_shutdown();
-        s.restart_due();
+        if s.boot.answer() == Answer::Waiting && time::now() >= s.boot_deadline {
+            granite::println!("storage: the disk the machine started from hasn't appeared.");
+            s.boot.time_up();
+        }
         if time::now() >= next_tick {
             if !s.shut_down {
                 s.cache.write_back_older(&mut s.disks, now_ms().saturating_sub(WRITE_BACK_MS));
+                // In case a signal from the device manager was missed (it restarted, say).
+                s.disks.poll(false);
             }
             next_tick = time::after_ms(TICK_MS);
         }
+        s.disks_changed();
+        s.finish_shutdown();
+        s.restart_due();
+        s.tell_watcher();
     }
 }
 
@@ -784,6 +966,9 @@ impl Block<'_> {
             return Err(BlockError::DeviceError);
         }
         let v = self.s.volume(self.id).ok_or(BlockError::DeviceError)?;
+        if v.state == VolumeState::Gone {
+            return Err(BlockError::Gone);
+        }
         Ok((v.disk, v.start, v.sectors, v.read_only, v.in_memory))
     }
 
@@ -874,12 +1059,12 @@ impl block::Server for Block<'_> {
         answered(match self.get() {
             Ok((disk, ..)) => match self.s.disks.real.get(&disk) {
                 Some(d) => {
-                    let bus = match d.bus {
+                    let bus = match d.print.bus {
                         Bus::Internal => block::Bus::Internal,
                         Bus::Usb => block::Bus::Usb,
                         Bus::Virtual => block::Bus::Virtual,
                     };
-                    reply.ok(&d.model, &d.serial, d.removable, bus)
+                    reply.ok(&d.print.model, &d.print.serial, d.removable, bus)
                 }
                 None => reply.ok("memory", "", false, block::Bus::Virtual),
             },
@@ -931,13 +1116,10 @@ impl storage::Server for Admin<'_> {
                         Access::OtherDisk => storage::Access::OtherDisk,
                         Access::WriteProtected => storage::Access::WriteProtected,
                     },
-                    boot_disk: false,
-                    usb: disk.is_some_and(|d| d.bus == Bus::Usb),
-                    identity: v
-                        .unique
-                        .map(|g| alloc::format!("gpt {}", rules::guid_text(&g)))
-                        .unwrap_or_default(),
-                    disk_name: disk.map(|d| d.model.clone()).unwrap_or_default(),
+                    boot_disk: self.0.boot.is_boot(v.disk),
+                    usb: disk.is_some_and(|d| d.print.bus == Bus::Usb),
+                    identity: v.identity.clone(),
+                    disk_name: disk.map(|d| d.print.model.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -959,6 +1141,7 @@ impl storage::Server for Admin<'_> {
                     .map_err(|_| StorageError::NoMemory),
                 (_, VolumeState::Starting) => Err(StorageError::NotReady),
                 (_, VolumeState::Failed) => Err(StorageError::DiskError),
+                (_, VolumeState::Gone) => Err(StorageError::NoSuchVolume),
                 _ => Err(StorageError::Unsupported),
             },
         };
@@ -1022,6 +1205,21 @@ impl storage::Server for Admin<'_> {
         self.0.check(id, repair, reply);
     }
 
+    fn watch(&mut self, note: Notification, bits: u64, reply: storage::watch::Reply) {
+        self.0.watcher = Some((note, bits));
+        answered(reply.ok())
+    }
+
+    fn boot_disk(&mut self, reply: storage::boot_disk::Reply) {
+        answered(reply.ok(match self.0.boot.answer() {
+            Answer::NotExpected => BootDisk::NotExpected,
+            Answer::Waiting => BootDisk::Waiting,
+            Answer::Found(_) => BootDisk::Found,
+            Answer::NotFound => BootDisk::NotFound,
+            Answer::TwoFound => BootDisk::TwoFound,
+        }))
+    }
+
     fn system_volume(&mut self, id: u32, reply: storage::system_volume::Reply) {
         answered(match self.0.system_volume(id) {
             Ok(()) => reply.ok(),
@@ -1083,6 +1281,9 @@ fn format(s: &mut Storage, id: u32, label: &str) -> Result<(), StorageError> {
     mbr[511] = 0xAA;
     s.cache.write(&mut s.disks, id, 0, &mbr, now_ms()).map_err(|_| StorageError::DiskError)?;
     s.cache.flush(&mut s.disks, id).map_err(|_| StorageError::DiskError)?;
+    for v in s.volumes.iter().filter(|v| v.disk == disk) {
+        s.cache.remove_volume(v.id);
+    }
     s.volumes.retain(|v| v.disk != disk);
     s.scan(disk);
     let new = s

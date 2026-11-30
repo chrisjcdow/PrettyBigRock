@@ -562,6 +562,7 @@ impl Inner {
                 caps.push((*r, h.raw(), *mask, false));
             }
         }
+        let boot_partition = if kind == Kind::Storage { self.boot_partition() } else { None };
         let c = &mut self.children[i];
         let mut args = c.args.clone();
         if kind == Kind::Acpi && !self.acpi_args.is_empty() {
@@ -569,6 +570,15 @@ impl Inner {
                 self.acpi_args.clone()
             } else {
                 format!("{args} {}", self.acpi_args)
+            };
+        }
+        // The storage service is told which partition the loader was read from, so that it can
+        // tell the disk the machine started from (note 0030, section 7).
+        if let Some(g) = boot_partition {
+            args = if args.is_empty() {
+                format!("boot-partition={g}")
+            } else {
+                format!("{args} boot-partition={g}")
             };
         }
         if kind == Kind::Power && !self.power_args.is_empty() {
@@ -669,6 +679,19 @@ impl Inner {
     }
 
     /// Starts `kind`: for the first time, or again after it was retired.
+    /// The partition the loader was read from, as `pbr.storage` writes GUIDs, from the machine
+    /// description (version 1.1, offset 48); `None` if the loader couldn't tell (all zeros).
+    fn boot_partition(&self) -> Option<String> {
+        let (_, h) = self.devices.iter().find(|(r, _)| *r == role::MACHINE)?;
+        let page = Memory(h.duplicate(rights::READ | rights::MAP).ok()?);
+        let size = page.size().ok()?.min(4096) as usize;
+        let mut b = vec![0u8; size];
+        page.read(0, &mut b).ok()?;
+        let m = pbr_devices::machine::Machine::decode(&b, pbr_devices::machine::FRAMEBUFFER_RECORD)
+            .ok()?;
+        (m.boot_partition != [0; 16]).then(|| pbr_partition::rules::guid_text(&m.boot_partition))
+    }
+
     fn start_child(&mut self, kind: Kind, args: &str) -> Result<(), String> {
         if !self.children.iter().any(|c| c.kind == kind) {
             self.children.push(Child {

@@ -2,58 +2,107 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! The disks behind the cache: connections to disk drivers, and disks in memory
-//! (docs/design/0015-storage-and-the-block-cache.md, sections 3 and 6).
+//! (docs/design/0015-storage-and-the-block-cache.md, sections 3 and 6; disks that come and go,
+//! docs/design/0030-usb-devices-and-disks.md, section 5).
 //!
-//! A disk driver is a separate program that may crash and be restarted by the device manager
-//! (note 0012). When that happens, calls to it fail with `PEER_GONE`; [`Disks`] asks the device
-//! manager for the new driver and repeats the call. Block reads, writes and flushes do the same
-//! thing if done twice, so repeating one is safe, and filesystem servers never notice.
+//! **Finding disks.** The device manager lists every device, and signals a notification
+//! whenever that list changes (`pbr.devices`' `watch`). Each time, [`Disks::poll`] looks again:
+//! a new disk's driver is opened, and a disk no longer listed has been taken away (a USB stick
+//! pulled out), which the storage service then deals with.
 //!
-//! The device manager itself may end and be restarted by the root program (note 0018), taking
-//! every driver with it. Calls to it then fail with `PEER_GONE` too, and [`Disks`] looks it up
-//! again through the supervisor (`pbr.supervisor.lookup("devices")`) and carries on the same way.
-//! A disk is found again under the same number (the new device manager finds the devices in the
-//! same order) and must still have the same size, or its volumes fail rather than reach a
-//! different disk.
+//! **Drivers restarting.** A disk driver is a separate program that may crash and be restarted
+//! by the device manager (note 0012). When that happens, calls to it fail with `PEER_GONE`;
+//! [`Disks`] asks the device manager for the new driver and repeats the call. Block reads,
+//! writes and flushes do the same thing if done twice, so repeating one is safe, and filesystem
+//! servers never notice.
+//!
+//! **The device manager restarting.** It may end and be restarted by the root program (note
+//! 0018), taking every driver with it. Calls to it then fail with `PEER_GONE` too, and [`Disks`]
+//! looks it up again through the supervisor (`pbr.supervisor.lookup("devices")`). The new device
+//! manager numbers its devices afresh, in whatever order they appear (a USB stick only once its
+//! host driver has found it again), so a disk is recognised by its **fingerprint**: its size,
+//! model, serial number, and its volumes' identities (note 0030, section 5). It keeps the number
+//! the storage service first knew it by, so its volumes and their servers carry on.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
+use granite::notification::Notification;
+use granite::sys::rights;
 use granite::{Error, time};
 use pbr_blockcache::{Backend, IoError};
 use pbr_interfaces::pbr_block::{self as block, BlockError};
-use pbr_interfaces::pbr_devices::{self as devices, DeviceClass, DeviceState, DevicesError};
+use pbr_interfaces::pbr_devices::{
+    self as devices, DeviceClass, DeviceInfo, DeviceState, DevicesError,
+};
 use pbr_interfaces::pbr_supervisor::{self as supervisor, SupervisorError};
-use pbr_partition::rules::Bus;
+use pbr_partition::rules::{self, Bus};
 
 /// Bytes in a sector: the only size supported in M5.
 pub const SECTOR: usize = 512;
 /// Disks in memory are numbered from here; real disks have the device manager's ids.
 pub const RAM_DISK_BASE: u32 = 1000;
+/// A disk whose device manager id is already some other disk's number (possible only after
+/// the device manager restarts) is numbered from here instead.
+const SPARE_BASE: u32 = 0x4000_0000;
 /// How long a single call to a driver may take before the disk counts as failed.
 const CALL_MS: u64 = 30_000;
-/// How long to keep asking for a restarted driver (or device manager, which restarts its
-/// drivers too).
-const RECONNECT_MS: u64 = 30_000;
+/// How long to keep asking for a restarted driver, or for a disk to be found again after the
+/// device manager restarted (a USB stick needs its host driver, the hubs and its own driver
+/// started first: several seconds, more under emulation).
+const RECONNECT_MS: u64 = 60_000;
+
+/// What a disk is, to recognise it again after the device manager restarts.
+#[derive(Clone, Debug)]
+pub struct Fingerprint {
+    pub sectors: u64,
+    pub read_only: bool,
+    pub bus: Bus,
+    pub model: String,
+    pub serial: String,
+    /// Its volumes' identities, in table order. (Empty for a volume without one, such as a
+    /// partition not yet formatted.)
+    pub identities: Vec<String>,
+}
+
+impl Fingerprint {
+    /// Whether `other` is the same disk. A volume whose identity was empty on either side
+    /// matches anything: it may have been formatted since (its server chose a new RockFS
+    /// `uuid`, which this service doesn't read again).
+    fn same(&self, other: &Fingerprint) -> bool {
+        self.sectors == other.sectors
+            && self.read_only == other.read_only
+            && self.bus == other.bus
+            && self.model == other.model
+            && self.serial == other.serial
+            && self.identities.len() == other.identities.len()
+            && self
+                .identities
+                .iter()
+                .zip(&other.identities)
+                .all(|(a, b)| a.is_empty() || b.is_empty() || a == b)
+    }
+}
 
 /// One disk.
 pub struct Disk {
     /// The device manager's name for it ("virtio-blk"), for the log.
     pub name: String,
-    pub sectors: u64,
-    pub read_only: bool,
-    /// How it is attached, its model and serial number, and whether it is removable, as its
-    /// driver says (`pbr.block`'s `details`). A driver that won't say is taken to be an
-    /// internal disk, the kind that is read-only unless the system lives on it.
-    pub bus: Bus,
-    pub model: String,
-    pub serial: String,
+    /// How big it is, how it is attached, its model and serial number, and its volumes'
+    /// identities, as its driver says (`pbr.block`'s `info` and `details`). A driver that
+    /// won't say what it is is taken to be an internal disk, the kind that is read-only
+    /// unless the system lives on it.
+    pub print: Fingerprint,
     pub removable: bool,
+    /// The device manager's id for it now, and which device manager that was (they count up
+    /// from 0 each time one is found afresh).
+    device: u32,
+    generation: u64,
     /// The connection to its driver; `None` while it is being reconnected.
     client: Option<block::Client>,
-    /// Gone for good: the device manager has disabled it.
+    /// Gone for good: the device manager has disabled it, or it isn't the disk it was.
     pub failed: bool,
 }
 
@@ -63,9 +112,24 @@ pub struct Disks {
     supervisor: supervisor::Client,
     /// The device manager's `pbr.devices`, once found (and until it goes).
     devices: Option<devices::Client>,
+    /// How many times the device manager has been found afresh after going, and when it last
+    /// was (nanoseconds): disks from before it went have until `RECONNECT_MS` after that to be
+    /// found again.
+    generation: u64,
+    found_again_at: u64,
+    /// The notification the device manager signals (with these bits) when its list changes.
+    watch: Option<(Notification, u64)>,
     pub real: BTreeMap<u32, Disk>,
     /// Disks in memory, by number: their bytes.
     pub ram: BTreeMap<u32, Vec<u8>>,
+    /// Devices that aren't disks this service can use (sectors other than 512 bytes), which
+    /// aren't looked at again while this device manager runs: (generation, device id).
+    ignored: BTreeSet<(u64, u32)>,
+    /// Disks found to have gone during a call (their driver said `Gone`, or the device
+    /// manager no longer lists them), and disks that have appeared, for the storage service to
+    /// deal with between requests.
+    went: Vec<u32>,
+    arrived: Vec<u32>,
 }
 
 /// A call to a driver failed in a way that a new connection might fix.
@@ -73,21 +137,120 @@ fn connection_lost<E>(e: &CallError<E>) -> bool {
     matches!(e, CallError::Call(Error::PeerGone | Error::Revoked | Error::BadHandle))
 }
 
-/// Opening a device failed in a way that may pass. Only a driver the device manager has given
-/// up on (`Disabled`) is final. Everything else is tried again until the time allowed runs
-/// out: a driver still starting (`NotReady`), a device a restarted device manager hasn't
-/// listed yet (`NoSuchDevice`), and any failure of the call itself. Once in 120 boots of the
-/// supervision test, a call made just as the device manager was restarted failed some other
-/// way (which wasn't recorded; it is printed now), and giving up at once cost the disk, and
-/// with it the system volume, for good.
-fn worth_another_try(e: &CallError<DevicesError>) -> bool {
-    !matches!(e, CallError::Service(DevicesError::Disabled))
+/// Reads a disk straight through a driver's client, without the cache: for a disk's
+/// fingerprint, before it is known which disk it is.
+struct Direct<'a> {
+    client: &'a block::Client,
+    sectors: u64,
+}
+
+impl pbr_partition::Disk for Direct<'_> {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), pbr_partition::ReadError> {
+        for (i, chunk) in buf.chunks_mut(65536).enumerate() {
+            let at = sector + (i * 65536 / SECTOR) as u64;
+            let data = self
+                .client
+                .read(at, (chunk.len() / SECTOR) as u32)
+                .map_err(|_| pbr_partition::ReadError)?;
+            if data.len() != chunk.len() {
+                return Err(pbr_partition::ReadError);
+            }
+            chunk.copy_from_slice(&data);
+        }
+        Ok(())
+    }
+}
+
+/// What a driver says about its disk, and the identities of the volumes on it. `None` if the
+/// driver won't say how big the disk is, or its sectors aren't 512 bytes (logged).
+fn fingerprint(client: &block::Client, name: &str) -> Option<(Fingerprint, bool)> {
+    let info = match client.info() {
+        Ok(i) => i,
+        Err(e) => {
+            granite::println!("storage: {name} won't say its size: {e}");
+            return None;
+        }
+    };
+    if info.sector_size != SECTOR as u32 {
+        granite::println!(
+            "storage: {name} has {}-byte sectors, which aren't supported yet.",
+            info.sector_size
+        );
+        return None;
+    }
+    let (bus, model, serial, removable) = match client.details() {
+        Ok(d) => {
+            let bus = match d.bus {
+                block::Bus::Usb => Bus::Usb,
+                block::Bus::Virtual => Bus::Virtual,
+                _ => Bus::Internal,
+            };
+            (bus, d.model, d.serial, d.removable)
+        }
+        Err(e) => {
+            granite::println!("storage: {name} won't say what it is ({e}).");
+            (Bus::Internal, String::new(), String::new(), false)
+        }
+    };
+    let identities = match pbr_partition::scan(&mut Direct { client, sectors: info.sector_count }) {
+        Ok(found) => {
+            found.volumes.iter().map(|v| rules::identity(v.unique, v.own, &serial)).collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    let print = Fingerprint {
+        sectors: info.sector_count,
+        read_only: info.read_only,
+        bus,
+        model,
+        serial,
+        identities,
+    };
+    Some((print, removable))
 }
 
 impl Disks {
     /// No disks yet; the device manager is found through `supervisor`.
     pub fn new(supervisor: supervisor::Client) -> Disks {
-        Disks { supervisor, devices: None, real: BTreeMap::new(), ram: BTreeMap::new() }
+        Disks {
+            supervisor,
+            devices: None,
+            generation: 0,
+            found_again_at: 0,
+            watch: None,
+            real: BTreeMap::new(),
+            ram: BTreeMap::new(),
+            ignored: BTreeSet::new(),
+            went: Vec::new(),
+            arrived: Vec::new(),
+        }
+    }
+
+    /// Has the device manager signal `bits` on `note` whenever its list changes, now and
+    /// whenever it is found afresh after going.
+    pub fn watch(&mut self, note: Notification, bits: u64) {
+        self.watch = Some((note, bits));
+        if let Some(d) = &self.devices {
+            Self::ask_to_watch(d, self.watch.as_ref());
+        } else {
+            let _ = self.with_devices(|_| Ok(()));
+        }
+    }
+
+    fn ask_to_watch(d: &devices::Client, watch: Option<&(Notification, u64)>) {
+        let Some((note, bits)) = watch else { return };
+        let r = note
+            .0
+            .duplicate(rights::SIGNAL | rights::TRANSFER)
+            .map_err(CallError::Call)
+            .and_then(|h| d.watch(Notification(h), *bits));
+        if let Err(e) = r {
+            granite::println!("storage: can't watch the device manager's list: {e}");
+        }
     }
 
     /// Makes `call` to the device manager, finding it through the supervisor first if need be,
@@ -103,6 +266,7 @@ impl Disks {
                     Ok(h) => {
                         let mut c = devices::Client::new(Endpoint(h));
                         c.set_timeout_ms(CALL_MS);
+                        Self::ask_to_watch(&c, self.watch.as_ref());
                         self.devices = Some(c);
                     }
                     Err(e) if time::now() < end => {
@@ -120,15 +284,21 @@ impl Disks {
                 Err(e) if connection_lost(&e) && time::now() < end => {
                     granite::println!("storage: the device manager has gone; finding it again.");
                     self.devices = None;
+                    // Every id it gave out meant something to it alone.
+                    self.generation += 1;
+                    self.found_again_at = time::now();
+                    self.ignored.clear();
                 }
                 r => return r,
             }
         }
     }
 
-    /// Finds every disk the device manager serves, waiting up to 30 seconds for drivers that
-    /// are still starting. Disks with sectors other than 512 bytes are left out (note 0015).
-    pub fn find(&mut self) {
+    /// Looks at the device manager's list, `wait`ing (up to 30 seconds) for disk drivers it
+    /// lists as starting. Opens every disk it hasn't seen (recognising one from before a
+    /// device manager restart by its fingerprint), and notes which are new and which have gone
+    /// ([`Disks::take_changes`]).
+    pub fn poll(&mut self, wait: bool) {
         let end = time::after_ms(30_000);
         loop {
             let list = match self.with_devices(|d| d.list_all()) {
@@ -138,11 +308,9 @@ impl Disks {
                     return;
                 }
             };
+            self.notice_gone(&list);
             let mut waiting = false;
             for d in list.iter().filter(|d| d.kind == DeviceClass::Block) {
-                if self.real.contains_key(&d.id) {
-                    continue;
-                }
                 match d.state {
                     DeviceState::Running => {}
                     DeviceState::Starting | DeviceState::Restarting => {
@@ -152,103 +320,209 @@ impl Disks {
                     // Given up on, unclaimed, or a state newer than this program.
                     _ => continue,
                 }
-                match self.connect(d.id) {
-                    Ok(client) => self.add(d.id, &d.name, client),
-                    Err(e) if worth_another_try(&e) => waiting = true,
-                    Err(_) => {}
+                if self.owner(d.id).is_some() || self.ignored.contains(&(self.generation, d.id)) {
+                    continue;
+                }
+                match self.open_device(d) {
+                    Ok(Some(id)) => self.arrived.push(id),
+                    Ok(None) => {}
+                    Err(()) => waiting = true,
                 }
             }
-            if !waiting || time::now() > end {
+            if !wait || !waiting || time::now() > end {
                 return;
             }
             time::sleep_ms(50);
         }
     }
 
-    /// Opens device `id`'s driver.
-    fn connect(&mut self, id: u32) -> Result<block::Client, CallError<DevicesError>> {
-        let h = self.with_devices(|d| d.open(id))?;
+    /// The disk device manager device `device` is now, if any.
+    fn owner(&self, device: u32) -> Option<u32> {
+        self.real
+            .iter()
+            .find(|(_, d)| d.device == device && d.generation == self.generation)
+            .map(|(&id, _)| id)
+    }
+
+    /// Disks the device manager no longer lists have gone; so have disks from before it
+    /// restarted that haven't been found again in time.
+    fn notice_gone(&mut self, list: &[DeviceInfo]) {
+        let generation = self.generation;
+        let late = time::now() > self.found_again_at + RECONNECT_MS * 1_000_000;
+        let went: Vec<u32> = self
+            .real
+            .iter()
+            .filter(|(_, d)| {
+                if d.generation == generation {
+                    !list.iter().any(|x| x.id == d.device && x.kind == DeviceClass::Block)
+                } else {
+                    late
+                }
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in went {
+            self.mark_gone(id);
+        }
+    }
+
+    fn mark_gone(&mut self, id: u32) {
+        if let Some(d) = self.real.get_mut(&id) {
+            d.client = None;
+            if !self.went.contains(&id) {
+                self.went.push(id);
+            }
+        }
+    }
+
+    /// The disks that have appeared, and those found to have gone, since this was last asked.
+    /// Gone ones stay in `real` (with no driver) until the storage service calls
+    /// [`Disks::forget`].
+    pub fn take_changes(&mut self) -> (Vec<u32>, Vec<u32>) {
+        let went = core::mem::take(&mut self.went);
+        let arrived =
+            core::mem::take(&mut self.arrived).into_iter().filter(|id| !went.contains(id));
+        (arrived.collect(), went)
+    }
+
+    /// Records the identities of disk `id`'s volumes, as the storage service found them on
+    /// scanning it (they change when a whole disk is given a partition table).
+    pub fn set_identities(&mut self, id: u32, identities: Vec<String>) {
+        if let Some(d) = self.real.get_mut(&id) {
+            d.print.identities = identities;
+        }
+    }
+
+    /// Forgets disk `id` (it has gone).
+    pub fn forget(&mut self, id: u32) {
+        self.real.remove(&id);
+        self.went.retain(|&d| d != id);
+        self.arrived.retain(|&d| d != id);
+    }
+
+    /// Opens device `d` and adds it as a disk, or attaches it to the disk from before a device
+    /// manager restart that it is. `Ok(Some(number))` for a new disk; `Ok(None)` for one found
+    /// again or not usable; `Err` if it should be tried again later.
+    fn open_device(&mut self, d: &DeviceInfo) -> Result<Option<u32>, ()> {
+        let client = match self.connect(d.id) {
+            Ok(c) => c,
+            // Only a driver the device manager has given up on is final; anything else may
+            // pass (a driver still starting, a device just going).
+            Err(CallError::Service(DevicesError::Disabled)) => return Ok(None),
+            Err(e) => {
+                if !matches!(
+                    e,
+                    CallError::Service(DevicesError::NotReady | DevicesError::NoSuchDevice)
+                ) {
+                    granite::println!("storage: can't open device {}: {e}", d.id);
+                }
+                return Err(());
+            }
+        };
+        let label = alloc::format!("device {} ({})", d.id, d.name);
+        let Some((print, removable)) = fingerprint(&client, &label) else {
+            self.ignored.insert((self.generation, d.id));
+            return Ok(None);
+        };
+        // A disk from before the device manager restarted, found again.
+        let generation = self.generation;
+        if let Some((&id, disk)) =
+            self.real.iter_mut().find(|(_, x)| x.generation != generation && x.print.same(&print))
+        {
+            granite::println!("storage: disk {id} found again, as device {}.", d.id);
+            disk.device = d.id;
+            disk.generation = generation;
+            disk.client = Some(client);
+            return Ok(None);
+        }
+        let mut id = d.id;
+        if self.real.contains_key(&id) || id >= RAM_DISK_BASE && id < RAM_DISK_BASE + 1000 {
+            id = (SPARE_BASE..).find(|n| !self.real.contains_key(n)).unwrap_or(SPARE_BASE);
+        }
+        self.real.insert(
+            id,
+            Disk {
+                name: d.name.clone(),
+                print,
+                removable,
+                device: d.id,
+                generation,
+                client: Some(client),
+                failed: false,
+            },
+        );
+        Ok(Some(id))
+    }
+
+    /// Opens device `device`'s driver.
+    fn connect(&mut self, device: u32) -> Result<block::Client, CallError<DevicesError>> {
+        let h = self.with_devices(|d| d.open(device))?;
         let mut c = block::Client::new(Endpoint(h));
         c.set_deadline(time::after_ms(CALL_MS));
         Ok(c)
     }
 
-    fn add(&mut self, id: u32, name: &str, client: block::Client) {
-        let info = match client.info() {
-            Ok(i) => i,
-            Err(e) => {
-                granite::println!("storage: disk {id} ({name}) won't say its size: {e}");
-                return;
-            }
-        };
-        if info.sector_size != SECTOR as u32 {
-            granite::println!(
-                "storage: disk {id} ({name}) has {}-byte sectors, which aren't supported yet.",
-                info.sector_size
-            );
-            return;
-        }
-        let (bus, model, serial, removable) = match client.details() {
-            Ok(d) => {
-                let bus = match d.bus {
-                    block::Bus::Usb => Bus::Usb,
-                    block::Bus::Virtual => Bus::Virtual,
-                    _ => Bus::Internal,
-                };
-                (bus, d.model, d.serial, d.removable)
-            }
-            Err(e) => {
-                granite::println!("storage: disk {id} ({name}) won't say what it is ({e}).");
-                (Bus::Internal, String::new(), String::new(), false)
-            }
-        };
-        let disk = Disk {
-            name: String::from(name),
-            sectors: info.sector_count,
-            read_only: info.read_only,
-            bus,
-            model,
-            serial,
-            removable,
-            client: Some(client),
-            failed: false,
-        };
-        self.real.insert(id, disk);
-    }
-
     /// Asks the device manager for disk `id`'s driver again, after its connection was lost.
-    /// Returns whether a new connection was made.
+    /// Returns whether a new connection was made. If the device has gone, the disk is noted as
+    /// gone ([`Disks::take_changes`]); if it answers as some other disk, it fails.
     fn reconnect(&mut self, id: u32) -> bool {
-        if let Some(d) = self.real.get_mut(&id) {
-            d.client = None;
-        }
+        let Some(d) = self.real.get_mut(&id) else { return false };
+        d.client = None;
         let end = time::after_ms(RECONNECT_MS);
         loop {
-            match self.connect(id) {
+            let Some(d) = self.real.get(&id) else { return false };
+            if d.generation != self.generation {
+                // The device manager has restarted: look for the disk among what it lists now.
+                self.poll(false);
+                if self.real.get(&id).is_some_and(|d| d.client.is_some()) {
+                    return true;
+                }
+                if time::now() > end {
+                    granite::println!("storage: disk {id} wasn't found again; it has gone.");
+                    self.mark_gone(id);
+                    return false;
+                }
+                time::sleep_ms(50);
+                continue;
+            }
+            let device = d.device;
+            match self.connect(device) {
+                // (The call may itself have found the device manager gone: then the next time
+                // round looks for the disk by its fingerprint.)
+                Ok(_) if self.real.get(&id).is_some_and(|d| d.generation != self.generation) => {}
                 Ok(c) => {
-                    // It must be the same disk: the same size (and read-only or not).
-                    let same = c.info().is_ok_and(|i| {
-                        self.real.get(&id).is_some_and(|d| {
-                            i.sector_count == d.sectors && i.read_only == d.read_only
-                        })
-                    });
+                    let name = alloc::format!("disk {id}");
+                    let same =
+                        fingerprint(&c, &name).is_some_and(|(p, _)| self.real[&id].print.same(&p));
+                    let Some(d) = self.real.get_mut(&id) else { return false };
                     if !same {
                         granite::println!(
                             "storage: disk {id} isn't the disk it was; its volumes fail."
                         );
-                        if let Some(d) = self.real.get_mut(&id) {
-                            d.failed = true;
-                        }
+                        d.failed = true;
                         return false;
                     }
                     granite::println!("storage: reconnected to disk {id}'s driver.");
-                    if let Some(d) = self.real.get_mut(&id) {
-                        d.client = Some(c);
-                    }
+                    d.client = Some(c);
                     return true;
                 }
-                Err(e) if worth_another_try(&e) && time::now() < end => time::sleep_ms(50),
-                Err(e) => {
+                Err(CallError::Service(DevicesError::Disabled)) => {
+                    granite::println!(
+                        "storage: disk {id}'s driver has been given up on; its volumes fail."
+                    );
+                    if let Some(d) = self.real.get_mut(&id) {
+                        d.failed = true;
+                    }
+                    return false;
+                }
+                Err(CallError::Service(DevicesError::NoSuchDevice))
+                    if self.real.get(&id).is_some_and(|d| d.generation == self.generation) =>
+                {
+                    // The same device manager no longer has it: unplugged.
+                    self.mark_gone(id);
+                    return false;
+                }
+                Err(e) if time::now() > end => {
                     granite::println!(
                         "storage: disk {id}'s driver is gone ({e}); its volumes fail."
                     );
@@ -257,12 +531,14 @@ impl Disks {
                     }
                     return false;
                 }
+                Err(_) => time::sleep_ms(50),
             }
         }
     }
 
     /// Makes `call` to disk `id`'s driver, once more after reconnecting if the driver went away
-    /// in between. Every call gets a fresh deadline.
+    /// in between. Every call gets a fresh deadline. A driver that says the disk is `Gone` (a
+    /// USB stick pulled out) has the disk noted as gone.
     fn with_driver<T>(
         &mut self,
         id: u32,
@@ -277,6 +553,10 @@ impl Disks {
             c.set_deadline(time::after_ms(CALL_MS));
             match call(c) {
                 Ok(v) => return Ok(v),
+                Err(CallError::Service(BlockError::Gone)) => {
+                    self.mark_gone(id);
+                    return Err(IoError);
+                }
                 Err(e) if attempt == 0 && connection_lost(&e) => {
                     if !self.reconnect(id) {
                         return Err(IoError);
@@ -305,7 +585,7 @@ impl Disks {
     pub fn sectors(&self, id: u32) -> u64 {
         match self.ram.get(&id) {
             Some(v) => (v.len() / SECTOR) as u64,
-            None => self.real.get(&id).map_or(0, |d| d.sectors),
+            None => self.real.get(&id).map_or(0, |d| d.print.sectors),
         }
     }
 }
