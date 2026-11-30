@@ -164,10 +164,12 @@ November**, built; every x86-64 boot passed locally under KVM, and CI passed on 
 
 Working notes: the Roxy-like self-test's stick has no users (the system volume stays the test
 GPT disk's `Home`, which the self-test's checks rely on); its desktop boot's stick is the
-system volume (note 0031, Changes). The plugged stick's write fails with `DiskError` rather
-than `Gone` (the error reaches the FAT server through the cache's flush). Not yet tested in
-QEMU: a keyboard pulled and plugged back (note 0031, section 3), `/Volumes` gaining a stick
-while a session runs, and two sticks holding the boot partition (on the host only).
+system volume (note 0031, Changes). Follow-ups (`c741e19`, `f71b531`), after Chris's
+answers: a write to a disk taken away fails with `Gone` all the way to the program; the
+Roxy-like desktop boot pulls its keyboard out and plugs it back, and plugs a stick in during a
+session, which `/Volumes` and the picker show. Taking `/Volumes` itself back from a running
+trusted app leaves what it opened (note 0030's open questions; accepted for M7, for stage 7's
+review). Two sticks holding the boot partition are tested on the host only (Chris agreed).
 
 **Next**: Stress for stage 6, then a Roxy visit (note 0031, section 4: the desktop from
 the stick with its files on it, a file saved across a restart, a second stick plugged in,

@@ -1628,3 +1628,8 @@ image made into a stick on EHCI; its self-test reads and writes the stick, and b
 configurations plug a FAT32 stick in, write it, and pull it out during a write; its desktop
 boot runs on the stick's system volume and ends by pulling the stick out. Locally (KVM):
 x86-64 UEFI both boots and the Roxy-like both boots passed; ARM64 left to CI.
+Then, on Chris's go-ahead: a write to a disk taken away now fails with `Gone` rather than
+`DiskError` (the storage service answers `Gone` for a disk that has gone, and the filesystem
+servers pass it on through a flag their disk sets); the Roxy-like desktop boot pulls its only
+keyboard out and plugs it back, and plugs a FAT32 stick in after login, which `/Volumes` and
+the file picker then show. Both Roxy-like boots passed locally under KVM.
