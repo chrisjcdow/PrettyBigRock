@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# The USB mass-storage driver (docs/design/0030-usb-devices-and-disks.md, section 3). It
+# claims every USB interface of class 8 (mass storage), sub-class 6 (SCSI commands) and
+# protocol 0x50 (the bulk-only transport), and serves `pbr.block` for the disk behind it. Like
+# every class driver it gets one capability, to its interface, and no device memory of its own.
+class block
+match usb class 8:6:50
+budget 4M
