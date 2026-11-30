@@ -468,6 +468,11 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
 - Card readers' further slots, and medium changes (a card swapped while the reader stays in).
 - Writing to internal disks by an administrator's choice (Q5's fourth layer).
 - Disks with 4096-byte sectors, through the storage service (note 0015).
+- **Taking `/Volumes` back from a running app** (see Changes, 30 November): files it already
+  opened through it stay open until it stops or the session ends. Closing it fully needs the
+  kernel's gone notice to say whether a capability was closed or revoked: a kernel interface
+  change, with a note of its own. Accepted for M7 by Chris (30 November), since only apps the
+  session trusts with its whole tree hold `/Volumes` itself; looked at again in stage 7's review.
 
 ## Changes
 - 26 November 2026: first draft, for discussion with Chris.
@@ -547,3 +552,7 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   (only an app the session trusts holds it) doesn't take back what that app opened through it.
   Files and folders granted from inside a volume are the filesystem server's own capabilities
   and are revoked as before. For the review in stage 7.
+- 30 November 2026 (stage 6): a write to a disk that has been taken away now fails with `Gone`
+  all the way to the program: the storage service answers `pbr.block`'s `Gone` when the
+  volume's disk has gone, and the filesystem servers answer `pbr.file`'s `Gone` for a disk
+  failure once their disk has said so (`lib/fsserve`'s `run` takes the flag).

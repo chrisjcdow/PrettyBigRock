@@ -541,7 +541,7 @@ pub(crate) fn command_on(
             }
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci,addr=1d.0"]);
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci2,addr=1a.0"]);
-            cmd.arg("-device").arg(format!("usb-kbd,bus=ehci.0,port=1,display={screen}"));
+            cmd.arg("-device").arg(format!("usb-kbd,id=usbkbd,bus=ehci.0,port=1,display={screen}"));
             cmd.arg("-device").arg(format!("usb-tablet,bus=ehci.0,port=2,display={screen}"));
             // The boot disk: the test image as a USB stick on the other controller, which
             // SeaBIOS starts from as Roxy's BIOS does (note 0031, section 3). It is made afresh
@@ -565,8 +565,9 @@ pub(crate) fn command_on(
         }
     }
     // The FAT32 stick the storage self-test asks to have plugged in and pulled out (note 0030,
-    // section 10): its disk is attached to nothing until then.
-    if cfg.usb != Usb::None && !desktop {
+    // section 10), and the Roxy-like desktop boot plugs in during a session: its disk is
+    // attached to nothing until then.
+    if cfg.usb != Usb::None && (!desktop || cfg.usb == Usb::Two) {
         let plugged = work.join(PLUGGED);
         if fresh {
             plugged_stick(&plugged)?;

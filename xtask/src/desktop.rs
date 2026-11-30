@@ -949,6 +949,17 @@ impl Run<'_> {
         if self.count("welcome: open.") != 0 {
             return Err("the Welcome window opened for dana, who was made through it".into());
         }
+        // On the Roxy-like configuration the USB keyboard, its only one, is pulled out and
+        // plugged back in (note 0031, section 3): typing carries on, as the keys below show.
+        if self.cfg.usb_desktop() {
+            let seen = self.count("input: using QEMU USB Keyboard");
+            self.qmp.command(r#"{"execute":"device_del","arguments":{"id":"usbkbd"}}"#)?;
+            self.line("devmgr: usb 0000:00:1d.0-1:0: unplugged.")?;
+            self.qmp.command(
+                r#"{"execute":"device_add","arguments":{"driver":"usb-kbd","id":"usbkbd","bus":"ehci.0","port":"1","display":"gpu"}}"#,
+            )?;
+            self.lines("input: using QEMU USB Keyboard", seen + 1)?;
+        }
         // Shut down asks first (note 0024, Changes); Escape says no, and nothing happens.
         self.choose_from_start_menu("Shut down", 1)?;
         self.line("desktop: asking: Shut down?")?;
@@ -2033,6 +2044,16 @@ impl Run<'_> {
         self.desktop_ready(1)?;
         self.keep_screens("desktop")?;
         self.welcome_carry_on()?;
+        // On the Roxy-like configuration a FAT32 stick is plugged in now, with chris logged in:
+        // it appears in `/Volumes` (note 0030, section 8), and the file picker offers it.
+        if self.cfg.usb_desktop() {
+            self.qmp.command(
+                r#"{"execute":"device_add","arguments":{"driver":"usb-storage","id":"pluggeddev","bus":"ehci.0","port":"4","drive":"plugged"}}"#,
+            )?;
+            self.wait("/Volumes with the stick", |t| {
+                t.lines().any(|l| l.contains("users: /Volumes has") && l.contains("PLUGGED"))
+            })?;
+        }
 
         // ---- Step 1: two windows, which the runner drives. ----
         self.line("Desktop test: drive the windows")?;
@@ -2241,6 +2262,12 @@ impl Run<'_> {
 
         // ---- Step 4c: stage 9's apps (note 0026, sections 1 and 7). ----
         self.apps(&first)?;
+
+        if self.cfg.usb_desktop()
+            && !self.text().lines().any(|l| l.contains("picker: places") && l.contains("PLUGGED"))
+        {
+            return Err("the file picker never offered the stick plugged in after login".into());
+        }
 
         // ---- Step 5: falling back to the shell, which restarts the machine. ----
         self.line("Desktop test: falling back")?;
