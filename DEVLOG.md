@@ -1607,3 +1607,24 @@ keyboard's driver used up the tablet's time. Each call now has its own 5 seconds
 Stress 46295240474 on `015aac9`: 29 of 30 runs passed. The one failure was QEMU itself
 (SIGSEGV, core dumped) early in the x86-64 UEFI self-test, which has no USB controller: GitHub's
 QEMU 8.2.2 crash, seen since M6 and still without a backtrace. **Stages 4 and 5 are done.**
+
+**Stage 6, 30 November (USB storage and disks that come and go, note 0030, sections 3, 5, 7
+and 8).** Sonnet wrote `drivers/usb-storage` from section 3 while I built the rest; its
+bulk-only transport and SCSI logic is a host-tested library against a simulated stick that
+lies about tags and residues, stalls, says "unit attention", takes 8 seconds to be ready and
+disappears mid-transfer (41 tests). I reviewed it and took it as written. The storage service
+now watches the device manager's list: new disks are scanned and served as they appear, and a
+disk that goes has its volumes marked `Gone`, their servers stopped and its cached changes
+dropped (logged), each volume leaving the list once its server has ended. After a device
+manager restart a disk is recognised by its fingerprint rather than its number. The root
+program passes `boot-partition=GUID` from the machine description; the disk holding it is the
+boot disk (`lib/partition`'s `BootDisk`, with `TwoFound`), writable, and the users service
+looks for the system volume there first. `/Volumes` is one folder the users service serves,
+live: the first desktop boot showed that the sandbox manager reduces and limits it and closes
+the intermediate capability, so a `/Volumes` capability that goes is forgotten rather than
+revoked (note 0030, Changes, for the stage 7 review). Taking the system stick out stops saving
+and the desktop says so, with Restart. The Roxy-like configuration now starts from its test
+image made into a stick on EHCI; its self-test reads and writes the stick, and both USB
+configurations plug a FAT32 stick in, write it, and pull it out during a write; its desktop
+boot runs on the stick's system volume and ends by pulling the stick out. Locally (KVM):
+x86-64 UEFI both boots and the Roxy-like both boots passed; ARM64 left to CI.

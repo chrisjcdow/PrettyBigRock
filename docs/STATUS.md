@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 30 November 2026 (M7 stages 4 and 5 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 30 November 2026 (M7 stage 6 built). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -40,9 +40,7 @@ keyboard and mouse dead, as expected. No active mark or hybrid MBR needed. Photo
 `docs/roxy/`. The UEFI loader now picks the largest mode up to 1920x1080, like the BIOS
 loader; on the UEFI start the Welcome window was also off-centre, over the clock, which QEMU
 doesn't reproduce: **next visit**, start through UEFI again and photograph it, and if possible
-the kernel's report (the `Screens:` line) before the desktop covers it. **For stage 6**: the Welcome window's page for files kept in memory names
-`run-prettybigrock.bat` (`apps/welcome/src/lib.rs`), which is wrong on a real machine; it
-should say so only under QEMU, or talk about the stick.
+the kernel's report (the `Screens:` line) before the desktop covers it. The Welcome window's in-memory page now talks about the stick (stage 6).
 
 **Roxy, visit 1a, as planned** (Roxy's own drives disconnected; images in `build/release/roxy-stick-1a.zip`
 on Impala, release builds):
@@ -150,13 +148,32 @@ stage 4's); every boot passed locally:
 - `c911dec` windows dragged by whole pointer pixels; `60e9004` the Roxy-like desktop boot on USB
   input only, and ARM64 EL1's tablet the USB one.
 
-**Next**: stage 6 (USB storage and disks that come and go: `drivers/usb-storage`, the storage
-service watching, identities, the boot disk, `/Volumes`; the Roxy-like configuration boots from
-its stick); a Roxy visit when the serial cable
-and adapter arrive, to see the microcode update, KPTI's cost, COM2's log, the ACPI service's
-summary against Linux's, PS/2 found through AML, the power button, the AHCI driver's list of
-Roxy's ports (its disks disconnected), and now the EHCI hand-over and both controllers'
-rate-matching hubs, which QEMU can't show.
+**Stage 6 (USB storage and disks that come and go, note 0030, sections 3, 5, 7, 8), 30
+November**, built; every x86-64 boot passed locally under KVM; CI on ARM64 and Stress to come:
+- `e180b67`, `c8e388d` `drivers/usb-storage` (by Sonnet, reviewed): bulk-only and SCSI as a
+  host-tested library (41 tests);
+- `3402127` `lib/partition`: identities (`rockfs`, `fat`), `BootDisk` with `TwoFound`,
+  `system_candidates`; `ab2fc9e` the cache forgets a disk taken away;
+- `6dbc2b2` the storage service watching the device manager, `Gone`, fingerprints after a
+  device manager restart, `boot-partition=`, `pbr.storage`'s `watch` and `boot_disk`;
+- `1fd3f9d` the users service: the system volume from the boot disk, the live `/Volumes`
+  (`services/users/src/volumes.rs`), `pbr.users`' `watch_system` and `system`; `81732c1` the
+  desktop's notices; `8521aa1` Welcome's in-memory page talks about the stick;
+- `ea94d44` the Roxy-like configuration starts from a test stick; the plug/pull-out tests.
+
+Working notes: the Roxy-like self-test's stick has no users (the system volume stays the test
+GPT disk's `Home`, which the self-test's checks rely on); its desktop boot's stick is the
+system volume (note 0031, Changes). The plugged stick's write fails with `DiskError` rather
+than `Gone` (the error reaches the FAT server through the cache's flush). Not yet tested in
+QEMU: a keyboard pulled and plugged back (note 0031, section 3), `/Volumes` gaining a stick
+while a session runs, and two sticks holding the boot partition (on the host only).
+
+**Next**: CI and Stress for stage 6, then a Roxy visit (note 0031, section 4: the desktop from
+the stick with its files on it, a file saved across a restart, a second stick plugged in,
+written and pulled out, the system stick pulled out), together with the visits waiting for the
+serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
+against Linux's, PS/2 through AML, the power button, the AHCI ports, the EHCI hand-over and the
+rate-matching hubs). Then stage 7.
 
 ## M6 (the desktop, 2.0 alpha): stages 0 to 9, 10a and the review built
 

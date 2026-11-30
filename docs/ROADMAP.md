@@ -189,7 +189,9 @@ power button) done 28 November (CI and Stress passed); stage 3 (AHCI, `pbr.devic
 which disks are written, the foreign disk test) done 28 November (CI passed); stage 4 (USB:
 `lib/usb`, the EHCI driver, hubs, `pbr.usb`, class drivers coming and going and `reconnect`,
 wired lines) and stage 5 (USB keyboards, mice and tablets: `lib/hid`, `usb-hid`, the Roxy-like
-desktop on USB input only) done 30 November (Stress passed but for QEMU's own crash).
+desktop on USB input only) done 30 November (Stress passed but for QEMU's own crash); stage 6
+(USB storage, disks that come and go, the system volume from the boot disk, the live
+`/Volumes`, the Roxy-like configuration starting from its stick) built 30 November.
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
