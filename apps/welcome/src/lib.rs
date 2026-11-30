@@ -364,7 +364,8 @@ impl<U: Users> Welcome<U> {
             ),
             Page::Memory { offers } if offers.is_empty() => "PrettyBigRock isn't set up on a \
                  disk yet, so your files are kept in memory and will be gone after a restart. \
-                 There's no disk it could use: run-prettybigrock.bat attaches one, data.img."
+                 There's no disk it could use: start PrettyBigRock from its USB stick, which \
+                 keeps them (or, with QEMU on Windows, from run-prettybigrock.bat)."
                 .to_string(),
             Page::Memory { .. } => "PrettyBigRock isn't set up on a disk yet, so your files are \
                  kept in memory and will be gone after a restart. Set it up on a disk now?"

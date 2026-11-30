@@ -247,7 +247,7 @@ fn in_memory_with_no_disk() {
     let f = in_memory(Vec::new());
     let mut h = harness(Welcome::new(f.clone()));
     let words = h.find("words").map(|(_, d)| d.what.label).unwrap_or_default();
-    assert!(words.contains("data.img"), "{words}");
+    assert!(words.contains("USB stick"), "{words}");
     assert!(h.find("disks").is_none() && h.find("Set up").is_none());
     h.click_on("Not now");
     assert_eq!(asked(&f), ["answered"]);
