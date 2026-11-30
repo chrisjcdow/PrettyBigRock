@@ -196,12 +196,7 @@ fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
             return Err(format!("a USB device is listed as {x:?}, on {host:?}"));
         }
     }
-    // (With two controllers, the Roxy-like configuration's, the stick it started from too.)
-    let want_found = match hosts.len() {
-        0 => 0,
-        1 => USB_DEVICES,
-        _ => USB_DEVICES + 1,
-    };
+    let want_found = usb_wanted(hosts.len());
     if found.len() != want_found {
         return Err(format!(
             "{} USB devices, expected {want_found}; the list is {list:?}",
@@ -211,19 +206,30 @@ fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
     Ok((hosts.len(), found.len()))
 }
 
+/// How many USB devices a machine with `hosts` controllers has: none, or a keyboard and a
+/// tablet, and with two controllers (the Roxy-like configuration's) the stick it started from.
+fn usb_wanted(hosts: usize) -> usize {
+    match hosts {
+        0 => 0,
+        1 => USB_DEVICES,
+        _ => USB_DEVICES + 1,
+    }
+}
+
 /// Waits for every driver to be running, and checks the list against what the machine has.
 fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
     let end = time::after_ms(WAIT_MS);
     let list = loop {
         let list = d.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
         // USB devices are found after their host drivers start: a keyboard and a tablet on
-        // every configuration that has a USB controller (note 0031, section 3).
+        // every configuration that has a USB controller, and the Roxy-like one's stick (note
+        // 0031, section 3).
         let hosts = list.iter().filter(|x| x.kind == DeviceClass::UsbHost).count();
         let found = list.iter().filter(|x| x.path.starts_with("usb ")).count();
         let settled = list.iter().all(|x| {
             matches!(x.state, DeviceState::Running | DeviceState::Disabled | DeviceState::Unclaimed)
         });
-        if settled && (hosts == 0 || found >= USB_DEVICES) {
+        if settled && found >= usb_wanted(hosts) {
             break list;
         }
         if time::now() > end {
