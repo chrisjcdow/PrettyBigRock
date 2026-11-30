@@ -180,6 +180,22 @@ serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACP
 against Linux's, PS/2 through AML, the power button, the AHCI ports, the EHCI hand-over and the
 rate-matching hubs). Then stage 7.
 
+**Roxy, visit 2, as planned** (Roxy's own drives disconnected; images in
+`build/release/roxy-stick-visit2.zip` on Impala, release builds of `37cbb9c` with Intel's
+microcode; `prettybigrock-stick.img` SHA-256 `dca736f2…06725f0`):
+1. Write `prettybigrock-stick.img` with Rufus (Cancel if Windows offers to format). A fresh
+   write starts with no users, so first boot asks for one, like QEMU's.
+2. Start through **UEFI**. Photograph the kernel's report (the `Screens:` line) and the
+   desktop (is Welcome centred this time?). Does the system volume come from the stick
+   (Welcome doesn't show its in-memory page)?
+3. Make a user, save a file in Notes, restart, sign in: is the file still there?
+4. Plug in a second stick (any FAT32 one): does it appear in Files' `/Volumes` and the picker?
+   Write a file to it, then pull it out: the window should report it gone, not hang.
+5. Pull the PrettyBigRock stick out: "The disk PrettyBigRock started from was removed" with
+   Restart. Put it back, press Restart, and the files from step 3 should still be there.
+6. Optionally the same through the **BIOS** entry, and the self-test stick (only the
+   kernel's self-test line counts there).
+
 ## M6 (the desktop, 2.0 alpha): stages 0 to 9, 10a and the review built
 
 ### Stage 10a, session 23
