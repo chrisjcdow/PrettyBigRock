@@ -118,6 +118,19 @@ pub struct Volume {
     /// On a GPT disk, its partition's unique GUID, as stored (part of the volume's identity,
     /// note 0030, section 5).
     pub unique: Option<[u8; 16]>,
+    /// The filesystem's own number for itself, for the identity of a volume that isn't a GPT
+    /// partition.
+    pub own: Option<OwnId>,
+}
+
+/// A filesystem's own number for itself, chosen when it was formatted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnId {
+    /// RockFS's `uuid` (ROCKFS.md, the superblock at 112).
+    RockFs([u8; 16]),
+    /// FAT's volume serial number (the boot sector at 67, when the extended boot signature is
+    /// there).
+    Fat(u32),
 }
 
 /// Something about the disk worth saying in the log.
@@ -398,12 +411,14 @@ fn identify(
         filesystem: Filesystem::Unknown,
         label: String::new(),
         unique: None,
+        own: None,
     };
     // The first 4 KiB (8 sectors), or as much of the volume as there is.
     let head = read(disk, start, len.min(8) as usize)?;
     if let Some(label) = rockfs_superblock(&head) {
         v.filesystem = Filesystem::RockFs;
         v.label = label;
+        v.own = Some(OwnId::RockFs(rockfs_uuid(&head)));
         return Ok(v);
     }
     // A damaged main superblock: try the backup in the volume's last whole 4 KiB block.
@@ -413,12 +428,17 @@ fn identify(
         if let Some(label) = rockfs_superblock(&backup) {
             v.filesystem = Filesystem::RockFs;
             v.label = label;
+            v.own = Some(OwnId::RockFs(rockfs_uuid(&backup)));
             return Ok(v);
         }
     }
     if let Some(label) = fat32_boot_sector(&head[..SECTOR], len) {
         v.filesystem = Filesystem::Fat32;
         v.label = label;
+        // The serial number is there only with the extended boot signature.
+        if head[66] == 0x29 {
+            v.own = Some(OwnId::Fat(u32_at(&head, 67)));
+        }
         return Ok(v);
     }
     if head.iter().all(|&b| b == 0) {
@@ -436,6 +456,13 @@ pub fn rockfs_superblock(b: &[u8]) -> Option<String> {
         return None;
     }
     Some(text(&b[128..192]))
+}
+
+/// The `uuid` of a superblock [`rockfs_superblock`] has accepted.
+fn rockfs_uuid(b: &[u8]) -> [u8; 16] {
+    let mut u = [0u8; 16];
+    u.copy_from_slice(&b[112..128]);
+    u
 }
 
 /// If `s` (one sector) is a FAT32 boot sector for a volume of `len` sectors, its label.

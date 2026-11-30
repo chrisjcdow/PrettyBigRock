@@ -48,6 +48,7 @@ fn rockfs(label: &str) -> Vec<u8> {
     b[0..8].copy_from_slice(b"ROCKFS!\0");
     b[8..10].copy_from_slice(&1u16.to_le_bytes());
     b[10..12].copy_from_slice(&12u16.to_le_bytes());
+    b[112..128].copy_from_slice(&[0x5A; 16]); // the uuid
     b[128..128 + label.len()].copy_from_slice(label.as_bytes());
     let c = pbr_crc::crc32(&b[..1020]);
     b[1020..].copy_from_slice(&c.to_le_bytes());
@@ -66,6 +67,7 @@ fn fat32(total: u32, label: &str) -> Vec<u8> {
     s[36..40].copy_from_slice(&(total / 256).to_le_bytes());
     s[44..48].copy_from_slice(&2u32.to_le_bytes());
     s[66] = 0x29;
+    s[67..71].copy_from_slice(&0x1234_ABCDu32.to_le_bytes()); // the serial number
     let mut l = [b' '; 11];
     l[..label.len()].copy_from_slice(label.as_bytes());
     s[71..82].copy_from_slice(&l);
@@ -144,6 +146,8 @@ fn whole_disk_volumes() {
     let mut d = Mem::new(4096);
     d.put(0, 0, &rockfs("Data"));
     assert_eq!(kinds(&scan(&mut d).unwrap()), [(0, 0, 4096, Filesystem::RockFs, "Data")]);
+    // Its uuid is its identity (note 0030, section 5).
+    assert_eq!(scan(&mut d).unwrap().volumes[0].own, Some(OwnId::RockFs([0x5A; 16])));
 
     // The main superblock damaged: the backup, in the last 4 KiB block, still identifies it.
     d.put(0, 100, b"scribble");
@@ -157,6 +161,7 @@ fn whole_disk_volumes() {
         (s.table, kinds(&s)),
         (Table::None, vec![(0, 0, 70_000, Filesystem::Fat32, "STICK")])
     );
+    assert_eq!(s.volumes[0].own, Some(OwnId::Fat(0x1234_ABCD)));
     // A FAT32 boot sector claiming more sectors than the disk has isn't FAT32.
     // (Its sector still ends in 0x55AA, so it reads as an MBR with no partitions.)
     d.put(0, 32, &80_000u32.to_le_bytes());
