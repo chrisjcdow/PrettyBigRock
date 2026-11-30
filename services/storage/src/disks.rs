@@ -436,7 +436,7 @@ impl Disks {
             return Ok(None);
         }
         let mut id = d.id;
-        if self.real.contains_key(&id) || id >= RAM_DISK_BASE && id < RAM_DISK_BASE + 1000 {
+        if self.real.contains_key(&id) || (RAM_DISK_BASE..RAM_DISK_BASE + 1000).contains(&id) {
             id = (SPARE_BASE..).find(|n| !self.real.contains_key(n)).unwrap_or(SPARE_BASE);
         }
         self.real.insert(

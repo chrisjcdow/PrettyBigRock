@@ -140,7 +140,7 @@ pub fn volume_with(bytes: u64, label: &str, files: &[Entry]) -> Result<Vec<u8>, 
             Some(bytes) => {
                 let node = fs.create(at, name, Kind::File).map_err(fail)?;
                 // (Each file here is far smaller than one write may carry, 64 KiB.)
-                if fs.write(node, 0, &bytes).map_err(fail)? != bytes.len() {
+                if fs.write(node, 0, bytes).map_err(fail)? != bytes.len() {
                     return Err(format!("{path}: written short"));
                 }
                 fs.commit(node).map_err(fail)?;

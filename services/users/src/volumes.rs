@@ -312,7 +312,7 @@ impl Volumes {
         buffer: &[u8],
         reply: ReplyCap,
     ) -> Option<(Incoming, ReplyCap)> {
-        if self.nodes.get(&(msg.badge & 0xFFFF_FFFF)).is_none() {
+        if !self.nodes.contains_key(&(msg.badge & 0xFFFF_FFFF)) {
             granite::println!("users: a /Volumes capability that has gone was called.");
         }
         file::dispatch(self, msg, buffer, reply)
