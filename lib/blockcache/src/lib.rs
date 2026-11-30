@@ -183,6 +183,34 @@ impl Cache {
         Ok(())
     }
 
+    /// Forgets disk `disk` and its volumes: it has been taken away (note 0030, section 5).
+    /// Nothing is written: its pages, changed or not, are dropped. Answers how many bytes of
+    /// changes were lost, for the log.
+    pub fn remove_disk(&mut self, disk: u32) -> u64 {
+        let keys: Vec<(u32, u64)> =
+            self.map.range((disk, 0)..=(disk, u64::MAX)).map(|(&k, _)| k).collect();
+        let mut lost = 0;
+        for key in keys {
+            let Some(s) = self.map.remove(&key) else { continue };
+            if self.slots[s].dirty {
+                lost += self.page_sectors(disk, key.1) * SECTOR as u64;
+            }
+            self.unlink(s);
+            self.slots[s].key = None;
+            self.slots[s].dirty = false;
+            self.free.push(s);
+        }
+        self.volumes.retain(|_, v| v.disk != disk);
+        self.disks.remove(&disk);
+        lost
+    }
+
+    /// Forgets volume `id` (its pages stay, belonging to its disk). For a volume that is
+    /// replaced, as when a whole disk gets a partition table.
+    pub fn remove_volume(&mut self, id: u32) {
+        self.volumes.remove(&id);
+    }
+
     /// How many pages volume `id` has dirty (for tests and reports).
     pub fn dirty_pages(&self, id: u32) -> usize {
         self.volumes.get(&id).map_or(0, |v| v.dirty)

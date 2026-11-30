@@ -261,3 +261,24 @@ fn a_shared_page_is_flushed_for_both() {
     c.flush(&mut sim, 2).unwrap();
     assert!(sim.disks[&1].stable[501 * SECTOR..502 * SECTOR].iter().all(|&b| b == 2));
 }
+
+#[test]
+fn a_disk_taken_away_is_forgotten_without_writing() {
+    let (mut c, mut sim) = setup(32);
+    let mut buf = vec![0u8; PAGE];
+    c.read(&mut sim, 1, 0, &mut buf).unwrap();
+    c.write(&mut sim, 3, 0, &[1u8; PAGE], 0).unwrap();
+    c.write(&mut sim, 3, 8, &[2u8; SECTOR], 0).unwrap();
+    let writes = sim.writes;
+    // Two pages of disk 2 were changed: 8 KiB of changes lost, and nothing written.
+    assert_eq!(c.remove_disk(2), 2 * PAGE as u64);
+    assert_eq!(sim.writes, writes);
+    assert_eq!(c.read(&mut sim, 3, 0, &mut buf), Err(Error::NoSuchVolume));
+    assert_eq!(c.flush(&mut sim, 3), Err(Error::NoSuchVolume));
+    // Disk 1 is untouched, and its slots and the freed ones all still work.
+    assert_eq!(c.dirty_pages(3), 0);
+    for page in 0..60 {
+        c.read(&mut sim, 1, page * PAGE_SECTORS, &mut buf).unwrap();
+    }
+    c.flush_all(&mut sim).unwrap();
+}
