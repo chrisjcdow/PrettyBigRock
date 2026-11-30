@@ -14,7 +14,7 @@
 //! the storage service's identification is checked against a second writer. FAT32 volumes come
 //! from the build tool's own writer (`image::fat32`).
 
-use crate::image;
+use crate::{datadisk, image};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -278,6 +278,39 @@ pub fn check_foreign(work: &Path) -> Result<(), String> {
         None => Ok(()),
         Some(sector) => Err(format!("the foreign disk was written to: sector {sector} changed")),
     }
+}
+
+/// The Roxy-like configuration's boot disk (docs/design/0031-stick-tests-and-stages.md,
+/// section 3): a USB stick made from the test boot image, attached writable.
+pub const STICK: &str = "test-stick.img";
+/// The label of the stick's third partition in the self-test boot, which has no users on it:
+/// the users service then falls back to the test GPT disk's `Home`, which the self-test's
+/// other tests rely on (note 0031, Changes).
+pub const STICK_LABEL: &str = "Stick";
+/// What the stick's third partition holds in the self-test boot: a file the storage self-test
+/// reads, and a folder for what it writes.
+const STICK_FILES: &[(&str, Option<&str>)] =
+    &[("Stick", None), ("Stick/hello.txt", Some("Read from a USB stick.\n"))];
+
+/// Makes the test stick in `work` from `boot` (the boot image the test runs), for the
+/// Roxy-like configuration. For the self-test boot (`users` false) its third partition is a
+/// RockFS volume labelled [`STICK_LABEL`] with no users; for the desktop boot it is a system
+/// volume labelled `Home` with [`SYSTEM`], which the users service must choose over the test
+/// GPT disk's own `Home` because the machine started from the stick (note 0030, section 7).
+pub fn stick(work: &Path, boot: &Path, users: bool) -> Result<PathBuf, String> {
+    let image = fs::read(boot).map_err(|e| format!("reading {}: {e}", boot.display()))?;
+    let mut disk = image::stick_from(&image, pbr_manifest::VERSION)?;
+    let files: Vec<datadisk::Entry> = if users { SYSTEM } else { STICK_FILES }
+        .iter()
+        .map(|(p, d)| (String::from(*p), d.map(|t| t.as_bytes().to_vec())))
+        .collect();
+    let label = if users { "Home" } else { STICK_LABEL };
+    let volume = datadisk::volume_with(image::SYSTEM_SECTORS * SECTOR as u64, label, &files)?;
+    let at = image::SYSTEM_START as usize * SECTOR;
+    disk[at..at + volume.len()].copy_from_slice(&volume);
+    let path = work.join(STICK);
+    image::write_sparse(&path, &disk)?;
+    Ok(path)
 }
 
 /// The test disks [`make`] made in `work`, as they are now.

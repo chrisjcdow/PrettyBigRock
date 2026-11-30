@@ -22,9 +22,9 @@ use granite::process::Process;
 use granite::time;
 use pbr_interfaces::pbr_block::{self as block, BlockError};
 use pbr_interfaces::pbr_devices::{DeviceClass, DevicesError};
-use pbr_interfaces::pbr_file::{self as file, FileRights, NodeKind};
+use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
 use pbr_interfaces::pbr_storage::{
-    self as storage, Filesystem, StorageError, VolumeInfo, VolumeState,
+    self as storage, BootDisk, Filesystem, StorageError, VolumeInfo, VolumeState,
 };
 use pbr_interfaces::pbr_storage_debug as storage_debug;
 
@@ -297,7 +297,143 @@ pub fn run(s: &Storage, devmgr: &Devmgr) -> Result<String, String> {
     if restarts(data_v.disk)? != was + 1 {
         return Err("the disk's driver wasn't restarted exactly once".into());
     }
-    Ok(format!("{} volumes, volumes in memory, a driver crash{ahci}", list.len()))
+    let boot = boot_disk(s)?;
+    let plugged = coming_and_going(s, devmgr, data_v.id)?;
+    Ok(format!("{} volumes, volumes in memory, a driver crash{ahci}{boot}{plugged}", list.len()))
+}
+
+/// The label of the Roxy-like configuration's stick's third partition in the self-test boot
+/// (`xtask/src/testdisks.rs`, `STICK_LABEL`).
+const STICK_LABEL: &str = "Stick";
+
+/// The disk the machine started from (note 0030, section 7): the storage service finds it from
+/// the partition the loader recorded, and its volumes may be written. On the Roxy-like
+/// configuration it is a USB stick, whose third partition is read and written.
+fn boot_disk(s: &Storage) -> Result<String, String> {
+    let end = time::after_ms(60_000);
+    loop {
+        match s.admin.boot_disk() {
+            Ok(BootDisk::Found) => break,
+            Ok(BootDisk::Waiting) if time::now() < end => time::sleep_ms(100),
+            other => return Err(format!("the boot disk: {other:?}")),
+        }
+    }
+    let list = s.admin.list().map_err(|e| format!("listing volumes: {e}"))?;
+    let boot: Vec<&VolumeInfo> = list.iter().filter(|v| v.boot_disk).collect();
+    let esp = boot
+        .iter()
+        .find(|v| v.filesystem == Filesystem::Fat32 && v.label == "PBR BOOT")
+        .ok_or_else(|| format!("the boot disk's volumes are {boot:?}"))?;
+    if boot.iter().any(|v| v.disk != esp.disk || v.access != storage::Access::Writable) {
+        return Err(format!("the boot disk's volumes are {boot:?}"));
+    }
+    let Some(stick) = boot.iter().find(|v| v.label == STICK_LABEL) else {
+        return Ok(String::from(", the boot disk found"));
+    };
+    if !stick.usb || stick.partition != 3 || !stick.identity.starts_with("gpt ") {
+        return Err(format!("the stick's system partition is listed as {stick:?}"));
+    }
+    ready(s, &[stick.id])?;
+    let mut root = file::Client::new(Endpoint(
+        s.admin.open(stick.id).map_err(|e| format!("opening the stick: {e}"))?,
+    ));
+    root.set_timeout_ms(30_000);
+    let hello = root
+        .open("Stick/hello.txt", FileRights::READ)
+        .and_then(|o| o.node.read(0, 100))
+        .map_err(|e| format!("reading the stick's hello.txt: {e}"))?;
+    if hello != b"Read from a USB stick.\n" {
+        return Err(format!("the stick's hello.txt says {hello:?}"));
+    }
+    use_volume(s, stick.id, STICK_LABEL, "RockFS")?;
+    Ok(String::from(", the boot disk found, a USB stick read and written"))
+}
+
+/// The label of the FAT32 stick the runner plugs in (`xtask/src/qemu.rs`).
+const PLUGGED_LABEL: &str = "PLUGGED";
+
+/// A stick plugged in while the system runs (note 0030, sections 5 and 10): it is found and
+/// served, can be written (it is USB), and is pulled out by the runner during a write. The
+/// write fails, the volume goes, and volume `other` is undisturbed. Only where there is USB.
+fn coming_and_going(s: &Storage, devmgr: &Devmgr, other: u32) -> Result<String, String> {
+    let devices = devmgr.client.list_all().map_err(|e| format!("listing devices: {e}"))?;
+    if !devices.iter().any(|d| d.kind == DeviceClass::UsbHost) {
+        return Ok(String::new());
+    }
+    granite::println!("Storage self-test: plug stick");
+    let end = time::after_ms(60_000);
+    let v = loop {
+        let list = s.admin.list().map_err(|e| format!("listing volumes: {e}"))?;
+        let found = list.iter().find(|v| v.label == PLUGGED_LABEL).cloned();
+        match found {
+            Some(v) if v.state == VolumeState::Ready => break v,
+            _ if time::now() > end => return Err(format!("the plugged-in stick: {found:?}")),
+            _ => time::sleep_ms(100),
+        }
+    };
+    if v.filesystem != Filesystem::Fat32
+        || !v.usb
+        || v.boot_disk
+        || v.access != storage::Access::Writable
+        || v.partition != 0
+        || !v.identity.starts_with("fat ")
+    {
+        return Err(format!("the plugged-in stick is listed as {v:?}"));
+    }
+    let mut root =
+        file::Client::new(Endpoint(s.admin.open(v.id).map_err(|e| format!("opening it: {e}"))?));
+    root.set_timeout_ms(30_000);
+    let readme = root
+        .open("README.TXT", FileRights::READ)
+        .and_then(|o| o.node.read(0, 200))
+        .map_err(|e| format!("reading the stick's README.TXT: {e}"))?;
+    if !readme.starts_with(b"A stick plugged in") {
+        return Err(format!("the stick's README.TXT says {readme:?}"));
+    }
+    let all = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
+    let mut f = root
+        .create("PULLED.TXT", NodeKind::File, all)
+        .map_err(|e| format!("making a file on the stick: {e}"))?
+        .node;
+    f.set_timeout_ms(30_000);
+    f.write(0, b"before").and_then(|_| f.sync()).map_err(|e| format!("writing: {e}"))?;
+
+    // Pulled out while being written: each write is saved at once, until one fails.
+    granite::println!("Storage self-test: unplug stick");
+    let end = time::after_ms(60_000);
+    let block = [0x5Au8; 4096];
+    let mut at = 0u64;
+    let why = loop {
+        match f.write(at, &block).and_then(|_| f.sync()) {
+            Ok(()) => at += block.len() as u64,
+            Err(e) => break e,
+        }
+        if time::now() > end {
+            return Err(String::from("writing kept working after the stick was pulled out"));
+        }
+    };
+    // The filesystem server says the volume has gone, or has itself ended with it.
+    let why = match why {
+        CallError::Service(FileError::Gone | FileError::DiskError) | CallError::Call(_) => {
+            format!("{why}")
+        }
+        other => return Err(format!("the write failed with {other}")),
+    };
+    let end = time::after_ms(30_000);
+    loop {
+        let list = s.admin.list().map_err(|e| format!("listing volumes: {e}"))?;
+        if !list.iter().any(|x| x.id == v.id) {
+            match list.iter().find(|x| x.id == other) {
+                Some(o) if o.state == VolumeState::Ready => break,
+                o => return Err(format!("another volume was disturbed: {o:?}")),
+            }
+        }
+        if time::now() > end {
+            return Err(format!("the pulled-out stick is still listed: {list:?}"));
+        }
+        time::sleep_ms(100);
+    }
+    Ok(format!(", a stick plugged in, written and pulled out during a write ({why})"))
 }
 
 /// The disks on AHCI (note 0030, sections 4 and 6; note 0031, section 3), wherever the

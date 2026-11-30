@@ -27,7 +27,7 @@ use granite::sys::rights;
 use granite::time;
 use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
 use pbr_interfaces::pbr_sandbox::{self as sandbox, GrantReason, SandboxError};
-use pbr_interfaces::pbr_storage::{Filesystem, VolumeState};
+use pbr_interfaces::pbr_storage::Filesystem;
 use pbr_interfaces::pbr_users::{self as users, User, UserKind, UsersError};
 use pbr_interfaces::pbr_users_debug as users_debug;
 
@@ -269,7 +269,7 @@ fn with_system_volume(sup: &Supervisor, u: &Users, storage: &Storage) -> Result<
 
     let places = places(&chris, &disk)?;
     let revoked = revoking(&chris, &disk)?;
-    trust(&chris, &alice, &disk, storage)?;
+    trust(&chris, &alice, &disk)?;
     let added = adding(u, &chris, &disk, storage)?;
     let desktop = crate::desktopparts::run(sup, u, &chris, &disk)?;
     let picker = crate::pickerparts::run(u, &chris, &alice, &disk, storage)?;
@@ -392,20 +392,15 @@ fn revoking(chris: &Session, disk: &Disk) -> Result<String, String> {
 
 /// Trust, and rules cutting rights down (rules are read at each launch, so the root program
 /// changes them between launches).
-fn trust(chris: &Session, alice: &Session, disk: &Disk, storage: &Storage) -> Result<(), String> {
+fn trust(chris: &Session, alice: &Session, disk: &Disk) -> Result<(), String> {
     let chris_rules = "System/rules/chris.txt";
     let alice_rules = "System/rules/alice.txt";
     let before = disk.read(chris_rules)?;
 
-    // An administrator's trusted app: the session's whole tree, every volume included.
+    // An administrator's trusted app: the session's whole tree, every volume included, under
+    // the one `/Volumes` folder the users service serves (note 0030, section 8).
     disk.write(chris_rules, "")?;
-    let list = storage.admin.list().map_err(|e| format!("listing volumes: {e}"))?;
-    let ready: Vec<&str> =
-        list.iter().filter(|v| v.state == VolumeState::Ready).map(|v| v.label.as_str()).collect();
-    let names: Vec<String> =
-        pbr_manifest::volume_names(&ready).iter().map(|n| format!("/Volumes/{n}")).collect();
-    let mut entries: Vec<(&str, bool)> = alloc::vec![("/Home", true), ("/System/rules.txt", false)];
-    entries.extend(names.iter().map(|n| (n.as_str(), true)));
+    let entries = [("/Home", true), ("/System/rules.txt", false), ("/Volumes", true)];
     let r = run_app(chris, &format!("entries {}", tree(&entries)), Vec::new());
     disk.write(chris_rules, core::str::from_utf8(&before).unwrap_or(""))?;
     r?;

@@ -360,3 +360,14 @@ Chris tries is the one the release will be.
   tablet through `usb-hid`. ARM64 EL1's one tablet is the USB tablet, untied as its virtio tablet
   was: tied to `gpu` beside the virtio mouse, it took the mouse's movement once its driver polled
   it. The virtio tablet driver stays tested on x86-64 UEFI and ARM64 EL2.
+- 30 November 2026 (stage 6): the Roxy-like configuration's stick is made from the test boot
+  image (`image::stick_from`), for each boot that starts on fresh disks. In the **self-test
+  boot** its third partition is a RockFS volume labelled `Stick` **without users**: the users
+  service then falls back to the test GPT disk's `Home`, which the self-test's other tests (and
+  the checks after the boot) rely on; the self-test checks the boot disk is found, is the stick,
+  and that its third partition is read and written through USB. In the **desktop boot** the
+  stick's third partition is the system volume (`Home`, the desktop boot's users), and the
+  runner checks the users service chose it because the machine started from it, over the test
+  GPT disk's own `Home`. The plugged-in FAT32 stick (`PLUGGED`) is on both USB configurations'
+  self-tests, pulled out during a write. The system stick is pulled at the end of the Dana
+  boot, the last graphical one, and its notice's Restart pressed.

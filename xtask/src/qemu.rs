@@ -246,6 +246,18 @@ fn first_existing(paths: &[&str]) -> Option<PathBuf> {
     paths.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
+/// The FAT32 stick the storage self-test has plugged in (`services/root/src/storagetest.rs`).
+const PLUGGED: &str = "test-plugged.img";
+
+/// Writes the stick the storage self-test has plugged in: one FAT32 volume over the whole
+/// disk, labelled `PLUGGED`, with a `README.TXT`.
+fn plugged_stick(path: &Path) -> Result<(), String> {
+    let readme = b"A stick plugged in by the boot test runner.\n";
+    let fat =
+        crate::image::fat32_labelled(&[("README.TXT", readme)], 0, 40 * 2048, b"PLUGGED    ")?;
+    crate::image::write_sparse(path, &fat)
+}
+
 /// The sectors on the test disk.
 const TEST_DISK_SECTORS: u64 = 2048;
 
@@ -443,7 +455,10 @@ pub(crate) fn command_on(
                 cmd.arg("-drive").arg(format!("if=pflash,format=raw,file={}", vars.display()));
             }
         }
-        cmd.arg("-drive").arg(drive);
+        // The Roxy-like configuration starts from a USB stick instead (below).
+        if cfg.usb != Usb::Two {
+            cmd.arg("-drive").arg(drive);
+        }
         cmd.args(["-device", "virtio-rng-pci"]);
         // The screen has a name so that the keyboard and mouse below can be tied to it: the
         // test runner then sends them keys without the PS/2 pair getting any (and the other
@@ -528,12 +543,35 @@ pub(crate) fn command_on(
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci2,addr=1a.0"]);
             cmd.arg("-device").arg(format!("usb-kbd,bus=ehci.0,port=1,display={screen}"));
             cmd.arg("-device").arg(format!("usb-tablet,bus=ehci.0,port=2,display={screen}"));
+            // The boot disk: the test image as a USB stick on the other controller, which
+            // SeaBIOS starts from as Roxy's BIOS does (note 0031, section 3). It is made afresh
+            // for each boot that starts on fresh disks, and attached writable: in the desktop
+            // boot it holds the system volume. The self-test's stick has no users on it.
+            let stick = if fresh {
+                crate::testdisks::stick(work, image, desktop)?
+            } else {
+                work.join(crate::testdisks::STICK)
+            };
+            cmd.arg("-drive").arg(format!("if=none,id=stick,format=raw,file={}", stick.display()));
+            cmd.args([
+                "-device",
+                "usb-storage,id=stickdev,bus=ehci2.0,port=1,drive=stick,bootindex=0",
+            ]);
         }
         Usb::One => {
             cmd.args(["-device", "ich9-usb-ehci1,id=ehci"]);
             cmd.args(["-device", "usb-kbd,bus=ehci.0,port=1"]);
             cmd.args(["-device", "usb-tablet,bus=ehci.0,port=2"]);
         }
+    }
+    // The FAT32 stick the storage self-test asks to have plugged in and pulled out (note 0030,
+    // section 10): its disk is attached to nothing until then.
+    if cfg.usb != Usb::None && !desktop {
+        let plugged = work.join(PLUGGED);
+        if fresh {
+            plugged_stick(&plugged)?;
+        }
+        cmd.arg("-drive").arg(format!("if=none,id=plugged,format=raw,file={}", plugged.display()));
     }
     let classic = if fresh {
         classic_copy(cfg, work)?
@@ -676,6 +714,8 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
     let mut injected = [false; STAGES.len()];
     // The USB self-test's plugs and unplugs, done so far.
     let mut usb_plugs = [false; 4];
+    // The same for the storage self-test's FAT32 stick: plugged in, then pulled out.
+    let mut stick_plugs = [false; 2];
     // The USB keyboard and tablet's two markers, answered so far.
     let mut usb_injected = [false; 2];
     let mut typed = 0;
@@ -739,6 +779,30 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
                 format!(r#"{{"execute":"device_del","arguments":{{"id":"usbmouse{round}"}}}}"#)
             };
             if let Err(e) = qmp.connect().and_then(|_| qmp.command(&cmd)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{marker}: {e}\n--- serial output ---\n{text}"));
+            }
+        }
+        // The storage self-test asks for a FAT32 stick to be plugged in, then pulled out while
+        // it writes (note 0030, section 10).
+        for (i, done) in stick_plugs.iter_mut().enumerate() {
+            let marker = if i == 0 {
+                "Storage self-test: plug stick"
+            } else {
+                "Storage self-test: unplug stick"
+            };
+            if *done || !text.contains(marker) {
+                continue;
+            }
+            *done = true;
+            eprintln!("  ({})", marker.trim_start_matches("Storage self-test: "));
+            let cmd = if i == 0 {
+                r#"{"execute":"device_add","arguments":{"driver":"usb-storage","id":"pluggeddev","bus":"ehci.0","port":"4","drive":"plugged"}}"#
+            } else {
+                r#"{"execute":"device_del","arguments":{"id":"pluggeddev"}}"#
+            };
+            if let Err(e) = qmp.connect().and_then(|_| qmp.command(cmd)) {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("{marker}: {e}\n--- serial output ---\n{text}"));

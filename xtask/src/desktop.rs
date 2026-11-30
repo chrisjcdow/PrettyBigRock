@@ -990,6 +990,18 @@ impl Run<'_> {
             self.line("users: the power button asked to turn the computer off")?;
             return self.stopped("guest-shutdown");
         }
+        // On the Roxy-like configuration, the stick it started from is pulled out instead (note
+        // 0030, section 8; note 0031, section 3): the desktop says nothing more can be saved,
+        // with Restart, which Enter chooses. That boot has nothing to check after it.
+        if self.cfg.usb_desktop() {
+            self.qmp.command(r#"{"execute":"device_del","arguments":{"id":"stickdev"}}"#)?;
+            self.line("users: The disk PrettyBigRock started from was removed")?;
+            self.line("desktop: notice: The start-up disk was removed")?;
+            std::thread::sleep(Duration::from_secs(1));
+            self.chord(&["ret"])?;
+            self.line("users: dana asked to restart")?;
+            return self.stopped("guest-reset");
+        }
         // And asked again, its button says yes.
         self.choose_from_start_menu("Shut down", 3)?;
         self.lines("desktop: asking: Shut down?", 2)?;
@@ -1012,6 +1024,11 @@ impl Run<'_> {
     /// desktop at start, saying the files are on the system volume (the test disk's `Home`) and
     /// who is using it; Carry on answers it, and it closes.
     fn welcome_carry_on(&mut self) -> Result<(), String> {
+        // The Roxy-like configuration's system volume is the stick's, chosen because the
+        // machine started from it, over the test GPT disk's own `Home` (note 0030, section 7).
+        if self.cfg.usb_desktop() {
+            self.line("users: the system volume is \"Home\", with 2 users, on the disk the machine started from.")?;
+        }
         self.line("welcome: page disk")?;
         self.line("welcome: open.")?;
         let g = self.program_view("welcome", "its words", |g| g.widget("words").is_some())?;

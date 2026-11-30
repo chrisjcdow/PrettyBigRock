@@ -521,3 +521,29 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   is. `pbr.input` has codes for three buttons, so buttons 4 and 5 are read and not passed on yet.
   Manifests: a class match naming a sub-class or protocol beats one naming less (the test
   driver's boot mice over `usb-hid`'s every HID interface).
+- 30 November 2026 (stage 6): `drivers/usb-storage` built (by Sonnet, reviewed by Opus), its
+  transport and SCSI logic a host-tested library against a simulated stick (41 tests). Choices
+  the note left open: a "not ready" or "unit attention" in any command, not only at start, is
+  waited out for up to 10 seconds; the 30-second limit covers one try of a command, from command
+  block to status; after the host driver restarts, the next command starts with reset recovery.
+- 30 November 2026 (stage 6): **the storage service still waits at start** (up to 30 seconds) for
+  the disks the device manager already lists as starting, so that a disk inside the machine or a
+  virtual one is there before the users service falls back to "the first anywhere"; disks that
+  appear later (USB sticks) come through `watch`. After a device manager restart a disk is
+  recognised by its **fingerprint**: size, model, serial number and its volumes' identities (an
+  identity that was empty on either side, a partition formatted since, matches anything). It
+  keeps the number it was first known by. `pbr.storage`'s `watch` is signalled when a volume
+  appears, goes, or changes its state or access, and when the boot disk's answer changes.
+- 30 November 2026 (stage 6): `pbr.users`' `SystemState` gains **`TwoBootDisks @4`**, for note
+  0031, section 2's message. The desktop shows both messages in the window it asks Shut down and
+  Restart in: the removed disk's with Restart only (closed, it comes back), the two disks' with
+  Not now and Restart. The desktop's capability may call `watch_system` and `system`.
+- 30 November 2026 (stage 6): **`/Volumes` and revoking.** The kernel says only that a
+  capability has gone, not whether it was closed or revoked, and closing a folder must not take
+  back what was opened through it (note 0014, section 3; the sandbox manager closes the
+  intermediate capabilities it reduces and limits). So a `/Volumes` capability that goes is
+  forgotten, and what was opened through it keeps working; everything opened under a session's
+  `/Volumes` is revoked when the session ends. Taking `/Volumes` itself back from a running app
+  (only an app the session trusts holds it) doesn't take back what that app opened through it.
+  Files and folders granted from inside a volume are the filesystem server's own capabilities
+  and are revoked as before. For the review in stage 7.

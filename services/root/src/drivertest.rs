@@ -165,8 +165,8 @@ const USB_DEVICES: usize = 2;
 /// Checks the USB host controllers and the interfaces found through them (note 0029, section
 /// 7): how many controllers (two on the Roxy-like configuration, one on ARM64 EL1, else none)
 /// and interfaces there are. Each interface is its controller's child, at a path below the
-/// controller's, with QEMU's strings: a keyboard or tablet served by `usb-hid`, or the test
-/// class driver's mouse, or unclaimed.
+/// controller's, with QEMU's strings: a keyboard or tablet served by `usb-hid`, a stick served
+/// by `usb-storage`, or the test class driver's mouse, or unclaimed.
 fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
     let hosts: Vec<&DeviceInfo> = list.iter().filter(|x| x.kind == DeviceClass::UsbHost).collect();
     let want = if cfg!(target_arch = "x86_64") { [0, 2] } else { [0, 1] };
@@ -187,12 +187,21 @@ fn usb_devices(list: &[DeviceInfo]) -> Result<(usize, usize), String> {
                 || x.name == "usbtest"
                 || (x.name == "usb-hid"
                     && x.kind == DeviceClass::Input
+                    && x.state == DeviceState::Running)
+                // The Roxy-like configuration's boot stick (note 0031, section 3).
+                || (x.name == "usb-storage"
+                    && x.kind == DeviceClass::Block
                     && x.state == DeviceState::Running));
         if !fine {
             return Err(format!("a USB device is listed as {x:?}, on {host:?}"));
         }
     }
-    let want_found = if hosts.is_empty() { 0 } else { USB_DEVICES };
+    // (With two controllers, the Roxy-like configuration's, the stick it started from too.)
+    let want_found = match hosts.len() {
+        0 => 0,
+        1 => USB_DEVICES,
+        _ => USB_DEVICES + 1,
+    };
     if found.len() != want_found {
         return Err(format!(
             "{} USB devices, expected {want_found}; the list is {list:?}",

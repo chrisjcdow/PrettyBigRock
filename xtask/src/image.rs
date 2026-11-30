@@ -18,7 +18,7 @@ const BIOS_SECTORS: u64 = 64 * 2048;
 const ESP_START: u64 = BIOS_START + BIOS_SECTORS;
 const ESP_SECTORS: u64 = 96 * 2048; // 96 MiB (64 until M6 stage 10b; note 0004)
 /// Where a stick image's system volume starts, straight after the EFI system partition.
-const SYSTEM_START: u64 = ESP_START + ESP_SECTORS;
+pub const SYSTEM_START: u64 = ESP_START + ESP_SECTORS;
 /// Its size: 256 MiB, as `prettybigrock-data.img`'s (note 0031, section 1).
 pub const SYSTEM_SECTORS: u64 = 256 * 2048;
 /// RockFS's GPT partition type (ROCKFS.md, "Where a volume lives").
@@ -40,6 +40,25 @@ pub struct Contents<'a> {
     pub system_volume: Option<&'a [u8]>,
     /// The version the image is of, from which its unique GUIDs are made ([`version_guid`]).
     pub version: &'a str,
+}
+
+/// A USB stick image made from boot image `boot` of version `version`: the same boot code and
+/// first two partitions, and an empty third partition for the system volume, as [`build`]
+/// lays a stick out. The Roxy-like boot tests make their stick this way from the test images
+/// (docs/design/0031-stick-tests-and-stages.md, section 3).
+pub fn stick_from(boot: &[u8], version: &str) -> Result<Vec<u8>, String> {
+    let head = SYSTEM_START as usize * SECTOR;
+    if boot.len() < head {
+        return Err("the boot image is smaller than a stick's first two partitions".into());
+    }
+    let total = SYSTEM_START + SYSTEM_SECTORS + 2048;
+    let mut disk = vec![0u8; total as usize * SECTOR];
+    disk[..head].copy_from_slice(&boot[..head]);
+    // The boot image's own GPT (two partitions) is replaced by the stick's.
+    disk[SECTOR..BIOS_START as usize * SECTOR].fill(0);
+    protective_mbr(&mut disk[..SECTOR], total);
+    gpt(&mut disk, total, version, true);
+    Ok(disk)
 }
 
 /// Where the BIOS boot partition starts, in sectors (the first stage needs it).
@@ -635,6 +654,26 @@ mod tests {
         let root = fs.root();
         let system = fs.lookup(root, "System").unwrap();
         fs.lookup(system, "users.txt").unwrap();
+    }
+
+    /// A stick made from a boot image is the stick [`build`] makes, but for its empty third
+    /// partition: the same boot code, partitions and GUIDs.
+    #[test]
+    fn a_stick_from_a_boot_image() {
+        let c = |system_volume| Contents {
+            mbr_code: &[0x90; 10],
+            bios_partition: b"bios",
+            esp_files: &[("PBR/cmdline.txt", b"selftest")],
+            system_volume,
+            version: "2.0.0-alpha.2",
+        };
+        let boot = build(&c(None)).unwrap();
+        let empty = vec![0u8; SECTOR];
+        let built = build(&c(Some(&empty))).unwrap();
+        let made = stick_from(&boot, "2.0.0-alpha.2").unwrap();
+        assert_eq!(made.len(), built.len());
+        assert!(made == built, "the stick made from the boot image differs from the one built");
+        assert!(stick_from(&boot[..4096], "2.0.0-alpha.2").is_err());
     }
 
     /// Written with `dd` or Rufus onto a bigger stick, the GPT's backup copy is in the middle

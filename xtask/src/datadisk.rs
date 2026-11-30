@@ -82,7 +82,7 @@ fn new_uuid() -> [u8; 16] {
 }
 
 /// A file or folder to make: its path, and a file's contents (`None` for a folder).
-type Entry = (String, Option<Vec<u8>>);
+pub type Entry = (String, Option<Vec<u8>>);
 
 /// What goes on the volume, parents first.
 fn contents() -> Result<Vec<Entry>, String> {
@@ -120,11 +120,17 @@ fn folder_at(fs: &mut RockFs<MemDisk>, path: &str) -> Result<NodeId, String> {
 /// The volume, `bytes` long: the data disk's partition, or the stick image's third partition
 /// (docs/design/0031-stick-tests-and-stages.md, section 1).
 pub fn volume(bytes: u64) -> Result<Vec<u8>, String> {
+    volume_with(bytes, LABEL, &contents()?)
+}
+
+/// A RockFS volume `bytes` long labelled `label`, holding `files` (parents first): for the
+/// boot tests' stick too (`xtask/src/testdisks.rs`).
+pub fn volume_with(bytes: u64, label: &str, files: &[Entry]) -> Result<Vec<u8>, String> {
     let mut disk = MemDisk(vec![0; bytes as usize]);
-    pbr_rockfs::format(&mut disk, LABEL, new_uuid(), now()).map_err(|e| format!("{e:?}"))?;
+    pbr_rockfs::format(&mut disk, label, new_uuid(), now()).map_err(|e| format!("{e:?}"))?;
     let mut fs = RockFs::mount(disk, now, false).map_err(|e| format!("mounting: {e:?}"))?;
-    for (path, data) in contents()? {
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    for (path, data) in files {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
         let at = folder_at(&mut fs, parent)?;
         let fail = |e: pbr_fs::FsError| format!("{path}: {e:?}");
         match data {
