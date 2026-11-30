@@ -37,7 +37,7 @@ use granite::endpoint::Endpoint;
 use granite::interface::CallError;
 use granite::time;
 use pbr_desktop::arrange::{self, Request};
-use pbr_desktop::confirm::{self, Confirm, Power};
+use pbr_desktop::confirm::{self, Confirm, Notice, Power};
 use pbr_desktop::icons::Icon;
 use pbr_desktop::menu::{Choice, Item, StartMenu};
 use pbr_desktop::screens::Arrangement;
@@ -51,7 +51,7 @@ use pbr_files::{Files, READ, READ_WRITE};
 use pbr_interfaces::pbr_sandbox::{self as sandbox, Available};
 use pbr_interfaces::pbr_users as users;
 use pbr_interfaces::pbr_window::{ScreenPlace, WindowError, WindowInfo};
-use pbr_sandstone::{Runtime, WindowId};
+use pbr_sandstone::{App, Runtime, WindowId};
 use pbr_window::{Connection, Event, PointerEvent, PointerKind, Win, WindowFlags, WindowKind};
 
 granite::main!(main);
@@ -74,6 +74,9 @@ const BOTTOM: i32 = 2;
 /// question asked before Shut down runs here as one ([`confirm`]), so the desktop's own timer
 /// is numbered far from them.
 const CLOCK: u32 = 0x4000_0000;
+/// The bit the users service signals on this app's wake-up notification when where the files
+/// are kept changes (`pbr.users`' `watch_system`): the start-up disk taken out, say.
+const SYSTEM_CHANGED: u64 = 1 << 40;
 /// Two clicks on the same icon within this long are a double click (nanoseconds).
 const DOUBLE_CLICK: u64 = 500_000_000;
 /// The start menu's heading: the theme's heading style, which sandstone's dialogs use too, so
@@ -141,6 +144,9 @@ struct Desktop {
     /// sandstone app run inside this one ([`confirm`]), and whether its button's place has been
     /// written to the log yet (for the desktop boot's runner).
     asking: Option<(Runtime<Confirm>, bool)>,
+    /// The notice about the start-up disk last shown (note 0030, section 8), so it is shown
+    /// once (and again only if a removed disk's notice is closed).
+    noticed: Option<Notice>,
     /// The Screens window, while it is open (one at a time).
     arranging: Option<Arranging>,
     /// The taskbar, and the screen it is on.
@@ -233,6 +239,7 @@ fn main(mut start: granite::Start) -> i32 {
         backgrounds: Vec::new(),
         undrawn: Vec::new(),
         asking: None,
+        noticed: None,
         arranging: None,
         panel: None,
         menu: None,
@@ -249,7 +256,9 @@ fn main(mut start: granite::Start) -> i32 {
     d.make_windows();
     d.say_icons();
     d.tick();
+    d.watch_system();
     say!("ready, {} apps, {} screens.", d.apps.len(), d.screens.len());
+    d.check_system();
     // The Welcome window, until the user has answered it (note 0024, section 6a).
     if d.welcome && d.apps.iter().any(|a| a.app == "welcome") {
         d.launch("welcome");
@@ -654,16 +663,76 @@ impl Desktop {
         if self.asking.is_some() {
             return;
         }
-        let mut rt = Runtime::new(Confirm::new(power), confirm::settings());
-        if rt.open(&mut self.conn) {
+        if self.open_question(Confirm::new(power)) {
             say!("asking: {}?", power.verb());
-            if let Some((_, win)) = rt.windows().first().copied() {
-                self.give_keyboard(win, power.verb());
-            }
-            self.asking = Some((rt, false));
         } else {
             // Without the question there is no going on: nothing is turned off unasked.
             say!("couldn't ask before {}.", power.verb());
+        }
+    }
+
+    /// Opens `question`'s window and gives it the keyboard. Answers whether it opened.
+    fn open_question(&mut self, question: Confirm) -> bool {
+        let mut rt = Runtime::new(question, confirm::settings());
+        if !rt.open(&mut self.conn) {
+            return false;
+        }
+        if let Some((_, win)) = rt.windows().first().copied() {
+            let title = rt.app().title();
+            self.give_keyboard(win, &title);
+        }
+        self.asking = Some((rt, false));
+        true
+    }
+
+    // ---- Where the files are kept (note 0030, section 8) --------------------------------
+
+    /// Asks the users service to signal [`SYSTEM_CHANGED`] when where the files are kept
+    /// changes.
+    fn watch_system(&mut self) {
+        let Some(u) = &self.users else { return };
+        let r = self
+            .conn
+            .notifier_to_send()
+            .map_err(|e| alloc::format!("{e:?}"))
+            .and_then(|n| u.watch_system(n, SYSTEM_CHANGED).map_err(|e| alloc::format!("{e}")));
+        if let Err(e) = r {
+            say!("can't watch the system disk: {e}");
+        }
+    }
+
+    /// Shows a notice if the start-up disk was taken out, or two disks look like it: over
+    /// everything, in place of any question, offering Restart.
+    fn check_system(&mut self) {
+        let Some(u) = &self.users else { return };
+        let notice = match u.system() {
+            Ok(users::SystemState::SystemDiskGone) => Notice::DiskRemoved,
+            Ok(users::SystemState::TwoBootDisks) => Notice::TwoBootDisks,
+            Ok(_) => return,
+            Err(e) => {
+                say!("asking where the files are kept: {e}");
+                return;
+            }
+        };
+        if self.noticed == Some(notice) {
+            return;
+        }
+        self.show_notice(notice);
+    }
+
+    fn show_notice(&mut self, notice: Notice) {
+        if let Some((rt, _)) = self.asking.take() {
+            for (_, win) in rt.windows() {
+                let _ = self.conn.destroy(win);
+            }
+        }
+        self.close_menu();
+        self.noticed = Some(notice);
+        let title = Confirm::notice(notice).title();
+        if self.open_question(Confirm::notice(notice)) {
+            say!("notice: {title}");
+        } else {
+            say!("couldn't show the notice: {title}");
         }
     }
 
@@ -702,9 +771,15 @@ impl Desktop {
                 let _ = self.conn.destroy(win);
             }
             let power = rt.app().power();
+            let notice = rt.app().notice_of();
             match rt.app().answer() {
                 Some(true) => self.power(power == Power::Restart),
                 Some(false) => {}
+                // With the start-up disk gone there is nothing to do but restart: closed, the
+                // notice comes back.
+                None if notice == Some(Notice::DiskRemoved) => {
+                    self.show_notice(Notice::DiskRemoved)
+                }
                 None => say!("{} cancelled", power.verb().to_lowercase()),
             }
         }
@@ -1227,6 +1302,7 @@ impl Desktop {
                 // Sizes may have changed: everything is drawn again as it is configured.
             }
             Event::Timer(CLOCK) => self.tick(),
+            Event::Notified(bits) if bits & SYSTEM_CHANGED != 0 => self.check_system(),
             Event::Disconnected => {
                 say!("the display server has gone.");
                 *code = 3;

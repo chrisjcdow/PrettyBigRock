@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! Asking before turning the computer off or restarting it
-//! (docs/design/0024-the-session-desktop.md, section 7, and its Changes).
+//! (docs/design/0024-the-session-desktop.md, section 7, and its Changes), and saying that the
+//! computer must be restarted because of its disks (docs/design/0030-usb-devices-and-disks.md,
+//! section 8; docs/design/0031-stick-tests-and-stages.md, section 2).
 //!
 //! Both stop every app, so anything not saved in one is lost: the start menu's Shut down and
 //! Restart open this small window first, and only its button goes on. It is a sandstone app
@@ -50,6 +52,38 @@ impl Power {
     }
 }
 
+/// Something about the disks that needs a restart to put right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The disk PrettyBigRock started from was taken out: nothing more can be saved. There is
+    /// no going on without a restart, so the window has only Restart, and comes back if closed.
+    DiskRemoved,
+    /// Two disks look like the one PrettyBigRock started from, so files are kept in memory.
+    TwoBootDisks,
+}
+
+impl Notice {
+    fn heading(self) -> &'static str {
+        match self {
+            Notice::DiskRemoved => "The start-up disk was removed",
+            Notice::TwoBootDisks => "Two start-up disks",
+        }
+    }
+
+    fn explanation(self) -> &'static str {
+        match self {
+            Notice::DiskRemoved => {
+                "The disk PrettyBigRock started from was removed, so nothing more can be \
+                 saved. Put it back, then restart."
+            }
+            Notice::TwoBootDisks => {
+                "Two disks look like the one PrettyBigRock started from, so neither is being \
+                 used for your files. Take out the one you didn't start from, then restart."
+            }
+        }
+    }
+}
+
 /// What the window's buttons send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -67,6 +101,8 @@ pub fn settings() -> Settings {
 /// The question, and the answer once given.
 pub struct Confirm {
     power: Power,
+    /// Said instead of asking about `power` (which is then `Restart`).
+    notice: Option<Notice>,
     answer: Option<bool>,
     log: Vec<String>,
 }
@@ -74,12 +110,22 @@ pub struct Confirm {
 impl Confirm {
     /// Asks about `power`.
     pub fn new(power: Power) -> Confirm {
-        Confirm { power, answer: None, log: Vec::new() }
+        Confirm { power, notice: None, answer: None, log: Vec::new() }
     }
 
-    /// What it asks about.
+    /// Says `notice`, offering Restart.
+    pub fn notice(notice: Notice) -> Confirm {
+        Confirm { power: Power::Restart, notice: Some(notice), answer: None, log: Vec::new() }
+    }
+
+    /// What it asks about: what its button that goes on does.
     pub fn power(&self) -> Power {
         self.power
+    }
+
+    /// What it says, if it is a notice.
+    pub fn notice_of(&self) -> Option<Notice> {
+        self.notice
     }
 
     /// `Some(true)` once the user chose to go on, `Some(false)` once they chose not to; `None`
@@ -96,30 +142,35 @@ impl App for Confirm {
     fn view(&self) -> Element<'_, Message> {
         let t = Theme::STANDARD;
         let verb = self.power.verb();
-        let buttons = Row::new()
-            .spacing(8)
-            .width(Length::Fill)
-            .push(Stretch::new())
-            .push(Button::new("Cancel").on_press(Message::No).cancel().width(Length::Fixed(96)))
-            .push(
-                Button::new(verb)
-                    .on_press(Message::Yes)
-                    .default()
-                    .width(Length::Fixed(96))
-                    .id("yes"),
-            );
+        let mut buttons = Row::new().spacing(8).width(Length::Fill).push(Stretch::new());
+        // A removed start-up disk leaves nothing to cancel to.
+        if self.notice != Some(Notice::DiskRemoved) {
+            let no = if self.notice.is_some() { "Not now" } else { "Cancel" };
+            buttons = buttons
+                .push(Button::new(no).on_press(Message::No).cancel().width(Length::Fixed(96)));
+        }
+        let buttons = buttons.push(
+            Button::new(verb).on_press(Message::Yes).default().width(Length::Fixed(96)).id("yes"),
+        );
+        let (heading, explanation) = match self.notice {
+            Some(n) => (String::from(n.heading()), n.explanation()),
+            None => (alloc::format!("{verb}?"), self.power.explanation()),
+        };
         Column::new()
             .padding(16)
             .spacing(10)
-            .push(Label::new(&alloc::format!("{verb}?")).style(t.heading).colour(t.strong))
-            .push(Label::new(self.power.explanation()).wrap().max_width(360))
+            .push(Label::new(&heading).style(t.heading).colour(t.strong))
+            .push(Label::new(explanation).wrap().max_width(360))
             .push(Space::new(0, 4))
             .push(buttons)
             .into()
     }
 
     fn title(&self) -> String {
-        String::from(self.power.verb())
+        match self.notice {
+            Some(n) => String::from(n.heading()),
+            None => String::from(self.power.verb()),
+        }
     }
 
     fn start(&mut self, cx: &mut Context<'_, Message>) {
