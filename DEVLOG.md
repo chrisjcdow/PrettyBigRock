@@ -1633,3 +1633,4 @@ Then, on Chris's go-ahead: a write to a disk taken away now fails with `Gone` ra
 servers pass it on through a flag their disk sets); the Roxy-like desktop boot pulls its only
 keyboard out and plugs it back, and plugs a FAT32 stick in after login, which `/Volumes` and
 the file picker then show. Both Roxy-like boots passed locally under KVM.
+Stress 46395317869 on the final commit: all 30 runs passed. **Stage 6 is done.**

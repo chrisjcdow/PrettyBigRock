@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 30 November 2026 (M7 stage 6 built). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -150,7 +150,7 @@ stage 4's); every boot passed locally:
 
 **Stage 6 (USB storage and disks that come and go, note 0030, sections 3, 5, 7, 8), 30
 November**, built; every x86-64 boot passed locally under KVM, and CI passed on `fdf5b25`
-(after `fdf5b25` made the driver test wait for the stick under emulation); Stress to come:
+(after `fdf5b25` made the driver test wait for the stick under emulation), and Stress 46395317869 (30 runs) passed on `f71b531`'s successor. **Stage 6 is done**:
 - `e180b67`, `c8e388d` `drivers/usb-storage` (by Sonnet, reviewed): bulk-only and SCSI as a
   host-tested library (41 tests);
 - `3402127` `lib/partition`: identities (`rockfs`, `fat`), `BootDisk` with `TwoFound`,
@@ -172,7 +172,7 @@ trusted app leaves what it opened (note 0030's open questions; accepted for M7, 
 review). Two sticks holding the boot partition are tested on the host only (Chris agreed). CI passed on
 `f71b531`.
 
-**Next**: Stress for stage 6, then a Roxy visit (note 0031, section 4: the desktop from
+**Next**: a Roxy visit (note 0031, section 4: the desktop from
 the stick with its files on it, a file saved across a restart, a second stick plugged in,
 written and pulled out, the system stick pulled out), together with the visits waiting for the
 serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
