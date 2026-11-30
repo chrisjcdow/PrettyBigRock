@@ -149,8 +149,9 @@ stage 4's); every boot passed locally:
   input only, and ARM64 EL1's tablet the USB one.
 
 **Stage 6 (USB storage and disks that come and go, note 0030, sections 3, 5, 7, 8), 30
-November**, built; every x86-64 boot passed locally under KVM, and CI passed on `fdf5b25`
-(after `fdf5b25` made the driver test wait for the stick under emulation), and Stress 46395317869 (30 runs) passed on `f71b531`'s successor. **Stage 6 is done**:
+November**, done: every x86-64 boot passed locally under KVM; CI passed on `fdf5b25` (which
+made the driver test wait for the stick under emulation) and on `f71b531` (the follow-ups);
+Stress 46395317869 (30 runs) passed on the final commit:
 - `e180b67`, `c8e388d` `drivers/usb-storage` (by Sonnet, reviewed): bulk-only and SCSI as a
   host-tested library (41 tests);
 - `3402127` `lib/partition`: identities (`rockfs`, `fat`), `BootDisk` with `TwoFound`,
