@@ -188,6 +188,8 @@ fn take(start: &mut granite::Start, r: u32, what: &str) -> Result<Handle, String
 
 fn run(start: &mut granite::Start) -> Result<(), String> {
     let selftest = start.args().split_whitespace().any(|w| w == "selftest");
+    // `logscreen`: the screen stays the kernel log's (see the root program).
+    let log_screen = start.args().split_whitespace().any(|w| w == "logscreen");
     let archive_mem = Memory(take(start, role::ARCHIVE, "the start-up archive")?);
     let memory = DeviceMemory(take(start, role::DEVICE_MEMORY, "device memory")?);
     let machine_mem = Memory(take(start, role::MACHINE, "the machine description")?);
@@ -402,7 +404,9 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         display_memory.iter().any(|&(base, size)| s.inside(base, size))
     };
     if let Some(screen) = machine.screens.first() {
-        if owned(screen) {
+        if log_screen {
+            granite::println!("devmgr: framebuffer: left to the kernel's log (logscreen).");
+        } else if owned(screen) {
             granite::println!(
                 "devmgr: framebuffer: the firmware's screen belongs to a device with its own \
                  display driver."

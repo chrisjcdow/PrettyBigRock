@@ -11,6 +11,10 @@
 //! The desktop is the default: the display server is started, unless `text` is on the command
 //! line, which starts the console instead (docs/design/0024-the-session-desktop.md, section 1:
 //! for recovery, or a machine whose screen the display server can't use yet).
+//!
+//! `logscreen` leaves the screen to the kernel's log: no display server, console, framebuffer
+//! driver or users service is started, so every program's log stays in sight. It is for a real
+//! machine with no serial port to read the log from (Roxy before its COM2 cable, note 0031).
 
 #![no_std]
 #![no_main]
@@ -83,13 +87,27 @@ fn main(mut start: granite::Start) -> i32 {
         return selftest::run(&archive, archive_mem.0.raw(), &mut start);
     }
     let text = start.args().split_whitespace().any(|w| w == "text");
+    let log_screen = start.args().split_whitespace().any(|w| w == "logscreen");
     granite::println!(
         "The root program is running, with {} files in the start-up archive{}.",
         archive.count(),
-        if text { ", in text mode" } else { "" }
+        if log_screen {
+            ", leaving the screen to the log"
+        } else if text {
+            ", in text mode"
+        } else {
+            ""
+        }
     );
     let test = start.args().split_whitespace().any(|w| w == "desktoptest");
-    let sup = match start_system(&archive, archive_mem.0.raw(), &start, text, test) {
+    let screen = if log_screen {
+        Screen::Log
+    } else if text {
+        Screen::Text
+    } else {
+        Screen::Desktop
+    };
+    let sup = match start_system(&archive, archive_mem.0.raw(), &start, screen, test) {
         Ok(s) => s,
         Err(e) => {
             granite::println!("The root program can't supervise: {e}");
@@ -97,7 +115,7 @@ fn main(mut start: granite::Start) -> i32 {
         }
     };
     if test {
-        return desktoptest::run(&sup, text);
+        return desktoptest::run(&sup, screen == Screen::Text);
     }
     drop(sup);
     // Wait for ever.
@@ -109,6 +127,18 @@ fn main(mut start: granite::Start) -> i32 {
     0
 }
 
+/// What the screen shows: the desktop (the display server), the console (`text`), or the
+/// kernel's log alone (`logscreen`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// The display server and the desktop (the default).
+    Desktop,
+    /// The text console (`text`).
+    Text,
+    /// Nothing but the kernel's log (`logscreen`).
+    Log,
+}
+
 /// Starts the system services, in the order they need each other (note 0018, section 1; note
 /// 0024, section 1): the display server, or the console in text mode. Each finds the ones it
 /// uses through the supervisor, which starts them again if they end. In the desktop boot
@@ -118,7 +148,7 @@ pub fn start_system(
     archive: &Archive<'static>,
     archive_mem: u32,
     start: &granite::Start,
-    text: bool,
+    screen: Screen,
     test: bool,
 ) -> Result<supervisor::Supervisor, alloc::string::String> {
     use supervisor::Kind;
@@ -130,13 +160,16 @@ pub fn start_system(
     if test {
         sup.set_fallback_args("selftest");
     }
+    let text = screen == Screen::Text;
+    let log = screen == Screen::Log;
     let screen = if text { Kind::Console } else { Kind::Display };
     let (describe, users) = if test { ("describe", "desktoptest") } else { ("", "") };
     for (kind, args) in [
         // The ACPI service first: the device manager asks it which legacy devices there are
         // and how PCI interrupt pins are wired (note 0028, section 7).
         (Kind::Acpi, ""),
-        (Kind::Devmgr, ""),
+        // (`logscreen` keeps the framebuffer driver from taking the screen from the log.)
+        (Kind::Devmgr, if log { "logscreen" } else { "" }),
         (Kind::Storage, ""),
         (Kind::Input, ""),
         // (The console mirrors the screen to the serial port in the test, for the runner.)
@@ -153,6 +186,9 @@ pub fn start_system(
         (Kind::Power, ""),
         (Kind::Users, users),
     ] {
+        if log && matches!(kind, Kind::Display | Kind::Console | Kind::Users) {
+            continue;
+        }
         if let Err(e) = sup.start(kind, args) {
             granite::println!("The root program can't start {}: {e}", kind.program());
         }
