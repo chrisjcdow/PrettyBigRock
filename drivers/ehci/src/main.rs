@@ -182,6 +182,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         controls: BTreeMap::new(),
         failed: Vec::new(),
         gone: Vec::new(),
+        faults_logged: 0,
     };
     d.with_bus(|b, t| b.start(now_ms(), t));
     let own = d
@@ -245,7 +246,12 @@ struct Ehci {
     failed: Vec<(u64, Outcome)>,
     /// Transfers ended because their device went.
     gone: Vec<u64>,
+    /// How many class transfers' bus failures have been logged (at most `MAX_FAULTS_LOGGED`).
+    faults_logged: u32,
 }
+
+/// The most class transfers' bus failures logged, so that a failing device doesn't fill the log.
+const MAX_FAULTS_LOGGED: u32 = 16;
 
 /// The bus logic's view of the controller.
 struct Port<'a> {
@@ -315,6 +321,21 @@ impl Ehci {
             return;
         }
         if let Some((badge, endpoint, p)) = self.class.remove(&d.id) {
+            // A class driver hears only "device error"; the log says how the bus failed, for
+            // the first few (a real machine with no serial port shows only its screen).
+            if let Some((token, qtd, asked)) = d.fault
+                && self.faults_logged < MAX_FAULTS_LOGGED
+            {
+                self.faults_logged += 1;
+                let path = self.badges.get(&badge).and_then(|c| self.interfaces.get(c));
+                granite::println!(
+                    "ehci: {}: endpoint {endpoint:#04x}: {:?} at qTD {qtd} of {} bytes, \
+                     token {token:#010x}.",
+                    path.map_or("?", |i| i.path.as_str()),
+                    d.outcome,
+                    asked
+                );
+            }
             // A split bulk transfer that failed leaves the translator's buffer to be cleared.
             if d.outcome != Outcome::Done
                 && let (Pending::BulkIn(_) | Pending::BulkOut(_), Some(&child)) =

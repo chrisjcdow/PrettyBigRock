@@ -255,7 +255,7 @@ mod program {
         }
         host.set_timeout_ms(RECONNECT_MS);
 
-        let mut storage = Storage { disk, transport, host, serial, dead: false };
+        let mut storage = Storage { disk, transport, host, serial, dead: false, logged: 0 };
         serve(&service, block::REQUEST_BUFFER, &mut storage)
     }
 
@@ -278,7 +278,13 @@ mod program {
         /// The device has gone: the device manager could not give the interface again. Every
         /// request is answered `Gone` until it stops the driver.
         dead: bool,
+        /// How many failed requests have been logged; only the first few are, so that a
+        /// broken device doesn't fill the log.
+        logged: u32,
     }
+
+    /// The most failed requests logged.
+    const MAX_LOGGED: u32 = 16;
 
     impl Storage {
         /// Runs a request on the disk. If it finds the connection lost (the host driver
@@ -308,6 +314,26 @@ mod program {
                 }
             }
             op(&mut self.disk, &mut self.transport)
+        }
+    }
+
+    impl Storage {
+        /// Logs a failed request, with the step that failed and how (`Disk::fault`): without
+        /// a serial port, the screen's log is all a real machine shows. A request on a device
+        /// that has gone isn't logged: that is expected, and already said once.
+        fn log_failure<T>(&mut self, r: &Result<T, Error>, what: impl FnOnce() -> String) {
+            match r {
+                Err(Error::Gone) | Ok(_) => {}
+                Err(e) if self.logged < MAX_LOGGED => {
+                    self.logged += 1;
+                    granite::println!(
+                        "usb-storage: {} failed: {e:?}: {}.",
+                        what(),
+                        self.disk.fault()
+                    );
+                }
+                Err(_) => {}
+            }
         }
     }
 
@@ -346,21 +372,27 @@ mod program {
         }
 
         fn read(&mut self, sector: u64, count: u32, reply: block::read::Reply) {
-            answered(match self.request(|d, t| d.read(t, sector, count)) {
+            let r = self.request(|d, t| d.read(t, sector, count));
+            self.log_failure(&r, || alloc::format!("read of {count} sectors at {sector}"));
+            answered(match r {
                 Ok(data) => reply.ok(&data),
                 Err(e) => reply.err(block_error(e)),
             });
         }
 
         fn write(&mut self, sector: u64, data: Vec<u8>, reply: block::write::Reply) {
-            answered(match self.request(|d, t| d.write(t, sector, &data)) {
+            let r = self.request(|d, t| d.write(t, sector, &data));
+            self.log_failure(&r, || alloc::format!("write of {} bytes at {sector}", data.len()));
+            answered(match r {
                 Ok(()) => reply.ok(),
                 Err(e) => reply.err(block_error(e)),
             });
         }
 
         fn flush(&mut self, reply: block::flush::Reply) {
-            answered(match self.request(|d, t| d.flush(t)) {
+            let r = self.request(|d, t| d.flush(t));
+            self.log_failure(&r, || String::from("flush"));
+            answered(match r {
                 Ok(()) => reply.ok(),
                 Err(e) => reply.err(block_error(e)),
             });

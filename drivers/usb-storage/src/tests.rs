@@ -542,6 +542,10 @@ fn a_bad_status_twice_is_a_device_error_and_the_disk_recovers() {
         let (mut stick, mut disk) = started(100);
         stick.spoil = Some((spoil, 2));
         assert_eq!(disk.read(&mut stick, 5, 1), Err(Error::DeviceError), "{spoil:?}");
+        // The fault says the status wasn't understood, and that it was tried twice.
+        let fault = disk.fault();
+        assert!(fault.starts_with("status"), "{spoil:?}: {fault}");
+        assert!(fault.ends_with("(twice, with reset recovery between)"), "{spoil:?}: {fault}");
         // Reset recovery after each failed try, so the device is left in order.
         assert_eq!(stick.resets, 2, "{spoil:?}");
         disk.read(&mut stick, 5, 1).unwrap_or_else(|e| panic!("{spoil:?}: later read: {e:?}"));
@@ -587,6 +591,7 @@ fn a_stall_in_the_data_step_with_a_medium_error_fails_the_read() {
     // Sense key 3: medium error.
     stick.stall_data = Some((3, 0x11));
     assert_eq!(disk.read(&mut stick, 2, 1), Err(Error::DeviceError));
+    assert!(disk.fault().starts_with("failed; sense [70, 00, 03,"), "{}", disk.fault());
     assert_eq!(stick.resets, 0);
     assert!(!stick.halted_in);
     disk.read(&mut stick, 2, 1).expect("the next read is fine");
@@ -818,6 +823,7 @@ fn a_command_that_times_out_is_reset_recovery_and_then_a_device_error() {
     stick.time_out = true;
     let before = stick.clock;
     assert_eq!(disk.read(&mut stick, 0, 1), Err(Error::DeviceError));
+    assert!(disk.fault().contains("TimedOut"), "{}", disk.fault());
     assert!(stick.clock - before >= 30_000);
     stick.time_out = false;
     disk.read(&mut stick, 0, 1).expect("later read");
@@ -858,6 +864,7 @@ fn a_short_read_is_not_taken_for_a_whole_one() {
     let mut short = Short(Stick::new(100));
     let mut disk = Disk::start(&mut short, EP).expect("starts");
     assert_eq!(disk.read(&mut short, 0, 1), Err(Error::DeviceError));
+    assert!(disk.fault().starts_with("passed, but 256 of 512 bytes moved"), "{}", disk.fault());
     assert_eq!(short.0.resets, 2);
 }
 

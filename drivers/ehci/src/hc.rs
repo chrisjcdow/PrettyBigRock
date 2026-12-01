@@ -72,7 +72,14 @@ pub struct Done {
     pub data: Vec<u8>,
     /// How many bytes an OUT transfer sent.
     pub sent: usize,
+    /// For a transfer that failed on the bus: the failing qTD's token as the controller left
+    /// it, which of the transfer's qTDs it was, and how many bytes it was asked to move. It is
+    /// for the log: a real machine's failures need more than "device error" to be understood.
+    pub fault: Option<QtdFault>,
 }
+
+/// A failed qTD: its token, its place in the transfer, and the bytes it was asked to move.
+pub type QtdFault = (u32, usize, usize);
 
 /// Why a transfer couldn't be started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,7 +647,7 @@ impl<R: Registers> Hc<R> {
         for id in ids {
             let Some(t) = self.transfers.get(&id) else { continue };
             match self.state(t) {
-                Some((outcome, moved)) => {
+                Some((outcome, moved, fault)) => {
                     let mut data = Vec::new();
                     if t.input && outcome == Outcome::Done {
                         data = vec![0u8; moved];
@@ -650,11 +657,18 @@ impl<R: Registers> Hc<R> {
                     }
                     let sent = if t.input { 0 } else { moved };
                     self.finish(id);
-                    done.push(Done { id, outcome, data, sent });
+                    done.push(Done { id, outcome, data, sent, fault });
                 }
                 None if t.deadline.is_some_and(|d| d <= now_ms) => {
                     self.cancel(id);
-                    done.push(Done { id, outcome: Outcome::TimedOut, data: Vec::new(), sent: 0 });
+                    let timed_out = Outcome::TimedOut;
+                    done.push(Done {
+                        id,
+                        outcome: timed_out,
+                        data: Vec::new(),
+                        sent: 0,
+                        fault: None,
+                    });
                 }
                 None => {}
             }
@@ -662,11 +676,13 @@ impl<R: Registers> Hc<R> {
         done
     }
 
-    /// How transfer `t` has ended, with how many data bytes it moved; `None` while under way.
-    fn state(&self, t: &Transfer) -> Option<(Outcome, usize)> {
+    /// How transfer `t` has ended, with how many data bytes it moved and, if it failed on the
+    /// bus, the failing qTD (see [`Done::fault`]); `None` while under way.
+    fn state(&self, t: &Transfer) -> Option<(Outcome, usize, Option<QtdFault>)> {
         let mut moved = 0;
         for (i, &(s, asked, _)) in t.qtds.iter().enumerate() {
             let token = self.dma.read32(slot_at(s) + 8);
+            let fault = Some((token, i, asked));
             match ehci::finished(token, asked) {
                 Finished::Active => return None,
                 Finished::Done { left } => {
@@ -678,25 +694,29 @@ impl<R: Registers> Hc<R> {
                             if t.control {
                                 // Control: wait for the status stage, the last.
                                 let status = t.qtds[t.qtds.len() - 1].0;
-                                return match ehci::finished(self.dma.read32(slot_at(status) + 8), 0)
-                                {
+                                let token = self.dma.read32(slot_at(status) + 8);
+                                return match ehci::finished(token, 0) {
                                     Finished::Active => None,
-                                    Finished::Done { .. } => Some((Outcome::Done, moved)),
-                                    Finished::Stalled => Some((Outcome::Stalled, moved)),
-                                    _ => Some((Outcome::DeviceError, moved)),
+                                    Finished::Done { .. } => Some((Outcome::Done, moved, None)),
+                                    Finished::Stalled => Some((Outcome::Stalled, moved, None)),
+                                    _ => Some((
+                                        Outcome::DeviceError,
+                                        moved,
+                                        Some((token, t.qtds.len() - 1, 0)),
+                                    )),
                                 };
                             }
-                            return Some((Outcome::Done, moved));
+                            return Some((Outcome::Done, moved, None));
                         }
                     }
                 }
-                Finished::Stalled => return Some((Outcome::Stalled, moved)),
+                Finished::Stalled => return Some((Outcome::Stalled, moved, None)),
                 Finished::Babble | Finished::BusError | Finished::BufferError => {
-                    return Some((Outcome::DeviceError, moved));
+                    return Some((Outcome::DeviceError, moved, fault));
                 }
             }
         }
-        Some((Outcome::Done, moved))
+        Some((Outcome::Done, moved, None))
     }
 
     /// A transfer has finished: its memory is freed (all but what the queue head's overlay may

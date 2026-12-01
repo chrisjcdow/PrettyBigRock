@@ -365,6 +365,9 @@ pub struct Disk {
     product: String,
     /// How many logical units the device said it has.
     luns: u32,
+    /// What went wrong last, step by step, in words: the errors `pbr.block` answers with are
+    /// broad, and a real device's log needs to say which step failed and how.
+    fault: String,
 }
 
 impl Disk {
@@ -379,6 +382,7 @@ impl Disk {
             tag: 0,
             gone: false,
             needs_reset: false,
+            fault: String::new(),
             sectors: 0,
             read_only: false,
             removable: false,
@@ -537,6 +541,11 @@ impl Disk {
         }
     }
 
+    /// What went wrong with the last request that failed, in words (empty if none has).
+    pub fn fault(&self) -> &str {
+        &self.fault
+    }
+
     /// Reads `count` sectors (at most 128, so at most 64 KiB) from `sector`.
     pub fn read<U: Usb>(&mut self, usb: &mut U, sector: u64, count: u32) -> Result<Vec<u8>, Error> {
         if self.gone {
@@ -635,6 +644,10 @@ impl Disk {
             Status::Failed => {
                 let ask = [op::REQUEST_SENSE, 0, 0, 0, 18, 0];
                 let sense = self.run(usb, &ask, &Data::In { len: 18, exact: false })?;
+                self.fault = match sense.status {
+                    Status::Passed => format!("failed; sense {:02x?}", sense.data),
+                    Status::Failed => String::from("failed; its sense can't be read"),
+                };
                 Ok(Err(match sense.status {
                     Status::Passed => classify_sense(&sense.data),
                     // Can't even say why it failed.
@@ -664,6 +677,7 @@ impl Disk {
                 Err(Fault::Phase) => self.recover(usb)?,
             }
         }
+        self.fault.push_str(" (twice, with reset recovery between)");
         Err(Error::DeviceError)
     }
 
@@ -689,6 +703,12 @@ impl Disk {
     fn budget<U: Usb>(usb: &mut U, deadline: u64) -> Result<u32, Fault> {
         let left = deadline.saturating_sub(usb.now_ms());
         if left == 0 { Err(Fault::Phase) } else { Ok(u32::try_from(left).unwrap_or(u32::MAX)) }
+    }
+
+    /// Notes which step of a transfer went wrong, and passes the fault on.
+    fn step(&mut self, what: String, fault: Fault) -> Fault {
+        self.fault = what;
+        fault
     }
 
     /// One try of a command on the wire: command block, data, status.
@@ -722,8 +742,12 @@ impl Disk {
         let limit = Self::budget(usb, deadline)?;
         match usb.bulk_out(self.ep.bulk_out, &cbw, limit) {
             Ok(n) if n as usize == CBW_LEN => {}
-            Ok(_) => return Err(Fault::Phase),
-            Err(f) => return Err(f.into()),
+            Ok(n) => {
+                return Err(
+                    self.step(format!("command block: {n} of 31 bytes taken"), Fault::Phase)
+                );
+            }
+            Err(f) => return Err(self.step(format!("command block: {f:?}"), f.into())),
         }
 
         // 2. The data. A stall in this step needs only `clear_halt` on that endpoint; the
@@ -736,11 +760,16 @@ impl Disk {
                 match usb.bulk_in(self.ep.bulk_in, *len, limit) {
                     Ok(d) if d.len() as u64 <= u64::from(*len) => received = d,
                     // More than was asked for: the device is lying.
-                    Ok(_) => return Err(Fault::Phase),
+                    Ok(d) => {
+                        let what = format!("data in: {} bytes for {len}", d.len());
+                        return Err(self.step(what, Fault::Phase));
+                    }
                     Err(UsbFail::Stalled) => {
                         usb.clear_halt(self.ep.bulk_in).map_err(Fault::from)?;
                     }
-                    Err(f) => return Err(f.into()),
+                    Err(f) => {
+                        return Err(self.step(format!("data in ({len} bytes): {f:?}"), f.into()));
+                    }
                 }
             }
             Data::Out(d) => {
@@ -750,7 +779,10 @@ impl Disk {
                     Err(UsbFail::Stalled) => {
                         usb.clear_halt(self.ep.bulk_out).map_err(Fault::from)?;
                     }
-                    Err(f) => return Err(f.into()),
+                    Err(f) => {
+                        let what = format!("data out ({} bytes): {f:?}", d.len());
+                        return Err(self.step(what, f.into()));
+                    }
                 }
             }
         }
@@ -764,8 +796,14 @@ impl Disk {
                 usb.bulk_in(self.ep.bulk_in, CSW_LEN as u32, limit)
             }
             other => other,
-        }
-        .map_err(Fault::from)?;
+        };
+        let csw = match csw {
+            Ok(c) => c,
+            Err(f) => {
+                let what = format!("status, after {} bytes of data: {f:?}", received.len());
+                return Err(self.step(what, f.into()));
+            }
+        };
         // Everything in it is checked: the length, the signature, that it answers this
         // command, a residue no bigger than the data promised, and a status we know.
         let (Some(sig), Some(csw_tag), Some(residue)) =
@@ -779,7 +817,8 @@ impl Disk {
             || le(csw_tag) != tag
             || le(residue) > length
         {
-            return Err(Fault::Phase);
+            let what = format!("status not understood: {csw:02x?} (tag {tag})");
+            return Err(self.step(what, Fault::Phase));
         }
         let residue = le(residue);
         match csw[12] {
@@ -791,13 +830,17 @@ impl Disk {
                     _ => true,
                 };
                 if !whole {
-                    return Err(Fault::Phase);
+                    let what = format!(
+                        "passed, but {} of {length} bytes moved (residue {residue})",
+                        received.len()
+                    );
+                    return Err(self.step(what, Fault::Phase));
                 }
                 Ok(Done { status: Status::Passed, data: received })
             }
             CSW_FAILED => Ok(Done { status: Status::Failed, data: received }),
             // 2 (phase error) and anything else.
-            _ => Err(Fault::Phase),
+            s => Err(self.step(format!("status {s} (residue {residue})"), Fault::Phase)),
         }
     }
 }
