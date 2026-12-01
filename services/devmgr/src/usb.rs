@@ -214,10 +214,14 @@ fn added(
         subclass: i.subclass,
         protocol: i.protocol,
     };
-    let manifests: Vec<_> = drivers.iter().map(|d| d.manifest.clone()).collect();
-    // Test drivers only in self-test runs.
-    let chosen = choose(&manifests, &target)
-        .filter(|&d| selftest || drivers[d].manifest.class != Class::Test);
+    // Test drivers only in self-test runs. They are left out *before* choosing: a test driver
+    // that fits better (the self-test's one names boot mice, class 3:1:2) must not hide the
+    // real driver that also fits, which happened to a wireless mouse on Roxy.
+    let candidates: Vec<usize> = (0..drivers.len())
+        .filter(|&d| selftest || drivers[d].manifest.class != Class::Test)
+        .collect();
+    let manifests: Vec<_> = candidates.iter().map(|&d| drivers[d].manifest.clone()).collect();
+    let chosen = choose(&manifests, &target).map(|i| candidates[i]);
     let product = clip(String::from(format!("{} {}", i.maker, i.name).trim()), crate::MAX_PATH);
     let id = REGISTRY.lock().new_usb_id();
     let label = format!("{:04x}:{:04x}", i.vendor, i.product);
