@@ -274,7 +274,8 @@ enum Sense {
     Retry,
     /// "Data protect": the medium is write-protected.
     DataProtect,
-    /// "Illegal request" because the command or a field in it is not known.
+    /// "Illegal request": the device refuses the command as it was asked, whatever the
+    /// reason it gives (an unknown command, a field in the command block or its parameters).
     Invalid,
     /// Anything else: a medium or hardware error.
     Other,
@@ -292,9 +293,11 @@ fn classify_sense(sense: &[u8]) -> Sense {
         // 2: not ready. 6: unit attention.
         (Some(2 | 6), _) => Sense::Retry,
         (Some(7), _) => Sense::DataProtect,
-        // 5: illegal request; additional sense code 0x20 is "invalid command operation code"
-        // and 0x24 "invalid field in CDB".
-        (Some(5), Some(0x20 | 0x24)) => Sense::Invalid,
+        // 5: illegal request, whatever the additional sense code: 0x20 is "invalid command
+        // operation code" and 0x24 "invalid field in CDB", but a stick on Roxy answers
+        // `SYNCHRONIZE CACHE` with 0x26, "invalid field in parameter list". Linux, too, takes
+        // any illegal request to that command as a device with no cache to flush.
+        (Some(5), _) => Sense::Invalid,
         _ => Sense::Other,
     }
 }

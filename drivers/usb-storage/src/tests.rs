@@ -50,8 +50,8 @@ struct Stick {
     mode_byte: Option<u8>,
     /// `None`: GET_MAX_LUN stalls.
     max_lun: Option<u8>,
-    /// SYNCHRONIZE CACHE is "invalid command operation code".
-    no_sync: bool,
+    /// SYNCHRONIZE CACHE is an illegal request, with this additional sense code.
+    no_sync: Option<u8>,
     /// The disk: sparse, sectors never written are zero.
     disk: BTreeMap<u64, [u8; 512]>,
 
@@ -102,7 +102,7 @@ impl Stick {
             last16: None,
             mode_byte: Some(0),
             max_lun: Some(0),
-            no_sync: false,
+            no_sync: None,
             disk: BTreeMap::new(),
             clock: 1_000,
             ready_at: 0,
@@ -227,8 +227,8 @@ impl Stick {
                 None => self.fail_with(5, 0x24),
             },
             op::SYNCHRONIZE_CACHE_10 => {
-                if self.no_sync {
-                    self.fail_with(5, 0x20);
+                if let Some(asc) = self.no_sync {
+                    self.fail_with(5, asc);
                 }
             }
             op::READ_10 | op::READ_16 => {
@@ -810,11 +810,23 @@ fn a_card_reader_with_slots_uses_the_first() {
 
 #[test]
 fn a_stick_that_does_not_know_synchronize_cache_flushes_fine() {
-    let mut stick = Stick::new(100);
-    stick.no_sync = true;
-    let mut disk = Disk::start(&mut stick, EP).expect("starts");
-    disk.flush(&mut stick).expect("flush");
-    assert_eq!(stick.resets, 0);
+    // 0x20: an unknown command; 0x24: a bad field in it; 0x26: a bad field in its parameters
+    // (Roxy's "Generic Flash Disk", 058f:6387, says this).
+    for asc in [0x20, 0x24, 0x26] {
+        let mut stick = Stick::new(100);
+        stick.no_sync = Some(asc);
+        let mut disk = Disk::start(&mut stick, EP).expect("starts");
+        disk.flush(&mut stick).unwrap_or_else(|e| panic!("{asc:#x}: {e:?}"));
+        assert_eq!(stick.resets, 0);
+    }
+}
+
+#[test]
+fn a_read_refused_as_an_illegal_request_fails() {
+    // Only a flush takes "illegal request" for success.
+    let (mut stick, mut disk) = started(100);
+    stick.stall_data = Some((5, 0x21));
+    assert_eq!(disk.read(&mut stick, 2, 1), Err(Error::DeviceError));
 }
 
 #[test]
@@ -892,7 +904,10 @@ fn sense_data_in_both_layouts_is_understood() {
     assert_eq!(classify_sense(&fixed(6, 0x28)), Sense::Retry);
     assert_eq!(classify_sense(&fixed(7, 0x27)), Sense::DataProtect);
     assert_eq!(classify_sense(&fixed(5, 0x20)), Sense::Invalid);
-    assert_eq!(classify_sense(&fixed(5, 0x21)), Sense::Other);
+    assert_eq!(classify_sense(&fixed(5, 0x26)), Sense::Invalid);
+    // Roxy's stick, word for word: fixed layout with the "valid" bit, key 5, code 0x26.
+    let roxy = [0xF0, 0, 5, 0, 0, 0, 0, 0x0A, 0, 0, 0, 0, 0x26, 0, 0, 0, 0, 0];
+    assert_eq!(classify_sense(&roxy), Sense::Invalid);
     assert_eq!(classify_sense(&fixed(3, 0x11)), Sense::Other);
     // The descriptor layout has the key in byte 1, the codes after it. The "valid" bit (0x80)
     // in byte 0 is ignored.
