@@ -74,6 +74,8 @@ const BOTTOM: i32 = 2;
 /// question asked before Shut down runs here as one ([`confirm`]), so the desktop's own timer
 /// is numbered far from them.
 const CLOCK: u32 = 0x4000_0000;
+/// How often the clock reads the time zone again, in seconds (see `Desktop::tick`).
+const ZONE_CHECK_S: u64 = 5;
 /// The bit the users service signals on this app's wake-up notification when where the files
 /// are kept changes (`pbr.users`' `watch_system`): the start-up disk taken out, say.
 const SYSTEM_CHANGED: u64 = 1 << 40;
@@ -301,7 +303,7 @@ impl Desktop {
             Err(e) => say!("whoami: {e}"),
         }
         if let Ok(list) = u.settings() {
-            if let Some(tz) = list.iter().find(|s| s.key == "timezone") {
+            if let Some(tz) = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE) {
                 self.timezone = pbr_manifest::settings::timezone_minutes(&tz.value).unwrap_or(0);
             }
             use pbr_manifest::settings::{WELCOME, WELCOME_DONE};
@@ -564,10 +566,23 @@ impl Desktop {
         }
     }
 
-    /// Redraws the clock, and sets the timer for the next minute.
+    /// Redraws the clock when the time it shows has changed, and sets the timer again: for
+    /// the next minute, or sooner (every `ZONE_CHECK_S`), because the time zone is read again
+    /// each time. `pbr.users` has no way to say a setting changed, so a `set timezone` in the
+    /// terminal shows on the clock within a few seconds this way.
     fn tick(&mut self) {
-        self.draw_panel();
-        let next = clock::until_next_minute(time::wall_seconds());
+        if let Some(u) = &self.users
+            && let Ok(list) = u.settings()
+        {
+            let tz = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE);
+            self.timezone =
+                tz.and_then(|s| pbr_manifest::settings::timezone_minutes(&s.value)).unwrap_or(0);
+        }
+        let (time, date) = clock::local(time::wall_seconds(), self.timezone);
+        if format!("{time} {date}") != self.clock_said {
+            self.draw_panel();
+        }
+        let next = clock::until_next_minute(time::wall_seconds()).min(ZONE_CHECK_S);
         self.conn.set_timer(CLOCK, time::after_ms(next * 1000));
     }
 
