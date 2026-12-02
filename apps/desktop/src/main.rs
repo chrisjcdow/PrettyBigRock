@@ -74,6 +74,9 @@ const BOTTOM: i32 = 2;
 /// question asked before Shut down runs here as one ([`confirm`]), so the desktop's own timer
 /// is numbered far from them.
 const CLOCK: u32 = 0x4000_0000;
+/// How soon after the start menu is closed by a press elsewhere a press on the start button
+/// counts as that same press (nanoseconds; the two arrive one after the other).
+const DISMISS_NS: u64 = 250_000_000;
 /// How often the clock reads the time zone again, in seconds (see `Desktop::tick`).
 const ZONE_CHECK_S: u64 = 5;
 /// The bit the users service signals on this app's wake-up notification when where the files
@@ -162,6 +165,10 @@ struct Desktop {
     /// The selected icon, and the last click on one: (which, when).
     selected: Option<usize>,
     last_click: Option<(usize, u64)>,
+    /// When the display server last closed the start menu because of a press elsewhere
+    /// (`time::now`). A press on the start button closes it that way first; without this, the
+    /// same press would then open it again.
+    menu_dismissed: Option<u64>,
     /// What the taskbar's clock last showed, as written to the log.
     clock_said: String,
 }
@@ -250,6 +257,7 @@ fn main(mut start: granite::Start) -> i32 {
         icons: Vec::new(),
         selected: None,
         last_click: None,
+        menu_dismissed: None,
         clock_said: String::new(),
     };
     d.who();
@@ -1237,7 +1245,14 @@ impl Desktop {
                 time: "",
                 date: "",
             };
+            // The press that just closed the menu (the display server closes a popup on a press
+            // outside it, before passing the press on) only closes it, as the Windows key does.
+            let dismissed = self
+                .menu_dismissed
+                .take()
+                .is_some_and(|t| time::now().saturating_sub(t) < DISMISS_NS);
             match bar.part_at(p.x, p.y) {
+                Some(Part::Start) if dismissed => {}
                 Some(Part::Start) => self.toggle_menu(p.serial),
                 Some(Part::Button(i)) => {
                     let Some(w) = self.windows.get(i) else { return };
@@ -1300,6 +1315,7 @@ impl Desktop {
             Event::CloseRequested { window } => {
                 if self.menu.as_ref().is_some_and(|m| m.win == window) {
                     self.close_menu();
+                    self.menu_dismissed = Some(time::now());
                 } else if self.wall_menu.as_ref().is_some_and(|m| m.win == window) {
                     self.close_wall_menu();
                 }

@@ -2152,6 +2152,35 @@ impl Run<'_> {
         {
             return Err("the start menu key reached Beta".into());
         }
+        // The start button does the same: a second click closes the menu. (The display server
+        // closes the popup on that press before the desktop hears it; the desktop must not
+        // take it for a press that opens the menu again, as it did on Roxy.)
+        let v = self.view("the taskbar", |v| v.window("Desktop \u{2014} Taskbar").is_some())?;
+        let bar = v.window("Desktop \u{2014} Taskbar").cloned().ok_or("no taskbar")?;
+        let empty = pbr_desktop::taskbar::Taskbar {
+            width: bar.width,
+            start_open: false,
+            buttons: &[],
+            time: "",
+            date: "",
+        };
+        let start = empty.start_rect();
+        let scale = bar.scale as i32;
+        let (x, y) = (
+            bar.x + (start.x + start.width / 2) * scale / 100,
+            bar.y + (start.y + start.height / 2) * scale / 100,
+        );
+        let opened = self.count("desktop: start menu open");
+        let closed = self.count("desktop: start menu closed");
+        self.click_at(x, y)?;
+        self.lines("desktop: start menu open", opened + 1)?;
+        std::thread::sleep(Duration::from_secs(1));
+        self.click_at(x, y)?;
+        self.lines("desktop: start menu closed", closed + 1)?;
+        std::thread::sleep(Duration::from_secs(2));
+        if self.count("desktop: start menu open") != opened + 1 {
+            return Err("a second click on the start button opened the menu again".into());
+        }
 
         // Beta out of Alpha's way, then Alpha closed with its title bar's close button.
         let v = self.view("Alpha and Beta", |v| {
