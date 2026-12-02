@@ -406,6 +406,24 @@ fn an_administrator_also_has_the_volumes() {
     );
 }
 
+#[test]
+fn a_volume_plugged_in_or_pulled_out_comes_and_goes_from_the_places() {
+    let mut t = tree();
+    t.add_file("/Volumes/PrettyBigRock/System/users.txt", 40, 0);
+    let mut h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
+    assert!(!h.app().place_titles().contains(&"PLUGGED"));
+    // A stick plugged in: the places show it at the next tick, without opening Files again.
+    h.app_mut().system_mut().tree.add_file("/Volumes/PLUGGED/hello.txt", 5, 0);
+    h.advance(REFRESH_MS);
+    assert!(h.app().place_titles().contains(&"PLUGGED"));
+    // Pulled out: it goes again.
+    h.app_mut().system_mut().tree.remove("/Volumes/PLUGGED/hello.txt").unwrap();
+    h.app_mut().system_mut().tree.remove("/Volumes/PLUGGED").unwrap();
+    h.advance(REFRESH_MS);
+    assert!(!h.app().place_titles().contains(&"PLUGGED"));
+    assert!(h.app().place_titles().contains(&"PrettyBigRock"));
+}
+
 // ---- New file and New folder. ----
 
 #[test]

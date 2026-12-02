@@ -211,20 +211,26 @@ pub struct FileManager<S: System> {
     logged: Option<(String, Vec<Item>)>,
 }
 
+/// The places for the tree `sys` has. An administrator's tree has every volume under
+/// `/Volumes` (note 0017, section 3), live: a stick plugged in appears there, and one pulled
+/// out goes (note 0030). A standard user's has none, so is shown none (as the file picker
+/// decides).
+fn places_of<S: System>(sys: &mut S) -> Vec<Place> {
+    let volumes: Vec<String> = match sys.list("/Volumes") {
+        Ok(mut v) => {
+            order::sort(&mut v, Sort::default());
+            v.into_iter().filter(|i| i.folder).map(|i| i.name).collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    let names: Vec<&str> = volumes.iter().map(String::as_str).collect();
+    places(!names.is_empty(), &names)
+}
+
 impl<S: System> FileManager<S> {
     /// A file manager over `sys`, showing Home. `offset_minutes` is the user's time zone.
     pub fn new(mut sys: S, offset_minutes: i32) -> FileManager<S> {
-        // An administrator's tree has every volume under `/Volumes` (note 0017, section 3); a
-        // standard user's has none, so is shown none (as the file picker decides).
-        let volumes: Vec<String> = match sys.list("/Volumes") {
-            Ok(mut v) => {
-                order::sort(&mut v, Sort::default());
-                v.into_iter().filter(|i| i.folder).map(|i| i.name).collect()
-            }
-            Err(_) => Vec::new(),
-        };
-        let names: Vec<&str> = volumes.iter().map(String::as_str).collect();
-        let places = places(!names.is_empty(), &names);
+        let places = places_of(&mut sys);
         let mut m = FileManager {
             sys,
             offset_minutes,
@@ -928,6 +934,8 @@ impl<S: System> App for FileManager<S> {
                 self.refresh();
             }
             Message::Tick => {
+                // The volumes too, which come and go with the sticks plugged in.
+                self.places = places_of(&mut self.sys);
                 self.refresh();
                 cx.after(REFRESH_MS, Message::Tick);
             }
