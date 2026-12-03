@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 3 December 2026 (M7, Roxy visit 2). Earlier, 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -173,10 +173,40 @@ trusted app leaves what it opened (note 0030's open questions; accepted for M7, 
 review). Two sticks holding the boot partition are tested on the host only (Chris agreed). CI passed on
 `f71b531`.
 
-**Next**: a Roxy visit (note 0031, section 4: the desktop from
-the stick with its files on it, a file saved across a restart, a second stick plugged in,
-written and pulled out, the system stick pulled out), together with the visits waiting for the
-serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
+**Visit 2, 1 to 3 December** (note 0031, section 4): **through UEFI, every step passed** once
+these were fixed: the desktop from the stick, keyboard and mouse, a user made and signed in
+automatically after a restart, a file saved across a restart, a second stick (written in
+Windows) plugged in, read and pulled out, the system stick pulled out (the notice, then
+Restart). Found and fixed on the way:
+- `ddab77c` the wireless receiver's mouse interface got no driver: the device manager chose the
+  self-test's `usbtest` (class `Test`) as the best fit and then left it out;
+- `571f1a5`, `47aefaf` the stick ("Generic Flash Disk" `058f:6387`) refuses SYNCHRONIZE CACHE
+  with ILLEGAL REQUEST, ASC 0x26, so nothing mounted: any illegal request to a flush now means
+  nothing to flush; `usb-storage` and `ehci` now log why a transfer failed (16 lines each at most);
+- `b1beec7` `logscreen`, a boot word that leaves the screen to the kernel's log (no display
+  driver, console or users), for reading a real machine's start without a serial cable;
+- `5f52fab` the taskbar clock ignored `set timezone`: it reads the zone again every 5 s;
+- `55030a9` Files' places didn't follow sticks plugged in or pulled out: read again every 2 s;
+- `e3c1681` a second click on the start button reopened the menu (the compositor closes a popup
+  on a press outside it and then passes the press on); the desktop boot now clicks it twice.
+
+**Through the BIOS, Roxy restarted in a loop** after the firmware's splash, while visit 1a's
+stick (`fac747f`) started. Stage 1b's loader reads the ACPI tables (for SPCR, `a8b2853`), which
+Roxy keeps near 3 GiB, but its second stage mapped only the first 2 GiB: the read faulted, and
+with no handlers yet that is a reset. QEMU's 2 GiB machines keep their tables below 2 GiB, so no
+test saw it; `-machine pc -m 4096` and `q35 -m 2560` reproduce it. Fixed: the second stage maps
+4 GiB, the loader treats a table beyond that as missing, and the x86-64 test machines have
+2560 MiB, which puts QEMU's tables above 2 GiB. To check on Roxy with the next stick.
+
+For stage 7's list, from Chris's questions: opening a file already open opens a second window
+(recommended: bring the open one forward); the ready-made `owner` administrator stays after
+Welcome makes the first user, so the new user sees its folders under `/Volumes` (note 0017
+gives administrators every volume's root; recommended: remove an unused `owner`); UEFI starts
+at 1024x768 (the firmware's largest mode); the BIOS's `BadBar` lines for `00:02.0` and
+`00:1f.2`; Welcome's position under UEFI wasn't checked.
+
+**Next**: a short visit with a stick of today's fixes (the BIOS start, clock, places, start
+button), then the visits waiting for the serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
 against Linux's, PS/2 through AML, the power button, the AHCI ports, the EHCI hand-over and the
 rate-matching hubs). Then stage 7.
 

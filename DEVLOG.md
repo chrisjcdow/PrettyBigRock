@@ -1634,3 +1634,26 @@ servers pass it on through a flag their disk sets); the Roxy-like desktop boot p
 keyboard out and plugs it back, and plugs a FAT32 stick in after login, which `/Volumes` and
 the file picker then show. Both Roxy-like boots passed locally under KVM.
 Stress 46395317869 on the final commit: all 30 runs passed. **Stage 6 is done.**
+
+**Roxy, visit 2, 1 to 3 December (note 0031, section 4).** The first stick started through UEFI
+to a desktop with no keyboard or mouse, and through the BIOS not at all: a restart loop after the
+firmware's splash. To read the UEFI start without a serial cable I added `logscreen`, a boot word
+that leaves the screen to the kernel's log, and read Chris's videos frame by frame. Two causes:
+the wireless receiver's mouse interface got no driver, because the device manager picked the
+self-test's `usbtest` driver as the best fit and only then left it out; and the stick refused
+SYNCHRONIZE CACHE as an illegal request with ASC 0x26, which `usb-storage` read as a failed
+flush, so no volume mounted. With both fixed, every step of the checklist passed through UEFI:
+the desktop and system volume from the stick, a file kept across a restart, a second stick in
+and out, the system stick pulled out and Restart. Chris's use of it found three smaller things,
+fixed and tested: the taskbar clock ignored `set timezone`, Files' places didn't follow sticks,
+and a second click on the start button reopened the menu (the compositor closes a popup on a
+press outside it and then passes the press on to the panel).
+The BIOS loop: the microcode was ruled out (a stick without it looped too), and visit 1a's stick
+started, so it came from stage 1b. Its loader now reads the ACPI tables to find SPCR; Roxy keeps
+them near 3 GiB, and the loader's second stage mapped only 2 GiB. The read faulted, and a fault
+before any handler exists restarts the processor. `IdentityMapped`'s comment already said "the
+BIOS loader maps the first 4 GiB"; it didn't. QEMU with 2 GiB keeps its tables below 2 GiB, so
+the tests never saw it; `-machine pc -m 4096` reproduced it at once (page fault at
+`0xBFFE2339`, then a triple fault). The second stage now maps 4 GiB, the loader reads firmware
+tables only within that, and the x86-64 test machines have 2560 MiB, so QEMU's tables sit above
+2 GiB as a real PC's do.
