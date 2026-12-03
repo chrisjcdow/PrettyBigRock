@@ -15,6 +15,7 @@
 #   0x2600 chosen VBE mode (word, 0 = none)   0x2604 best area so far (dword)
 #   0x3000-0x6FFF temporary page tables
 #   0x68000 the disk's GPT header (sector 1)  0x68200-0x6C1FF its partition list (32 sectors)
+#   0x6D000-0x6EFFF page directories for the third and fourth GiB
 #   0x70000-0x7FFFF disk buffer, then the stack
 
 .section .stage2, "ax"
@@ -289,7 +290,11 @@ gpt_none:
     pop es
 gpt_done:
 
-    # --- 64-bit mode, with the first 2 GiB identity-mapped by 2 MiB pages.
+    # --- 64-bit mode, with the first 4 GiB identity-mapped by 2 MiB pages: "identity" means
+    # each virtual address is the same physical address. All 4 GiB, not just where the loader
+    # lives, because a real PC keeps its ACPI tables just below its memory hole, near 3 GiB,
+    # and the third stage reads them (Roxy reset when only 2 GiB were mapped: a read there
+    # faulted, and with no handlers yet, a fault restarts the processor).
     cli
     xor eax, eax
     mov di, 0x3000
@@ -298,6 +303,8 @@ gpt_done:
     mov dword ptr [0x3000], 0x4003
     mov dword ptr [0x4000], 0x5003
     mov dword ptr [0x4008], 0x6003
+    mov dword ptr [0x4010], 0x6D003
+    mov dword ptr [0x4018], 0x6E003
     mov di, 0x5000
     mov eax, 0x83
     mov cx, 1024
@@ -306,6 +313,20 @@ gpt_done:
     add eax, 0x200000
     add di, 8
     loop 1b
+    # The third and fourth GiB's directories are above 64 KiB, so they're reached through ES.
+    # Each entry's high half is written too: that memory wasn't cleared.
+    push es
+    mov dx, 0x6D00
+    mov es, dx
+    xor di, di
+    mov cx, 1024
+1:
+    mov dword ptr es:[di], eax
+    mov dword ptr es:[di + 4], 0
+    add eax, 0x200000
+    add di, 8
+    loop 1b
+    pop es
     lgdt [gdt_pointer]
     mov eax, cr4
     or eax, 0x20                # PAE

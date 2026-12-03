@@ -18,7 +18,7 @@ use pbr_boot_common::handover::{Handover, jump};
 use pbr_boot_common::memmap::{MapBuilder, from_e820};
 use pbr_boot_common::paging::{BumpAlloc, Format};
 use pbr_boot_common::tables::build_standard;
-use pbr_boot_common::{DIRECT_MAP_BASE, IdentityMapped, PAGE, acpi, align_up};
+use pbr_boot_common::{DIRECT_MAP_BASE, IdentityMapped, PAGE, PhysMemory, acpi, align_up};
 use pbr_bootinfo::{
     BootInfo, Framebuffer, LoaderKind, MemoryKind, MemoryRegion, Module, PhysRange, PixelFormat,
 };
@@ -35,8 +35,9 @@ const PAYLOAD: u64 = 0x10_0000;
 /// The loader's own low memory: everything from 0x500 to the top of its stack.
 const LOW_START: u64 = 0x500;
 const LOW_END: u64 = 0x8_0000;
-/// The temporary page tables identity-map this much; everything the loader allocates is below.
-const IDENTITY_LIMIT: u64 = 2 << 30;
+/// The second stage's temporary page tables identity-map this much (the first 4 GiB);
+/// everything the loader allocates or reads is below.
+const IDENTITY_LIMIT: u64 = 4 << 30;
 
 /// Where the second stage leaves the disk's GPT header (sector 1) and its partition list.
 const GPT_HEADER: u64 = 0x6_8000;
@@ -150,6 +151,18 @@ fn payload_file(name: &str) -> Option<(u64, u64)> {
     })
 }
 
+/// Physical memory as this loader can reach it: through the second stage's identity map. A
+/// firmware table that points beyond it (an XSDT may point anywhere) reads as missing rather
+/// than faulting, because a fault this early, with no handlers yet, restarts the PC.
+struct Mapped;
+
+impl PhysMemory for Mapped {
+    fn read(&self, addr: u64, buf: &mut [u8]) -> bool {
+        let end = addr.checked_add(buf.len() as u64);
+        end.is_some_and(|end| end <= IDENTITY_LIMIT) && IdentityMapped.read(addr, buf)
+    }
+}
+
 /// Memory for the loader's own needs: from usable memory above the payload, below the end of
 /// the identity map.
 struct Allocator {
@@ -255,11 +268,11 @@ pub extern "C" fn bios_main() -> ! {
         },
         None => &[],
     };
-    let rsdp = acpi::find_rsdp_bios(&IdentityMapped).unwrap_or(0);
+    let rsdp = acpi::find_rsdp_bios(&Mapped).unwrap_or(0);
     let spcr = (rsdp != 0)
-        .then(|| acpi::find_table(&IdentityMapped, rsdp, b"SPCR"))
+        .then(|| acpi::find_table(&Mapped, rsdp, b"SPCR"))
         .flatten()
-        .and_then(|t| acpi::spcr_console(&IdentityMapped, t));
+        .and_then(|t| acpi::spcr_console(&Mapped, t));
     let console = pbr_boot_common::console::choose_x86(cmdline_bytes, spcr);
     if console.kind == 1 {
         Serial::init(console.address as u16);

@@ -422,7 +422,7 @@ pub(crate) fn command_on(
     let mut cmd;
     if cfg.arch == "x86_64" {
         cmd = Command::new("qemu-system-x86_64");
-        cmd.args(["-machine", "q35", "-m", MEMORY_MIB]);
+        cmd.args(["-machine", "q35", "-m", MEMORY_MIB_X86]);
         // PBR_QEMU_KVM=1 runs the x86-64 machines on the processor itself, through Linux's
         // KVM, instead of emulating every instruction: much faster where /dev/kvm can be
         // opened. It is opt-in because the boot tests' timings were all measured emulated,
@@ -1201,6 +1201,13 @@ const TABLET_Y: u32 = 3000;
 /// 10, when a session's budget grew to 96 MiB (note 0026, Changes) and the users service's with
 /// it, leaving too little to start the display server again in 1 GiB.
 const MEMORY_MIB: &str = "2048";
+
+/// The x86-64 machines have a little more, for a different reason: with less than 2.75 GiB,
+/// QEMU's PC keeps all of it below 4 GiB, so the firmware puts its ACPI tables near the top,
+/// above 2 GiB, as a real PC with more memory does (near 3 GiB on Roxy). With 2048 MiB they
+/// were just below 2 GiB, and a BIOS loader that mapped only 2 GiB passed every test and reset
+/// Roxy (M7, visit 2).
+const MEMORY_MIB_X86: &str = "2560";
 
 /// The first picture the guest has asked the runner to look at that it hasn't yet: the
 /// picture's number and the display device's name.
