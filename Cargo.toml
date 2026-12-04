@@ -60,6 +60,7 @@ members = [
     "lib/interface-compiler",
     "lib/interfaces",
     "lib/keymap",
+    "lib/logring",
     "lib/manifest",
     "lib/microcode",
     "lib/partition",

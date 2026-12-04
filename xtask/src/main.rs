@@ -254,6 +254,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-interface-compiler",
     "pbr-interfaces",
     "pbr-keymap",
+    "pbr-logring",
     "pbr-manifest",
     "pbr-microcode",
     "pbr-supervise",
