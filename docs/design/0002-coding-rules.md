@@ -79,6 +79,16 @@ else.
    otherwise.
 10. **Plain English** in names, comments, messages and documents. Messages a user might see are
     written for people, not programmers.
+11. **Foundations over quick fixes.** When something has a quick fix and a proper design, build
+    the proper design, changing a note first if one is accepted, unless there is a real reason
+    not to yet (then the quick fix is called temporary and the proper one goes on the stage's
+    list). Everything here is built on again and again.
+12. **Nothing polls what can tell it.** A program that needs to know when something changes
+    asks to be told (a notification, a `watch` call) rather than looking again on a timer.
+    Timers are for time itself, for batching on purpose, and for hardware that can't interrupt.
+13. **Logs hold no secrets** (note 0032): no file contents, nothing typed, no passwords or keys
+    in the log in ordinary starts. Self-test and desktop-test runs, on QEMU's test disks, may
+    log more.
 
 ### Testing
 
@@ -129,3 +139,6 @@ else.
 - 2 November 2026, M5: comments are written for a newcomer to Rust and OS internals (rule 5);
   `CLAUDE.md` in the repository root holds the working rules for Claude sessions, including
   which work is done by which model.
+- 4 December 2026, M7: rules 11 (foundations over quick fixes) and 12 (nothing polls what can
+  tell it), Chris's, after the quick polling fixes of Roxy's visit 2; rule 13 (logs hold no
+  secrets), from note 0032.
