@@ -150,6 +150,11 @@ pub struct Manifest {
     pub irqs: u32,
     /// Its start-up arguments.
     pub args: String,
+    /// For a `class controller` driver, and only for one, the class of the devices it lists as
+    /// its children (`children CLASS`: `block`, `input`, `serial` or `display`). The device
+    /// manager refuses a child of any other class, so a driver can't make itself, say, a
+    /// keyboard that the input service would listen to (M7's review).
+    pub children: Option<Class>,
 }
 
 /// What was wrong with a manifest.
@@ -176,6 +181,8 @@ pub enum Error {
     /// A USB class driver asked for DMA memory, interrupts or buffers, which it can't have
     /// (note 0029, section 6), or mixed USB matches with others.
     NotForUsb,
+    /// `children` without `class controller`, or a controller without `children`.
+    Children,
 }
 
 fn hex(s: &str, max: u32) -> Result<u32, Error> {
@@ -259,6 +266,7 @@ impl Manifest {
         let (mut class, mut budget, mut dma, mut irqs, mut args) = (None, None, None, None, None);
         let mut dma_low = false;
         let mut buffers = None;
+        let mut children = None;
         let mut matches = Vec::new();
         for line in lines {
             let (key, value) = (line.key, line.rest);
@@ -266,7 +274,7 @@ impl Manifest {
                 // Every key needs a value (`dma 0` and `irqs 0` say "none").
                 let known = matches!(
                     key,
-                    "class" | "match" | "budget" | "dma" | "buffers" | "irqs" | "args"
+                    "class" | "match" | "budget" | "dma" | "buffers" | "irqs" | "args" | "children"
                 );
                 return if known { Err(Error::BadValue) } else { Err(Error::UnknownKey) };
             }
@@ -344,6 +352,16 @@ impl Manifest {
                     }
                     once(&mut irqs, v as u32)?;
                 }
+                "children" => once(
+                    &mut children,
+                    match value {
+                        "block" => Class::Block,
+                        "input" => Class::Input,
+                        "serial" => Class::Serial,
+                        "display" => Class::Display,
+                        _ => return Err(Error::BadValue),
+                    },
+                )?,
                 "args" => {
                     if value.len() > MAX_ARGS {
                         return Err(Error::OutOfRange);
@@ -367,6 +385,9 @@ impl Manifest {
         {
             return Err(Error::NotForUsb);
         }
+        if (class == Some(Class::Controller)) != children.is_some() {
+            return Err(Error::Children);
+        }
         match (class, budget) {
             (Some(class), Some(budget)) if !matches.is_empty() => Ok(Manifest {
                 class,
@@ -377,6 +398,7 @@ impl Manifest {
                 buffers: buffers.unwrap_or((0, 0)),
                 irqs: irqs.unwrap_or(0),
                 args: args.unwrap_or_default(),
+                children,
             }),
             _ => Err(Error::Missing),
         }
@@ -503,11 +525,36 @@ mod tests {
         let c = Manifest::parse(b"class input\nmatch pci class c:3:30\nbudget 100K").unwrap();
         assert_eq!(c.matches[0], Match::PciClass { class: 0xc, subclass: 3, prog_if: Some(0x30) });
         assert!(!c.dma_low && !m.dma_low);
-        // A controller whose DMA memory must be below 4 GiB.
-        let a =
-            Manifest::parse(b"class controller\nmatch pci class 1:6:1\nbudget 4M\ndma 2M low\n")
-                .unwrap();
+        // A controller whose DMA memory must be below 4 GiB, and whose children are disks.
+        let a = Manifest::parse(
+            b"class controller\nchildren block\nmatch pci class 1:6:1\nbudget 4M\ndma 2M low\n",
+        )
+        .unwrap();
         assert_eq!((a.class, a.dma, a.dma_low), (Class::Controller, 2 << 20, true));
+        assert_eq!((a.children, m.children), (Some(Class::Block), None));
+    }
+
+    #[test]
+    fn only_a_controller_says_what_its_children_are_and_it_must() {
+        let ok = |s: &str| Manifest::parse(s.as_bytes());
+        let tail = "match pci 1:2\nbudget 1M\n";
+        for class in ["block", "input", "serial", "display"] {
+            let m = ok(&alloc::format!("class controller\nchildren {class}\n{tail}")).unwrap();
+            assert!(m.children.is_some());
+        }
+        assert_eq!(ok(&alloc::format!("class controller\n{tail}")), Err(Error::Children));
+        assert_eq!(
+            ok(&alloc::format!("class block\nchildren block\n{tail}")),
+            Err(Error::Children)
+        );
+        // Nothing but the four classes a child can be, once, with a value.
+        for bad in ["controller", "usb-host", "test", "keyboard"] {
+            let text = alloc::format!("class controller\nchildren {bad}\n{tail}");
+            assert_eq!(ok(&text), Err(Error::BadValue), "{bad}");
+        }
+        let twice = alloc::format!("class controller\nchildren block\nchildren input\n{tail}");
+        assert_eq!(ok(&twice), Err(Error::Repeated));
+        assert_eq!(ok(&alloc::format!("class controller\nchildren\n{tail}")), Err(Error::BadValue));
     }
 
     #[test]

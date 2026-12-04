@@ -27,7 +27,8 @@ flexible enum ChildClass {
 /// Before `ready`: another device this driver serves itself, listed with this driver as its
 /// parent, reached through `service` (an endpoint, with a badge of the driver's choosing).
 /// `place` is appended to the driver's path ("port 2"). After a restart, a child with the same
-/// place and serial number keeps its id.
+/// place and serial number keeps its id. Only a `class controller` driver may list children,
+/// and only of the class its manifest's `children` line names (`NotAllowed` otherwise).
 @3 fn child(class: ChildClass, place: string<16>, product: string<64>, serial: string<64>,
             service: handle<any>) -> (id: u32) error HostError;
 
@@ -46,4 +47,7 @@ flexible enum HostError {
     BadArgument @3,
     /// The USB interface wasn't found again after its host driver was restarted.
     Gone @4,
+    /// A child of a class the driver's manifest doesn't name (`children`), or a driver that
+    /// isn't a controller.
+    NotAllowed @5,
 }

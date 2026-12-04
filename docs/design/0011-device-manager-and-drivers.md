@@ -132,6 +132,7 @@ irqs 1
 | Key | Meaning |
 |-----|---------|
 | `class` | The class of interface it offers: `block`, `input`, `serial`, `display` |
+| `children CLASS` | `class controller` only, and required there (M7): the class of the devices it lists as its children (`block`, `input`, `serial`, `display`); the device manager refuses any other |
 | `match pci VENDOR:DEVICE` / `match pci class CLASS:SUBCLASS[:PROGIF]` | Which PCI functions it drives (hex). Any number of lines |
 | `match legacy NAME` | Which built-in legacy device (`com2`, `ps2`, `framebuffer`) |
 | `budget SIZE` | The memory budget for the process (suffixes `K`, `M`) |
@@ -451,3 +452,6 @@ are later milestones (M7 to M11).
   devices behind it as its children, note 0030, section 4) and `dma SIZE low` (DMA memory below
   4 GiB, note 0029, section 3). A BAR smaller than a page is given its whole page when no other
   BAR is in it (note 0030, Changes). `lib/devices` gains plain MSI beside MSI-X.
+- 4 December 2026 (M7 stage 7's review): a `class controller` manifest must say what its
+  children are, `children CLASS` (`block`, `input`, `serial` or `display`), and no other
+  manifest may; the device manager refuses `child` for any other class (note 0030, Changes).

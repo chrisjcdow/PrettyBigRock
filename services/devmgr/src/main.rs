@@ -123,6 +123,9 @@ struct Registry {
     /// Who to signal when the list changes, by the badge of the client's capability (0 for
     /// clients that can't be told apart, which are each kept), and the bits to signal.
     watchers: Vec<(u64, Notification, u64)>,
+    /// For each driver, by its index in the list `drivers::load` made, the class of child its
+    /// manifest allows (`children`), if any: `child` refuses every other.
+    children: Vec<Option<Class>>,
 }
 
 impl Registry {
@@ -160,6 +163,7 @@ static REGISTRY: Lock<Registry> = Lock::new(Registry {
     next_id: 1,
     next_usb_id: FIRST_USB_ID,
     watchers: Vec::new(),
+    children: Vec::new(),
 });
 
 /// USB interfaces are numbered from here. They are found by the supervising thread while the
@@ -213,6 +217,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         Archive::parse(bytes).map_err(|e| alloc::format!("the archive is damaged: {e}"))?;
     let drivers = drivers::load(&archive);
     let manifests: Vec<Manifest> = drivers.iter().map(|d| d.manifest.clone()).collect();
+    REGISTRY.lock().children = manifests.iter().map(|m| m.children).collect();
     granite::println!("devmgr: {} drivers known.", drivers.len());
 
     let mut page =
@@ -964,6 +969,12 @@ fn child(
     };
     if p.declined || !matches!(p.state, DeviceState::Starting | DeviceState::Restarting) {
         return Err(HostError::BadState);
+    }
+    // Only the class its manifest names: otherwise any driver could list, say, an input child,
+    // and the input service would take its keys as typed (M7's review, note 0030's Changes).
+    if g.children.get(p.driver).copied().flatten() != Some(class) {
+        granite::println!("devmgr: {} may not list a {class:?} device; refused.", p.name);
+        return Err(HostError::NotAllowed);
     }
     let (name, path, driver) = (p.name.clone(), alloc::format!("{} {place}", p.path), p.driver);
     let (state, restarts) = (p.state, p.restarts);

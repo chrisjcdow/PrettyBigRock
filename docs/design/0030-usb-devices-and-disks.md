@@ -472,7 +472,8 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   opened through it stay open until it stops or the session ends. Closing it fully needs the
   kernel's gone notice to say whether a capability was closed or revoked: a kernel interface
   change, with a note of its own. Accepted for M7 by Chris (30 November), since only apps the
-  session trusts with its whole tree hold `/Volumes` itself; looked at again in stage 7's review.
+  session trusts with its whole tree hold `/Volumes` itself; looked at again in stage 7's review
+  and accepted again (Chris, 4 December): it stays open until the kernel's notices change.
 
 ## Changes
 - 26 November 2026: first draft, for discussion with Chris.
@@ -556,3 +557,16 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   all the way to the program: the storage service answers `pbr.block`'s `Gone` when the
   volume's disk has gone, and the filesystem servers answer `pbr.file`'s `Gone` for a disk
   failure once their disk has said so (`lib/fsserve`'s `run` takes the flag).
+- 4 December 2026 (stage 7's review): **`child` is limited by the manifest.** Any driver
+  without a parent could list a child of any class, and the input service listens to every
+  input device, so a compromised disk driver could have typed into the desktop. Now only a
+  `class controller` driver may call `child`, and only for the class its manifest's new
+  `children` line names (note 0011, Changes); the AHCI driver's says `children block`.
+  `pbr.driver.host`'s `HostError` gains `NotAllowed @5` (a flexible enum, so compatible). The
+  review found the rest sound: `pbr.usb`'s rules; the EHCI driver's badges, revoked on `open`
+  and on removal, with interface numbers never reused; USB class drivers' plans (their one
+  `pbr.usb` capability, nothing else); the storage service's access rule (a disk's bus is the
+  driver's word, which gains a driver nothing it doesn't already have); `/Volumes` (rights
+  only narrowed, copies per volume revoked when it goes, administrators only); the ACPI
+  service's two badges. `/Volumes` node numbers no longer reuse one still in use after
+  going round.
