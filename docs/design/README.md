@@ -45,6 +45,7 @@ written to be read cold.
 | [0031](0031-stick-tests-and-stages.md) | The USB stick image, how M7 is tested, and the order of building | Accepted |
 | [0032](0032-the-log-kept-on-disk.md) | The log kept on disk | Accepted |
 | [0033](0033-built-to-last.md) | Built to last: robustness at scale, and updates without restarting | Accepted |
+| [0034](0034-being-told.md) | Being told: watching folders, settings and the log | Accepted |
 
 ## Writing a note
 
