@@ -233,6 +233,20 @@ whose visits wait until it comes). Done so far, each pushed to `m7`:
   `pbr.users`' `watch_settings`, the kernel's `log_watch`: the desktop's clock, Files and the
   log keeper no longer poll.
 
+**Roxy, visit 3, as planned** (Roxy's own drives disconnected; `build/release/roxy-visit3.zip`
+on Impala, a release build of `67dca1c` with Intel's microcode; `roxy-stick-visit3.img` SHA-256
+`0d2fe51c…`, 482 MiB, a fresh stick so Welcome asks again):
+1. Write it with Rufus (Cancel if Windows offers to format). Start through the **BIOS**, then
+   through **UEFI**: the desktop each time.
+2. Make a user through Welcome and restart: the empty `owner` should be gone (no
+   `/Volumes/…/Users/owner`).
+3. `set timezone +02:00` in Terminal: the clock changes at once. Files: plug a stick in and
+   pull it out (Places at once); save a file from Notepad into the folder Files shows (it
+   appears at once). Open a text file twice: one Notepad, brought forward.
+4. Resize Terminal: the text stays.
+5. Turn off from the start menu. In Windows, open the **PBR LOGS** drive and copy the
+   `start-….jsonl` files for me.
+
 **Next in stage 7**: the bounds review (rule 14) over the existing code; README, ROADMAP,
 DESIGN.md and every M7 note marked built; `lib/manifest`'s `VERSION` to `2.0.0-alpha.2`; the
 release (note 0031, section 6); Stress with 120 boots of each kind. The serial-cable visits
