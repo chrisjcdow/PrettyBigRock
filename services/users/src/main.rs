@@ -64,6 +64,7 @@
 
 extern crate alloc;
 
+mod keeper;
 mod volumes;
 
 use alloc::format;
@@ -254,6 +255,8 @@ struct Service {
     volumes: Volumes,
     /// Sessions' desktops' `watch_system`s: (session number, notification, bits).
     system_watchers: Vec<(u32, Notification, u64)>,
+    /// This start's log, kept on the system volume (note 0032), if it can be.
+    keeper: Option<keeper::Keeper>,
 }
 
 fn main(mut start: granite::Start) -> i32 {
@@ -279,6 +282,8 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     parent.set_timeout_ms(10_000);
     let storage = find_storage(&parent)?;
     let archive = start.take(role::ARCHIVE).ok_or("started without the start-up archive")?;
+    // The copy of the kernel log that can be read, given to this service alone (note 0032).
+    let log_read = start.take(role::LOG_READ);
     let sandbox = program(&archive, "sandbox").ok_or("no sandbox manager in the archive")?;
     let ended = Notification::create().map_err(|e| format!("a notification: {e}"))?;
     endpoint.bind(&ended).map_err(|e| format!("binding a notification: {e}"))?;
@@ -314,7 +319,17 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         layout_set: false,
         volumes: Volumes::new(),
         system_watchers: Vec::new(),
+        keeper: None,
     };
+    // The log is kept from now on, if there is a disk to keep it on.
+    if !s.system.in_memory
+        && let Some(log) = log_read
+    {
+        s.keeper = keeper::Keeper::start(log, &s.system.root);
+        if let Some(k) = &mut s.keeper {
+            k.save();
+        }
+    }
     s.watch_storage();
     s.volumes.refresh(&s.storage);
     s.watch(s.storage.endpoint(), VOLUME_GONE);
@@ -818,7 +833,7 @@ impl Service {
             (role::ARCHIVE, self.archive.raw(), rights::READ | rights::MAP, false),
         ];
         if granite::log::handle() != 0 {
-            caps.push((role::LOG, granite::log::handle(), rights::ALL & !rights::CONTROL, false));
+            caps.push((role::LOG, granite::log::handle(), granite::log::WRITE_ONLY, false));
         }
         // The screen, for the session that owns it: the display server's session for it,
         // shown at once, or the console's terminal. Its sandbox manager starts the desktop or
@@ -1026,6 +1041,9 @@ impl Service {
                  Put it back, then restart."
             );
             self.system.state = SystemState::SystemDiskGone;
+            if let Some(k) = &mut self.keeper {
+                k.stop("the system disk was taken out");
+            }
             self.tell_system_watchers();
         }
         gone
@@ -1319,11 +1337,16 @@ fn serve(s: &mut Service) {
     // When to look at what this service holds next. Nothing is looked at on a timer unless
     // something is awaited: what it holds signals it when it goes.
     let mut check_at: Option<u64> = None;
+    // When the log is next saved (note 0032), while it is kept.
+    let mut save_at = time::after_ms(keeper::EVERY_MS);
     loop {
         if s.waiting() && check_at.is_none() {
             check_at = Some(time::after_ms(CHECK_MS));
         }
         let mut wake = check_at.unwrap_or(time::FOREVER);
+        if s.keeper.as_ref().is_some_and(keeper::Keeper::keeping) {
+            wake = wake.min(save_at);
+        }
         if let Some(due) = s.pending.iter().map(|p| p.due).min() {
             wake = wake.min(due * 1_000_000);
         }
@@ -1390,6 +1413,12 @@ fn serve(s: &mut Service) {
             check_at = None;
             s.check();
         }
+        if time::now() >= save_at {
+            save_at = time::after_ms(keeper::EVERY_MS);
+            if let Some(k) = &mut s.keeper {
+                k.save();
+            }
+        }
         // After `shutdown`, `power_off` or `restart` nothing is started again.
         if !s.shut_down {
             s.restart_due();
@@ -1454,6 +1483,10 @@ impl Service {
         // Saving can take a while on a slow disk: the storage service answers only once every
         // filesystem server has finished. If it fails, the computer is still turned off as
         // asked (as 1.3 did); RockFS's saving survives a power cut, and the log says so.
+        // The log's last records, while the system volume is still there.
+        if let Some(k) = &mut self.keeper {
+            k.save();
+        }
         if let Err(e) = self.storage.shutdown() {
             granite::println!("users: saving the volumes failed: {e}");
         }

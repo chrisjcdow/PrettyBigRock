@@ -1089,10 +1089,20 @@ impl Run<'_> {
         // Terminal, from its icon on the desktop.
         let w = self.icon_launch("terminal", "Terminal")?;
         self.line("terminal: [console:read] ")?;
+        // The system volume's name under `/Volumes`: on the Roxy-like configuration both the
+        // test GPT disk and the stick (the system volume) are "Home", and the stick's comes
+        // second.
+        let system = if self.cfg.usb_desktop() { "Home 2" } else { "Home" };
+        let logs = format!("ls \"/Volumes/{system}/System/logs\"");
+        let next = format!("cat \"/Volumes/{system}/System/logs/next.txt\"");
         // What the first boot saved through Notepad and Paint is still there.
         for (line, shows) in [
             ("ls Documents", "terminal: [console] rock notes.txt"),
             ("ls Pictures", "terminal: [console] Drawing 1.bmp"),
+            // The first start's log was kept on the system volume, and this is the second
+            // (note 0032): the next to be numbered is the third.
+            (logs.as_str(), "terminal: [console] start-0001.jsonl"),
+            (next.as_str(), "terminal: [console] 3"),
         ] {
             self.terminal_line(line)?;
             self.line(shows)?;

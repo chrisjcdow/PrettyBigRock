@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! Keeping the log on the system volume (docs/design/0032-the-log-kept-on-disk.md, section 5).
+//!
+//! The kernel keeps the newest records of everything printed in memory; this reads them, with a
+//! copy of the kernel log that has the `READ` right (only this service is given one), and adds
+//! them to this start's file, `System/logs/start-NNNN.jsonl`, in JSON Lines (one JSON object a
+//! line, section 6). It writes whatever is new once a second, and once more just before the
+//! computer is turned off or restarted. Keeping the log must never be what breaks a start, so a
+//! failure is logged once and keeping stops.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use granite::handle::Handle;
+use granite::interface::CallError;
+use granite::time;
+use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
+
+/// Where the logs are, on the system volume.
+const FOLDER: &str = "System/logs";
+/// How many starts' files are kept.
+const KEEP: u32 = 10;
+/// The most a start's file holds.
+const MAX_FILE: u64 = 4 << 20;
+/// The most one `write` takes (`pbr.file`'s `bytes<65536>`).
+const MAX_WRITE: usize = 65536;
+/// How often whatever is new is written.
+pub const EVERY_MS: u64 = 1000;
+const READ_WRITE: FileRights = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
+
+/// This start's log file, being written.
+pub struct Keeper {
+    /// The kernel log, with `READ`.
+    log: Handle,
+    /// The next record to read.
+    next: u64,
+    file: file::Client,
+    /// Where the next line goes in the file.
+    at: u64,
+    /// The wall-clock time the start began (0 if unknown).
+    wall: u64,
+    /// Set once keeping has stopped: the file is full, a write failed, or the disk went.
+    stopped: bool,
+}
+
+/// The file for start `n`.
+fn name(n: u32) -> String {
+    format!("{FOLDER}/start-{n:04}.jsonl")
+}
+
+fn fail(what: &str) -> impl Fn(CallError<FileError>) -> String + '_ {
+    move |e| format!("{what}: {e}")
+}
+
+impl Keeper {
+    /// Starts this start's file on the volume at `root`, numbered from `System/logs/next.txt`,
+    /// and removes the files of all but the newest [`KEEP`] starts. `None` (and a line saying
+    /// why) if that can't be done.
+    pub fn start(log: Handle, root: &file::Client) -> Option<Keeper> {
+        match Keeper::open(log, root) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                granite::warn!("users: the log can't be kept on the system volume ({e}).");
+                None
+            }
+        }
+    }
+
+    fn open(log: Handle, root: &file::Client) -> Result<Keeper, String> {
+        match root.create(FOLDER, NodeKind::Folder, READ_WRITE) {
+            Ok(_) | Err(CallError::Service(FileError::AlreadyExists)) => {}
+            Err(e) => return Err(format!("making {FOLDER}: {e}")),
+        }
+        let next_path = format!("{FOLDER}/next.txt");
+        let number = crate::read_file(root, &next_path, 64)
+            .ok()
+            .and_then(|b| core::str::from_utf8(&b).ok().and_then(|s| s.trim().parse::<u32>().ok()))
+            .unwrap_or(1)
+            .max(1);
+        crate::write_file(root, &next_path, format!("{}\n", number + 1).as_bytes(), true)?;
+        // The oldest starts' files go. (One that isn't there is fine.)
+        for old in number.saturating_sub(KEEP + 20)..=number.saturating_sub(KEEP) {
+            if old > 0 {
+                let _ = root.remove(&name(old));
+            }
+        }
+        let path = name(number);
+        let made = match root.create(&path, NodeKind::File, READ_WRITE) {
+            Ok(r) => r.node,
+            Err(CallError::Service(FileError::AlreadyExists)) => {
+                crate::open(root, &path, READ_WRITE).map_err(fail("opening it"))?
+            }
+            Err(e) => return Err(format!("making {path}: {e}")),
+        };
+        let mut file = made;
+        file.set_timeout_ms(10_000);
+        file.set_size(0).map_err(fail("emptying it"))?;
+        let wall = granite::sys::wall_clock_start();
+        let mut header = String::new();
+        let _ = pbr_logring::json_header(&mut header, number, pbr_manifest::VERSION, wall);
+        header.push('\n');
+        file.write(0, header.as_bytes()).map_err(fail("writing its first line"))?;
+        granite::println!("users: keeping this start's log in {path}.");
+        Ok(Keeper { log, next: 0, file, at: header.len() as u64, wall, stopped: false })
+    }
+
+    /// Writes every record that is new since the last time.
+    pub fn save(&mut self) {
+        if self.stopped {
+            return;
+        }
+        if let Err(e) = self.save_new() {
+            self.stop(&e);
+        }
+    }
+
+    fn save_new(&mut self) -> Result<(), String> {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let from = self.next;
+            let (next, lost) = granite::sys::log_read(self.log.raw(), from, &mut buf)
+                .map_err(|e| format!("reading the log: {e}"))?;
+            // Whole records were copied: as many as the sequence numbers moved on, less those
+            // lost (the rest of the buffer is left over, not records).
+            let count = next.saturating_sub(from.saturating_add(lost)) as usize;
+            if count == 0 && lost == 0 {
+                return Ok(());
+            }
+            let mut text = String::new();
+            if lost > 0 {
+                let _ = pbr_logring::json_lost(&mut text, lost);
+                text.push('\n');
+            }
+            for r in pbr_logring::records(&buf).take(count) {
+                let _ = pbr_logring::json_record(&mut text, &r, self.wall);
+                text.push('\n');
+            }
+            self.next = next;
+            if self.at + text.len() as u64 > MAX_FILE {
+                self.full()?;
+                return Ok(());
+            }
+            self.append(text.as_bytes())?;
+            if count == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Adds `data` at the end of the file, in pieces `pbr.file`'s `write` takes (64 KiB).
+    fn append(&mut self, data: &[u8]) -> Result<(), String> {
+        for piece in data.chunks(MAX_WRITE) {
+            let written = self.file.write(self.at, piece).map_err(fail("writing the log"))?;
+            if written as usize != piece.len() {
+                return Err(format!("writing the log: {written} of {} bytes taken", piece.len()));
+            }
+            self.at += piece.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// The file has reached its size: a last line says so, and keeping stops.
+    fn full(&mut self) -> Result<(), String> {
+        let note = pbr_logring::Record {
+            seq: self.next,
+            up_ns: time::now(),
+            process: 0,
+            level: pbr_logring::Level::Warning,
+            name: "users",
+            text: "the rest of this start isn't kept: its log has reached 4 MiB",
+        };
+        let mut line = String::new();
+        let _ = pbr_logring::json_record(&mut line, &note, self.wall);
+        line.push('\n');
+        self.append(line.as_bytes())?;
+        self.stopped = true;
+        granite::warn!("users: this start's log has reached 4 MiB; the rest isn't kept.");
+        Ok(())
+    }
+
+    /// Stops keeping the log, saying why (once).
+    pub fn stop(&mut self, why: &str) {
+        if !self.stopped {
+            self.stopped = true;
+            granite::warn!("users: the log is no longer kept on the system volume ({why}).");
+        }
+    }
+
+    /// Whether it is still keeping the log.
+    pub fn keeping(&self) -> bool {
+        !self.stopped
+    }
+}

@@ -156,8 +156,8 @@ above are meant to carry them:
 - **In QEMU**: the self-test reads the log through the root program's capability and finds its
   own earlier records with the right writer and level; a forged line comes out as a separate
   record stamped with the forger's name; a level out of range is refused; a program without
-  `READ` is refused; a flood from one program leaves others' records kept and a "weren't kept"
-  record. The desktop boot's second start finds the first start's file in `System/logs/`, and
+  `READ` is refused. (A flood is tested on the host, with the budget's own logic: one in a
+  boot test would bury the serial log the test reads.) The desktop boot's second start finds the first start's file in `System/logs/`, and
   a record from the first start in it, through the terminal.
 - **On Roxy**: the next visit's stick; Chris copies `System/logs/` off the stick in Windows
   (or I read it on Impala).
