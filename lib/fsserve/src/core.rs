@@ -13,7 +13,7 @@
 //! The server never climbs out of a folder: paths only go down (no `..`), so a folder
 //! capability confines its holder to that folder and what's inside it.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 use pbr_fs::{Entry, Filesystem, FsError, Kind, NodeId, Space, Stat};
@@ -35,6 +35,8 @@ pub const MAX_NAME: usize = 255;
 pub const MAX_IO: usize = 65536;
 /// The most entries in one listing (`list<Entry, 56>` in `pbr.file`).
 pub const MAX_LIST: usize = 56;
+/// The most folder watches at once (note 0034, section 1): past it, `TooManyOpen`.
+pub const MAX_WATCHES: usize = 256;
 
 /// A badge: a record's slot in the low 32 bits, the slot's generation in bits 32 to 62. Never
 /// 0 (slot 0 is never used), and bit 63 is never set, so badges with it set (like the control
@@ -120,6 +122,9 @@ struct Object {
     /// The nearest limit above it (note 0026, section 4), as an index into [`Core`]'s limits,
     /// or `None` if only the server's own [`LIMIT`] applies.
     limit: Option<u32>,
+    /// The folder it was found in (`None` for the root, or a node opened as itself), whose
+    /// watchers hear when it is written (note 0034).
+    parent: Option<NodeId>,
 }
 
 /// A share of the records (note 0026, section 4): what is opened, created, reduced or limited
@@ -156,6 +161,10 @@ pub struct Core<F: Filesystem> {
     writers: BTreeMap<NodeId, usize>,
     /// The limits set with `limit`; `None` for a slot free to reuse.
     shares: Vec<Option<Share>>,
+    /// Folder watches (note 0034): which folder each watching badge watches.
+    watches: BTreeMap<Badge, NodeId>,
+    /// Folders changed since the watchers were last told.
+    changed: BTreeSet<NodeId>,
 }
 
 /// Checks a path against note 0014's rules and splits it into names.
@@ -203,6 +212,8 @@ impl<F: Filesystem> Core<F> {
             limit,
             writers: BTreeMap::new(),
             shares: Vec::new(),
+            watches: BTreeMap::new(),
+            changed: BTreeSet::new(),
         }
     }
 
@@ -224,7 +235,7 @@ impl<F: Filesystem> Core<F> {
     /// A record for the root folder, with every right: the badge the server mints itself.
     pub fn root(&mut self) -> Result<Badge, Error> {
         let root = self.fs.root();
-        self.add(root, Kind::Folder, ALL, None)
+        self.add(root, Kind::Folder, ALL, None, None)
     }
 
     /// The limits from `limit` upwards, nearest first.
@@ -254,6 +265,7 @@ impl<F: Filesystem> Core<F> {
         kind: Kind,
         rights: u32,
         limit: Option<u32>,
+        parent: Option<NodeId>,
     ) -> Result<Badge, Error> {
         if !self.room(limit) {
             return Err(Error::TooManyOpen);
@@ -271,7 +283,7 @@ impl<F: Filesystem> Core<F> {
             }
         };
         let slot = &mut self.slots[index as usize];
-        slot.object = Some(Object { node, kind, rights, wrote: false, limit });
+        slot.object = Some(Object { node, kind, rights, wrote: false, limit, parent });
         self.live += 1;
         Ok(u64::from(slot.generation) << 32 | u64::from(index))
     }
@@ -293,6 +305,7 @@ impl<F: Filesystem> Core<F> {
     /// Also called when a reply carrying a new capability couldn't be delivered.
     pub fn gone(&mut self, badge: Badge) {
         let Ok(o) = self.get(badge) else { return };
+        self.watches.remove(&badge);
         let index = (badge & 0xFFFF_FFFF) as usize;
         let slot = &mut self.slots[index];
         slot.object = None;
@@ -373,7 +386,7 @@ impl<F: Filesystem> Core<F> {
         }
         Self::need(&o, rights)?;
         self.fs.stat(o.node)?; // a removed node stays removed
-        self.add(o.node, o.kind, rights, o.limit)
+        self.add(o.node, o.kind, rights, o.limit, o.parent)
     }
 
     /// Like [`Core::reduce`], but the new record and everything made through it may hold at
@@ -405,7 +418,7 @@ impl<F: Filesystem> Core<F> {
                 self.shares.len() - 1
             }
         } as u32;
-        match self.add(o.node, o.kind, rights, Some(at)) {
+        match self.add(o.node, o.kind, rights, Some(at), o.parent) {
             Ok(b) => Ok(b),
             Err(e) => {
                 self.shares[at as usize] = None;
@@ -452,6 +465,7 @@ impl<F: Filesystem> Core<F> {
         }
         let n = self.fs.write(o.node, offset, data)?;
         self.wrote(badge, o);
+        self.changed_in(o.parent);
         Ok(n as u32)
     }
 
@@ -461,6 +475,7 @@ impl<F: Filesystem> Core<F> {
         Self::need(&o, WRITE)?;
         self.fs.set_size(o.node, size)?;
         self.wrote(badge, o);
+        self.changed_in(o.parent);
         Ok(())
     }
 
@@ -482,9 +497,16 @@ impl<F: Filesystem> Core<F> {
         }
         Self::need(&o, rights)?;
         let names = split_path(path)?;
-        let node = self.walk(o.node, &names)?;
+        // The folder it is in, then the node: a file remembers its folder for watchers.
+        let (parent, node) = match names.split_last() {
+            Some((last, parents)) => {
+                let parent = self.walk(o.node, parents)?;
+                (Some(parent), self.walk(parent, &[last])?)
+            }
+            None => (o.parent, o.node),
+        };
         let stat = self.fs.stat(node)?;
-        let b = self.add(node, stat.kind, rights, o.limit)?;
+        let b = self.add(node, stat.kind, rights, o.limit, parent)?;
         Ok((b, Info { stat, rights, read_only: self.fs.read_only() }))
     }
 
@@ -514,8 +536,9 @@ impl<F: Filesystem> Core<F> {
             return Err(Error::TooManyOpen);
         }
         let node = self.fs.create(parent, last, kind)?;
+        self.changed_in(Some(parent));
         let stat = self.fs.stat(node)?;
-        let b = self.add(node, kind, rights, o.limit)?;
+        let b = self.add(node, kind, rights, o.limit, Some(parent))?;
         Ok((b, Info { stat, rights, read_only: self.fs.read_only() }))
     }
 
@@ -548,7 +571,12 @@ impl<F: Filesystem> Core<F> {
         let names = split_path(path)?;
         let (last, parents) = names.split_last().ok_or(Error::BadPath)?;
         let parent = self.walk(o.node, parents)?;
-        Ok(self.fs.remove(parent, last)?)
+        // A folder removed tells its own watchers too: what they show has gone.
+        let node = self.fs.lookup(parent, last).ok();
+        self.fs.remove(parent, last)?;
+        self.changed_in(Some(parent));
+        self.changed_in(node);
+        Ok(())
     }
 
     /// Renames or moves `from` to `to`, both below the folder `badge` names.
@@ -566,7 +594,45 @@ impl<F: Filesystem> Core<F> {
         let (t_last, t_parents) = t.split_last().ok_or(Error::BadPath)?;
         let from_parent = self.walk(o.node, f_parents)?;
         let to_parent = self.walk(o.node, t_parents)?;
-        Ok(self.fs.rename(from_parent, f_last, to_parent, t_last, replace)?)
+        // A folder moved or renamed tells its own watchers too: the path they show is gone.
+        let node = self.fs.lookup(from_parent, f_last).ok();
+        self.fs.rename(from_parent, f_last, to_parent, t_last, replace)?;
+        self.changed_in(Some(from_parent));
+        self.changed_in(Some(to_parent));
+        self.changed_in(node);
+        Ok(())
+    }
+
+    /// Watches the folder `badge` names (note 0034): from now on [`Core::take_signals`] answers
+    /// `badge` after something changes in it. Needs `READ`; replaces this badge's earlier watch
+    /// (the same folder, so nothing else changes); at most [`MAX_WATCHES`] at once.
+    pub fn watch(&mut self, badge: Badge) -> Result<(), Error> {
+        let o = self.folder(badge)?;
+        Self::need(&o, READ)?;
+        if !self.watches.contains_key(&badge) && self.watches.len() >= MAX_WATCHES {
+            return Err(Error::TooManyOpen);
+        }
+        self.watches.insert(badge, o.node);
+        Ok(())
+    }
+
+    /// Notes that the entries of `folder` changed, if anyone watches it.
+    fn changed_in(&mut self, folder: Option<NodeId>) {
+        if let Some(f) = folder
+            && self.watches.values().any(|&w| w == f)
+        {
+            self.changed.insert(f);
+        }
+    }
+
+    /// The badges whose folders have changed since the last call: the server signals each
+    /// one's notification.
+    pub fn take_signals(&mut self) -> Vec<Badge> {
+        if self.changed.is_empty() {
+            return Vec::new();
+        }
+        let changed = core::mem::take(&mut self.changed);
+        self.watches.iter().filter(|(_, n)| changed.contains(n)).map(|(&b, _)| b).collect()
     }
 
     /// Commits everything and marks the volume clean.

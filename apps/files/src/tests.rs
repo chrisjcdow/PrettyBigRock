@@ -10,7 +10,8 @@
 use super::*;
 use pbr_browse::MemTree;
 use pbr_sandstone::testing::Harness;
-use pbr_sandstone::{Description, Key};
+use pbr_sandstone::{App, Description, Key};
+use pbr_window::Event;
 use std::path::PathBuf;
 
 /// The pretend system: a tree in memory, the apps the sandbox manager would list, and a note of
@@ -24,6 +25,8 @@ struct Fake {
     refuse: Option<String>,
     /// How many times the sandbox manager was asked for `openers`.
     asked: u32,
+    /// What was asked to be watched, in order (`/Volumes` as itself).
+    watched: Vec<String>,
 }
 
 impl Folders for Fake {
@@ -59,6 +62,14 @@ impl System for Fake {
         }
         self.launched.push((app.into(), path.into()));
         Ok(10 + self.launched.len() as u32)
+    }
+
+    fn watch_folder(&mut self, path: &str) {
+        self.watched.push(path.into());
+    }
+
+    fn watch_volumes(&mut self) {
+        self.watched.push("/Volumes".into());
     }
 }
 
@@ -104,7 +115,14 @@ fn tree() -> MemTree {
 }
 
 fn fake() -> Fake {
-    Fake { tree: tree(), openers: openers(), launched: Vec::new(), refuse: None, asked: 0 }
+    Fake {
+        tree: tree(),
+        openers: openers(),
+        launched: Vec::new(),
+        refuse: None,
+        asked: 0,
+        watched: Vec::new(),
+    }
 }
 
 type Test = Harness<FileManager<Fake>>;
@@ -412,16 +430,43 @@ fn a_volume_plugged_in_or_pulled_out_comes_and_goes_from_the_places() {
     t.add_file("/Volumes/PrettyBigRock/System/users.txt", 40, 0);
     let mut h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
     assert!(!h.app().place_titles().contains(&"PLUGGED"));
-    // A stick plugged in: the places show it at the next tick, without opening Files again.
+    // `/Volumes` is watched from the start (note 0034).
+    assert_eq!(h.app_mut().system_mut().watched.first().map(String::as_str), Some("/Volumes"));
+    // A stick plugged in: the places show it when `/Volumes` says it changed, and not before:
+    // nothing is looked at on a timer.
     h.app_mut().system_mut().tree.add_file("/Volumes/PLUGGED/hello.txt", 5, 0);
-    h.advance(REFRESH_MS);
+    h.advance(60_000);
+    assert!(!h.app().place_titles().contains(&"PLUGGED"));
+    h.send(Event::Notified(VOLUMES_CHANGED));
     assert!(h.app().place_titles().contains(&"PLUGGED"));
     // Pulled out: it goes again.
     h.app_mut().system_mut().tree.remove("/Volumes/PLUGGED/hello.txt").unwrap();
     h.app_mut().system_mut().tree.remove("/Volumes/PLUGGED").unwrap();
-    h.advance(REFRESH_MS);
+    h.send(Event::Notified(VOLUMES_CHANGED));
     assert!(!h.app().place_titles().contains(&"PLUGGED"));
     assert!(h.app().place_titles().contains(&"PrettyBigRock"));
+}
+
+#[test]
+fn the_folder_shown_is_watched_and_listed_again_when_it_changes() {
+    let mut h = harness();
+    assert_eq!(h.app_mut().system_mut().watched, ["/Volumes", "/Home"]);
+    // Another program saves a file into Home: shown once Home's watch says so.
+    h.app_mut().system_mut().tree.add_file("/Home/from elsewhere.txt", 3, 0);
+    assert!(!h.app().names().contains(&"from elsewhere.txt"));
+    h.send(Event::Notified(FOLDER_CHANGED));
+    assert!(h.app().names().contains(&"from elsewhere.txt"));
+    // Going into a folder watches it instead (once).
+    h.app_mut().go("/Home/Documents");
+    assert_eq!(
+        h.app_mut().system_mut().watched.last().map(String::as_str),
+        Some("/Home/Documents")
+    );
+    let n = h.app_mut().system_mut().watched.len();
+    h.send(Event::Notified(FOLDER_CHANGED | VOLUMES_CHANGED));
+    assert_eq!(h.app_mut().system_mut().watched.len(), n, "the same folder isn't watched twice");
+    // Other bits are someone else's.
+    assert_eq!(h.app().notified(1 << 9), None);
 }
 
 // ---- New file and New folder. ----
@@ -1027,24 +1072,24 @@ fn the_menu_in_an_empty_folder_still_works() {
 // ---- Looking again. ----
 
 #[test]
-fn it_notices_a_file_made_behind_its_back_every_two_seconds() {
+fn it_notices_a_file_made_behind_its_back_when_told() {
     let mut h = harness();
     pick(&mut h, "readme.txt");
     log(&mut h);
     h.app_mut().system_mut().tree.add_file("/Home/arrived.txt", 3, 3);
-    // The clock is at 1000 ms (the click's wait); the timer first goes off at 2000.
-    h.advance(500);
+    // Nothing is looked at on a timer (note 0034): only the folder's watch says so.
+    h.advance(10_000);
     assert!(!h.app().names().contains(&"arrived.txt"));
-    h.advance(600);
+    h.send(Event::Notified(FOLDER_CHANGED));
     assert!(h.app().names().contains(&"arrived.txt"));
     // The selection stayed on the same name though its row moved.
     assert_eq!(h.app().selected_name(), Some("readme.txt"));
     assert_eq!(log(&mut h), ["folder /Home (13 items)"]);
-    // Nothing changed: nothing is logged, and it keeps looking.
-    h.advance(2000);
+    // Told with nothing changed: nothing is logged.
+    h.send(Event::Notified(FOLDER_CHANGED));
     assert!(log(&mut h).is_empty());
     h.app_mut().system_mut().tree.remove("/Home/arrived.txt").unwrap();
-    h.advance(2000);
+    h.send(Event::Notified(FOLDER_CHANGED));
     assert!(!h.app().names().contains(&"arrived.txt"));
     assert_eq!(h.app().selected_name(), Some("readme.txt"));
 }
@@ -1054,7 +1099,7 @@ fn a_selection_whose_file_went_is_dropped() {
     let mut h = harness();
     pick(&mut h, "readme.txt");
     h.app_mut().system_mut().tree.remove("/Home/readme.txt").unwrap();
-    h.advance(2000);
+    h.send(Event::Notified(FOLDER_CHANGED));
     assert_eq!(h.app().selected_name(), None);
 }
 
@@ -1064,7 +1109,7 @@ fn a_folder_that_went_leaves_for_the_one_above() {
     double_click_on(&mut h, "Work");
     assert_eq!(h.app().folder(), "/Home/Work");
     h.app_mut().system_mut().tree.remove("/Home/Work").unwrap();
-    h.advance(2000);
+    h.send(Event::Notified(FOLDER_CHANGED));
     assert_eq!(h.app().folder(), "/Home");
     assert!(h.app().problem().is_none());
     assert_eq!(h.app().title(), "/Home");
@@ -1075,7 +1120,7 @@ fn a_change_in_a_file_is_noticed_too() {
     let mut h = harness();
     log(&mut h);
     h.app_mut().system_mut().tree.add_file("/Home/readme.txt", 9999, 1_700_100_001);
-    h.advance(2000);
+    h.send(Event::Notified(FOLDER_CHANGED));
     assert_eq!(log(&mut h), ["folder /Home (12 items)"]);
 }
 

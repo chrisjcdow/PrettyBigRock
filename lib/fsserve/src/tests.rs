@@ -7,7 +7,7 @@
 
 extern crate std;
 
-use crate::core::{ALL, Core, Error, READ, WRITE, split_path};
+use crate::core::{ALL, Core, Error, MAX_WATCHES, READ, WRITE, split_path};
 use crate::memfs::MemFs;
 use alloc::format;
 use alloc::string::String;
@@ -421,4 +421,82 @@ fn limits_against_a_model() {
     }
     assert_eq!(c.records(), 0);
     assert_eq!(c.limits_used(), 0);
+}
+
+/// Note 0034: a folder's watcher is told of each kind of change in it, and only in it.
+#[test]
+fn a_watched_folder_tells_of_changes_in_it_and_only_in_it() {
+    let (mut c, root) = new();
+    let (docs, _) = c.create(root, "Docs", Kind::Folder, ALL).unwrap();
+    let (deep, _) = c.create(docs, "Deep", Kind::Folder, ALL).unwrap();
+    c.create(root, "Other", Kind::Folder, ALL).unwrap();
+    let (watcher, _) = c.open(root, "Docs", READ).unwrap();
+    c.watch(watcher).unwrap();
+    assert!(c.take_signals().is_empty(), "nothing has changed yet");
+    // Made in it.
+    let (f, _) = c.create(docs, "a.txt", Kind::File, ALL).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    assert!(c.take_signals().is_empty(), "told once per change");
+    // A file in it written, and resized; also one opened by its path from the root.
+    c.write(f, 0, b"hi").unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    let (g, _) = c.open(root, "Docs/a.txt", ALL).unwrap();
+    c.set_size(g, 1).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    // Changes elsewhere, or deeper down, don't count.
+    c.create(root, "Other/b.txt", Kind::File, ALL).unwrap();
+    c.create(deep, "c.txt", Kind::File, ALL).unwrap();
+    assert!(c.take_signals().is_empty());
+    // Renamed out of it, into it, and removed.
+    c.rename(root, "Docs/a.txt", "Other/a.txt", false).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    c.rename(root, "Other/b.txt", "Docs/b.txt", false).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    c.remove(root, "Docs/b.txt").unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    // A failed change tells nothing.
+    assert!(c.remove(root, "Docs/nothing").is_err());
+    assert!(c.take_signals().is_empty());
+    // A watched folder removed, or moved, tells its own watcher: what it shows has gone.
+    let (sub, _) = c.create(docs, "Sub", Kind::Folder, ALL).unwrap();
+    c.watch(sub).unwrap();
+    c.take_signals();
+    c.rename(root, "Docs/Sub", "Other/Sub", false).unwrap();
+    let mut told = c.take_signals();
+    told.sort_unstable();
+    let mut want = [watcher, sub];
+    want.sort_unstable();
+    assert_eq!(told, want);
+    c.remove(root, "Other/Sub").unwrap();
+    assert_eq!(c.take_signals(), [sub]);
+    // Once the watching capability has gone, nobody is told.
+    c.gone(watcher);
+    c.create(docs, "d.txt", Kind::File, ALL).unwrap();
+    assert!(c.take_signals().is_empty());
+}
+
+#[test]
+fn only_a_readable_folder_can_be_watched_and_watches_are_bounded() {
+    let (mut c, root) = new();
+    let (f, _) = c.create(root, "a.txt", Kind::File, ALL).unwrap();
+    assert_eq!(c.watch(f), Err(Error::NotAFolder));
+    let blind = c.reduce(root, WRITE).unwrap();
+    assert_eq!(c.watch(blind), Err(Error::NoRight));
+    // Watching again through the same capability replaces, and isn't counted twice.
+    c.watch(root).unwrap();
+    c.watch(root).unwrap();
+    let mut watchers = Vec::new();
+    for _ in 1..MAX_WATCHES {
+        let b = c.reduce(root, READ).unwrap();
+        c.watch(b).unwrap();
+        watchers.push(b);
+    }
+    let one_more = c.reduce(root, READ).unwrap();
+    assert_eq!(c.watch(one_more), Err(Error::TooManyOpen));
+    // A change tells every watcher of the folder.
+    c.create(root, "b.txt", Kind::File, ALL).unwrap();
+    assert_eq!(c.take_signals().len(), MAX_WATCHES);
+    // One going makes room.
+    c.gone(watchers[0]);
+    c.watch(one_more).unwrap();
 }

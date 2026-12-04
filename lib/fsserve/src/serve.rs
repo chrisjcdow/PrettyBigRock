@@ -9,6 +9,7 @@
 //! A filesystem server is then just: mount the filesystem, and call [`run`].
 
 use crate::core::{Badge, Core, Error, Info};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -78,6 +79,8 @@ fn answered(r: granite::Result<()>) {
 /// `pbr.file`, for one request: `badge` is the capability it came through.
 struct Files<'a, F: Filesystem> {
     core: &'a mut Core<F>,
+    /// The notifications of folder watches (note 0034), by the watching capability's badge.
+    notes: &'a mut BTreeMap<Badge, (Notification, u64)>,
     /// Set by the server's disk when the storage service said the volume's disk has gone.
     gone: Option<&'a AtomicBool>,
 }
@@ -96,6 +99,17 @@ impl<F: Filesystem> Files<'_, F> {
 }
 
 impl<F: Filesystem> file::Server for Files<'_, F> {
+    fn watch(&mut self, note: Notification, bits: u64, reply: file::watch::Reply) {
+        let b = reply.badge();
+        answered(match self.core.watch(b) {
+            Ok(()) => {
+                self.notes.insert(b, (note, bits));
+                reply.ok()
+            }
+            Err(e) => reply.err(self.error(e)),
+        })
+    }
+
     fn info(&mut self, reply: file::info::Reply) {
         let b = reply.badge();
         answered(match self.core.info(b) {
@@ -319,6 +333,8 @@ pub fn run<F: Filesystem>(
         return 1;
     }
     let mut buffer = alloc::vec![0u8; file::REQUEST_BUFFER];
+    // Folder watches' notifications (note 0034), by badge; the core says which to signal.
+    let mut notes: BTreeMap<Badge, (Notification, u64)> = BTreeMap::new();
     loop {
         match endpoint.receive(&mut buffer, time::FOREVER) {
             Ok(Event::Call(msg, reply)) => {
@@ -330,13 +346,24 @@ pub fn run<F: Filesystem>(
                     if c.stop {
                         return unmount(&mut core);
                     }
-                } else if let Some((_, r)) =
-                    file::dispatch(&mut Files { core: &mut core, gone }, msg, &buffer, reply)
-                {
-                    granite::interface::unknown(r);
+                } else {
+                    let mut f = Files { core: &mut core, notes: &mut notes, gone };
+                    if let Some((_, r)) = file::dispatch(&mut f, msg, &buffer, reply) {
+                        granite::interface::unknown(r);
+                    }
+                }
+                // Whoever watches a folder that just changed is told. (A watcher that has
+                // gone is forgotten when its gone notice comes.)
+                for b in core.take_signals() {
+                    if let Some((n, bits)) = notes.get(&b) {
+                        let _ = n.signal(*bits);
+                    }
                 }
             }
-            Ok(Event::Gone(badge)) => core.gone(badge),
+            Ok(Event::Gone(badge)) => {
+                core.gone(badge);
+                notes.remove(&badge);
+            }
             Ok(Event::Signal(bits)) if bits & STOP != 0 => return unmount(&mut core),
             Ok(Event::Signal(_)) => {}
             Err(e) => {

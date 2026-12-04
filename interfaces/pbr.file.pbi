@@ -75,6 +75,12 @@ struct Space { total: u64, free: u64, label: string<64>, filesystem: string<16> 
 /// one step.
 @24 fn rename(from: string<4096>, to: string<4096>, replace: bool) -> () error FileError;
 
+/// Signals `note` with `bits` whenever this folder's entries change: one is made, removed or
+/// renamed in it, or a file in it is written or changes size (docs/design/0034-being-told.md,
+/// section 1). A folder with `READ` only. One watch per capability: a second replaces the first;
+/// it ends when the capability goes. Several changes may come as one signal: list again.
+@25 fn watch(note: handle<notification>, bits: u64) -> () error FileError;
+
 /// What can go wrong.
 flexible enum FileError {
     NotFound @1,
@@ -99,4 +105,6 @@ flexible enum FileError {
     /// The server holds as many open files and folders as it can.
     TooManyOpen @15,
     BadArgument @16,
+    /// This server can't do it (a folder that can't be watched, note 0034).
+    NotSupported @17,
 }

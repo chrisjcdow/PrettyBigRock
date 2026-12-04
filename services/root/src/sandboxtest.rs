@@ -219,8 +219,54 @@ pub fn run(sup: &Supervisor, storage: &Storage) -> Result<String, String> {
     sup.retire(Kind::Users)?;
     let summary = r?;
     let replaced = replaced_owner(sup, storage)?;
+    watching(storage)?;
     without_system_volume(sup, storage)?;
-    Ok(format!("{summary}, {replaced}"))
+    Ok(format!("{summary}, {replaced}, a folder watched"))
+}
+
+/// A folder on a real volume, watched (note 0034): making a file in it, writing that file and
+/// removing it each signal the watch, and a change in another folder doesn't.
+fn watching(storage: &Storage) -> Result<(), String> {
+    let disk = home(storage)?;
+    disk.folder("Watched")?;
+    disk.folder("Elsewhere")?;
+    let watched = disk.open("Watched", R)?;
+    let note = Notification::create().map_err(|e| format!("a notification: {e}"))?;
+    let copy = Notification(
+        note.0.duplicate(rights::SIGNAL | rights::TRANSFER).map_err(|e| format!("copying: {e}"))?,
+    );
+    watched.watch(copy, 1 << 5).map_err(|e| format!("watching: {e}"))?;
+    // Each change, then whether the watch was signalled within a few seconds.
+    let told = |what: &str| -> Result<(), String> {
+        match note.wait(time::after_ms(5_000)) {
+            Ok(bits) if bits & (1 << 5) != 0 => Ok(()),
+            other => Err(format!("{what} wasn't signalled ({other:?})")),
+        }
+    };
+    disk.write("Elsewhere/other.txt", "x")?;
+    if note.wait(time::after_ms(300)).is_ok_and(|b| b != 0) {
+        return Err("a change in another folder was signalled".into());
+    }
+    disk.write("Watched/new.txt", "made")?;
+    told("making a file")?;
+    disk.write("Watched/new.txt", "written again")?;
+    told("writing it")?;
+    disk.remove("Watched/new.txt");
+    told("removing it")?;
+    refused(
+        "watching a file",
+        disk.open("Elsewhere/other.txt", R)?.watch(note_copy(&note)?, 1),
+        FileError::NotAFolder,
+    )?;
+    remove_tree(&disk.root, "Watched");
+    remove_tree(&disk.root, "Elsewhere");
+    Ok(())
+}
+
+fn note_copy(n: &Notification) -> Result<Notification, String> {
+    n.0.duplicate(rights::SIGNAL | rights::TRANSFER)
+        .map(Notification)
+        .map_err(|e| format!("copying the notification: {e}"))
 }
 
 /// The system volume, `Home`, opened directly through the storage service.

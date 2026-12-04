@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
 use granite::memory::Memory;
+use granite::notification::Notification;
 use granite::process::role;
 use granite::{Handle, sys};
 use pbr_filetree::{Found, Kind, Mount, Tree, normalize};
@@ -187,6 +188,12 @@ impl File {
             }
             cursor = r.next;
         }
+    }
+
+    /// Asks the server to signal `bits` on `note` whenever this folder's entries change
+    /// (note 0034). The watch lasts as long as this capability.
+    pub fn watch(&self, note: Notification, bits: u64) -> Result<()> {
+        Ok(self.client.watch(note, bits)?)
     }
 
     /// The capability, for passing on.

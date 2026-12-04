@@ -47,10 +47,11 @@ use pbr_sandstone::{
     Stretch, Theme, Toolbar, WindowId, WindowSpec,
 };
 
-/// How often the folder is listed again to see what changed behind the window's back, in
-/// milliseconds (1.3 looked every time the disk's generation number moved; 2.0's tree has no
-/// such number to read, so it asks).
-pub const REFRESH_MS: u64 = 2000;
+/// The bits of the event loop's notification the folder shown, and `/Volumes`, are watched
+/// with (note 0034): when one is signalled, Files lists it again. (Bits 8 and up are an app's.)
+pub const FOLDER_CHANGED: u64 = 1 << 16;
+/// See [`FOLDER_CHANGED`].
+pub const VOLUMES_CHANGED: u64 = 1 << 17;
 /// The app that opens a file no app lists the extension of, as 1.3 sent every file that wasn't
 /// a `.bmp` to Notepad.
 pub const FALLBACK_APP: &str = "notepad";
@@ -100,6 +101,13 @@ pub trait System: Folders {
     /// Starts `app` with the file at `path` (read and write if the user may write it) and gives
     /// back the new app's number, or says in words why not.
     fn open_with(&mut self, app: &str, path: &str) -> Result<u32, String>;
+    /// Watches the folder at `path` from now on, in place of the one watched before, so that
+    /// [`FOLDER_CHANGED`] is signalled when its entries change (note 0034). A folder that can't
+    /// be watched is listed again only when the user asks.
+    fn watch_folder(&mut self, path: &str);
+    /// Watches `/Volumes`, so that [`VOLUMES_CHANGED`] is signalled when a volume comes or
+    /// goes.
+    fn watch_volumes(&mut self);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -148,7 +156,13 @@ pub enum Message {
     /// F5: list the folder again.
     Refresh,
     /// The timer: list the folder again, and set the timer again.
-    Tick,
+    /// What is watched changed (note 0034): the folder shown, `/Volumes`, or both.
+    Changed {
+        /// The folder shown.
+        folder: bool,
+        /// `/Volumes`.
+        volumes: bool,
+    },
     /// In the Open with… window: an app picked.
     WithSelect(usize),
     /// In the Open with… window: an app opened (double click, Enter).
@@ -209,6 +223,8 @@ pub struct FileManager<S: System> {
     log: Vec<String>,
     /// What the last `folder` line said, so that it is written again only when it changes.
     logged: Option<(String, Vec<Item>)>,
+    /// The folder last asked to be watched (note 0034), to watch again when it changes.
+    watched: Option<String>,
 }
 
 /// The places for the tree `sys` has. An administrator's tree has every volume under
@@ -230,6 +246,7 @@ fn places_of<S: System>(sys: &mut S) -> Vec<Place> {
 impl<S: System> FileManager<S> {
     /// A file manager over `sys`, showing Home. `offset_minutes` is the user's time zone.
     pub fn new(mut sys: S, offset_minutes: i32) -> FileManager<S> {
+        sys.watch_volumes();
         let places = places_of(&mut sys);
         let mut m = FileManager {
             sys,
@@ -246,6 +263,7 @@ impl<S: System> FileManager<S> {
             with: None,
             log: Vec::new(),
             logged: None,
+            watched: None,
         };
         // Home if the tree has one, else the top.
         let home = if m.sys.list(HOME).is_ok() { HOME } else { "/" };
@@ -358,6 +376,11 @@ impl<S: System> FileManager<S> {
                 Vec::new()
             }
         };
+        // The folder shown is the one watched, whichever way it came to be shown.
+        if self.watched.as_deref() != Some(self.folder.as_str()) {
+            self.sys.watch_folder(&self.folder);
+            self.watched = Some(self.folder.clone());
+        }
         items.retain(|i| !i.hidden);
         order::sort(&mut items, self.sort);
         self.selected = keep.and_then(|n| items.iter().position(|i| i.name == n));
@@ -823,7 +846,11 @@ impl<S: System> App for FileManager<S> {
 
     fn start(&mut self, cx: &mut Context<'_, Message>) {
         cx.focus("files");
-        cx.after(REFRESH_MS, Message::Tick);
+    }
+
+    fn notified(&self, bits: u64) -> Option<Message> {
+        let (folder, volumes) = (bits & FOLDER_CHANGED != 0, bits & VOLUMES_CHANGED != 0);
+        (folder || volumes).then_some(Message::Changed { folder, volumes })
     }
 
     fn shortcuts(&self) -> Vec<(Shortcut, Message)> {
@@ -933,11 +960,15 @@ impl<S: System> App for FileManager<S> {
             Message::Refresh => {
                 self.refresh();
             }
-            Message::Tick => {
-                // The volumes too, which come and go with the sticks plugged in.
-                self.places = places_of(&mut self.sys);
-                self.refresh();
-                cx.after(REFRESH_MS, Message::Tick);
+            Message::Changed { folder, volumes } => {
+                if volumes {
+                    self.places = places_of(&mut self.sys);
+                }
+                // A volume going may take the folder shown with it: `refresh` then shows the
+                // nearest folder above that is still there.
+                if folder || volumes {
+                    self.refresh();
+                }
             }
             Message::WithSelect(i) => {
                 if let Some(w) = self.with.as_mut().filter(|w| i < w.choices.len()) {

@@ -216,6 +216,14 @@ impl Connection {
         Ok(Notification(self.wake.0.duplicate(rights::SIGNAL | rights::TRANSFER)?))
     }
 
+    /// The same, and able to be copied: for a program that hands a copy to each of several
+    /// services as time goes on (Files, watching each folder it shows; note 0034).
+    pub fn notifier_to_share(&self) -> Result<Notification, Error> {
+        Ok(Notification(
+            self.wake.0.duplicate(rights::SIGNAL | rights::TRANSFER | rights::DUPLICATE)?,
+        ))
+    }
+
     /// The last error met while handling events inside the library (asking for buffers after
     /// a configure, say), which `next_event` could not return. Taking it clears it.
     pub fn take_error(&mut self) -> Option<Error> {

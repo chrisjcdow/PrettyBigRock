@@ -36,9 +36,11 @@ mod program {
     use alloc::vec;
     use alloc::vec::Vec;
     use granite::endpoint::Endpoint;
+    use granite::notification::Notification;
+    use granite::sys::rights;
     use pbr_browse::{BrowseError, Folders, Item};
     use pbr_files::{Error, FileError, Files, READ, READ_WRITE};
-    use pbr_files_app::{FileManager, Opener, System};
+    use pbr_files_app::{FOLDER_CHANGED, FileManager, Opener, System, VOLUMES_CHANGED};
     use pbr_interfaces::pbr_sandbox as sandbox;
     use pbr_interfaces::pbr_users as users;
     use pbr_sandstone::Runtime;
@@ -67,6 +69,30 @@ mod program {
         /// `None` if the app wasn't given the sandbox manager (it always is, when started by a
         /// session's sandbox manager).
         sandbox: Option<sandbox::Client>,
+        /// The event loop's notification, a copy that can be copied again: each folder watched
+        /// is given a copy to signal (note 0034). `None` if it couldn't be had.
+        bell: Option<Notification>,
+        /// The folder shown, and `/Volumes`, as watched: a watch lasts as long as its
+        /// capability, so these are kept, and replacing one ends its watch.
+        shown: Option<pbr_files::File>,
+        volumes: Option<pbr_files::File>,
+    }
+
+    impl Machine {
+        /// Watches the folder at `path` (READ is enough), signalling `bits`; `None` if it can't
+        /// be watched, which only means Files lists it again when asked.
+        fn watched(&self, path: &str, bits: u64) -> Option<pbr_files::File> {
+            let bell = self.bell.as_ref()?;
+            let copy = bell.0.duplicate(rights::SIGNAL | rights::TRANSFER).ok()?;
+            let folder = self.files.open(path, READ).ok()?;
+            match folder.watch(Notification(copy), bits) {
+                Ok(()) => Some(folder),
+                Err(e) => {
+                    say!("can't watch {path}: {}", pbr_files::describe(e));
+                    None
+                }
+            }
+        }
     }
 
     impl Machine {
@@ -154,6 +180,15 @@ mod program {
         fn open_with(&mut self, app: &str, path: &str) -> Result<u32, String> {
             self.launch(app, path)
         }
+
+        fn watch_folder(&mut self, path: &str) {
+            // The old watch ends as its capability goes.
+            self.shown = self.watched(path, FOLDER_CHANGED);
+        }
+
+        fn watch_volumes(&mut self) {
+            self.volumes = self.watched("/Volumes", VOLUMES_CHANGED);
+        }
     }
 
     /// The user's time zone, in minutes east of UTC, as `pbr.users` says in its `timezone`
@@ -199,7 +234,15 @@ mod program {
             c.set_timeout_ms(SERVICE_TIMEOUT_MS);
         }
         let offset = users.as_ref().map_or(0, time_zone);
-        let mut manager = FileManager::new(Machine { files, sandbox }, offset);
+        let bell = match conn.notifier_to_share() {
+            Ok(n) => Some(n),
+            Err(e) => {
+                say!("can't copy the event loop's notification ({e:?}): folders aren't watched");
+                None
+            }
+        };
+        let machine = Machine { files, sandbox, bell, shown: None, volumes: None };
+        let mut manager = FileManager::new(machine, offset);
         if path.starts_with('/') {
             manager = manager.starting_at(&path);
         }

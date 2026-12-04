@@ -38,6 +38,7 @@ use alloc::vec::Vec;
 use granite::endpoint::{Endpoint, ReplyCap};
 use granite::interface::{CallError, OutCap};
 use granite::message::Incoming;
+use granite::notification::Notification;
 use granite::sys::rights;
 use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeInfo, NodeKind, Space};
 use pbr_interfaces::pbr_storage::{self as storage, VolumeState};
@@ -73,6 +74,8 @@ struct Node {
     records: Option<u32>,
     /// Its copies of the volumes' roots, made when first needed, by volume number.
     copies: BTreeMap<u32, file::Client>,
+    /// Who to tell when the volumes change (`watch`, note 0034): its notification and bits.
+    watch: Option<(Notification, u64)>,
 }
 
 /// The folder, for every session.
@@ -161,6 +164,12 @@ impl Volumes {
             }
             let names: Vec<&str> = self.roots.iter().map(|r| r.name.as_str()).collect();
             granite::println!("users: /Volumes has {}.", names.join(", "));
+            // Whoever watches `/Volumes` lists it again (note 0034).
+            for n in self.nodes.values() {
+                if let Some((note, bits)) = &n.watch {
+                    let _ = note.signal(*bits);
+                }
+            }
         }
         changed
     }
@@ -211,7 +220,7 @@ impl Volumes {
         if self.next == 0 {
             self.next = 1;
         }
-        let node = Node { session, parent, rights, records, copies: BTreeMap::new() };
+        let node = Node { session, parent, rights, records, copies: BTreeMap::new(), watch: None };
         self.nodes.insert(number, node);
         Some(number)
     }
@@ -397,6 +406,19 @@ impl file::Server for Volumes {
             }
             Err(e) => answered(reply.err(e)),
         }
+    }
+
+    fn watch(&mut self, note: Notification, bits: u64, reply: file::watch::Reply) {
+        answered(match self.node(reply.badge()) {
+            Err(e) => reply.err(e),
+            Ok((_, rights)) if rights & FileRights::READ.0 == 0 => reply.err(FileError::NoRight),
+            Ok((number, _)) => {
+                if let Some(n) = self.nodes.get_mut(&number) {
+                    n.watch = Some((note, bits));
+                }
+                reply.ok()
+            }
+        })
     }
 
     fn space(&mut self, reply: file::space::Reply) {
