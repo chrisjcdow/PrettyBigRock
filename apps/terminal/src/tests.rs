@@ -617,9 +617,18 @@ fn the_grid_follows_the_windows_size() {
     r.h.resize(300, 200);
     // (300 - 16) / 6 = 47 columns; (200 - 12) / 12 = 15 rows.
     assert_eq!(r.h.app().grid_size(), (47, 15));
-    // The line being read is shown again, at the top, and editing goes on.
+    // What was on the screen still is, the line being read is shown again after it, and
+    // editing goes on.
     assert!(r.h.app().is_reading());
-    assert_eq!(r.shown(), ["chris:/Home>"]);
+    assert_eq!(
+        r.shown(),
+        [
+            "PrettyBigRock 2.0.0-alpha.1 terminal",
+            "Type 'help' to see what I can do.",
+            "",
+            "chris:/Home>"
+        ]
+    );
     assert_eq!(r.line("ls"), "ls");
     // Bigger again.
     r.h.resize(600, 400);
@@ -627,16 +636,24 @@ fn the_grid_follows_the_windows_size() {
 }
 
 #[test]
-fn what_was_on_the_screen_can_still_be_looked_back_at_after_a_resize() {
+fn a_smaller_window_keeps_the_last_rows_and_the_rest_can_be_looked_back_at() {
     let mut r = fresh();
+    for i in 1..=20 {
+        r.says(&format!("line {i}\n"));
+    }
+    // 3 rows of greeting, 20 of output and the prompt fill 24 of the 25 rows.
+    assert_eq!(r.h.app().kept_rows(), 0);
     r.h.resize(300, 200);
+    // 15 rows: the last 14 rows of text and the prompt stay; the first 9 go above.
+    let shown = r.shown();
+    assert_eq!((shown[0].as_str(), shown.last().unwrap().as_str()), ("line 7", "chris:/Home>"));
+    assert_eq!(r.h.app().kept_rows(), 9);
     r.h.key(Key::PageUp);
-    assert_eq!(r.shown()[0], "PrettyBigRock 2.0.0-alpha.1 terminal");
-    assert!(r.h.app().kept_rows() >= 2);
+    assert!(r.shown().iter().any(|row| row == "PrettyBigRock 2.0.0-alpha.1 terminal"));
     // Typing is at the bottom again.
     r.h.type_text("x");
     assert_eq!(r.h.app().scrolled_back(), 0);
-    assert_eq!(r.shown(), ["chris:/Home> x"]);
+    assert_eq!(r.shown().last().unwrap(), "chris:/Home> x");
 }
 
 #[test]

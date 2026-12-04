@@ -166,7 +166,7 @@ impl Console {
     }
 
     /// Starts using a screen, a new one or the old one found again. The whole grid is drawn on
-    /// it. If it has another size the terminal changes size and starts blank.
+    /// it. If it has another size the terminal changes size, keeping what fits of its text.
     fn set_screen(&mut self, screen: Screen) {
         let layout = screen.layout();
         let grid = self.terminal.grid();

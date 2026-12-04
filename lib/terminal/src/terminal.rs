@@ -172,11 +172,12 @@ impl Terminal {
         }
     }
 
-    /// Moves to a screen of another size. The text on the old one is not carried over (the
-    /// new screen starts blank, with all of it to be drawn), except that with scrollback on
-    /// ([`Terminal::set_scrollback`]) it goes into the rows kept above the screen, so it can
-    /// still be looked back at. A line being read is shown again at the top. `false`, and
-    /// nothing changed, if the size is refused (see [`Grid::new`]).
+    /// Moves to a screen of another size, carrying the old one's text over (see
+    /// [`Grid::carry_from`]): what fits stays on the screen, ending where the cursor was, and
+    /// the rest goes into the rows kept above it when scrollback is on
+    /// ([`Terminal::set_scrollback`]). A line being read is shown again where it was, after
+    /// that text. All of the new screen is to be drawn. `false`, and nothing changed, if the
+    /// size is refused (see [`Grid::new`]).
     pub fn resize(&mut self, columns: usize, rows: usize) -> bool {
         let Some(mut grid) = Grid::new(columns, rows) else { return false };
         // The line being read is taken off the old screen first, so that it isn't kept twice:
@@ -186,7 +187,7 @@ impl Terminal {
         }
         grid.set_scrollback(self.grid.history_limit());
         let old = core::mem::replace(&mut self.grid, grid);
-        self.grid.take_history_from(old);
+        self.grid.carry_from(old);
         if let Some(r) = &mut self.reading {
             r.view = EditView::start(&mut self.grid, &r.prompt, &self.editor);
         }
@@ -349,8 +350,8 @@ mod tests {
         assert!(!t.resize(0, 5));
         assert_eq!(t.grid().columns(), 10, "a refused size changes nothing");
         assert!(t.resize(6, 2));
-        assert_eq!(rows(&t), ["> ab  ", "      "]);
-        assert_eq!(t.caret(), Some((4, 0)));
+        assert_eq!(rows(&t), ["old   ", "> ab  "]);
+        assert_eq!(t.caret(), Some((4, 1)));
         assert_eq!(t.take_changes().dirty_rows().count(), 2, "all of it is new");
         // Editing goes on.
         type_in(&mut t, "cdef");
@@ -361,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_keeps_the_old_screen_to_look_back_at() {
+    fn a_resize_keeps_the_text_on_the_screen_and_the_rest_to_look_back_at() {
         let mut t = terminal(8, 3);
         t.set_scrollback(50);
         t.write("one\ntwo\nthree\nfour\n");
@@ -370,14 +371,19 @@ mod tests {
         let kept = t.grid().scrollback_len();
         assert_eq!(kept, 2, "'one' and 'two' scrolled off");
         assert!(t.resize(5, 4));
-        // The line being read is shown again on the new screen, and not kept as old text.
-        assert_eq!(rows(&t)[0], "> ab ");
-        assert_eq!(t.caret(), Some((4, 0)));
+        // The text stays on the new screen, and the line being read is shown again after
+        // it, not kept as old text.
+        assert_eq!(rows(&t), ["three", "four ", "> ab ", "     "]);
+        assert_eq!(t.caret(), Some((4, 2)));
         let kept = t.grid().scrollback_len();
         let lines: Vec<String> = (0..kept)
             .map(|i| (0..8).map(|c| t.grid().cell_back(kept - i, c, 0)).collect::<String>())
             .collect();
-        assert_eq!(lines, ["one     ", "two     ", "three   ", "four    "]);
+        assert_eq!(lines, ["one     ", "two     "]);
+        // Smaller: the rows that no longer fit go above the screen, oldest first.
+        assert!(t.resize(5, 2));
+        assert_eq!(rows(&t), ["four ", "> ab "]);
+        assert_eq!(t.grid().scrollback_len(), 3);
         // And the setting survives, so scrolling goes on being kept.
         t.write("a\nb\nc\nd\ne\n");
         assert!(t.grid().scrollback_len() > kept);
