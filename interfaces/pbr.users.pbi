@@ -130,6 +130,11 @@ flexible enum SystemState {
 /// Where the users and their files are kept.
 @15 fn system() -> (state: SystemState) error UsersError;
 
+/// Signals `bits` on `note` whenever this session's user's settings change (`set`, from any of
+/// the user's sessions or apps; docs/design/0034-being-told.md, section 2). Replaces this
+/// session's earlier watch.
+@16 fn watch_settings(note: handle<notification>, bits: u64) -> () error UsersError;
+
 /// What can go wrong.
 flexible enum UsersError {
     /// Only administrators may.

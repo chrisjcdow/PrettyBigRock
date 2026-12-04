@@ -81,6 +81,7 @@ impl Console {
         }
         let up_ns = crate::time::now_ns();
         self.kept.push(Record { seq: 0, up_ns, process, level, name, text });
+        NEW_RECORDS.store(true, core::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -122,6 +123,34 @@ static CONSOLE: IrqSpinLock<Console> = IrqSpinLock::new(
         kernel_level: LogLevel::Info,
     },
 );
+
+/// Set when a record is kept, and cleared when the watcher is told (note 0034).
+static NEW_RECORDS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Who is told of new records (`log_watch`): a notification and its bits.
+static WATCH: crate::sync::SpinLock<
+    Option<(alloc::sync::Arc<crate::obj::notification::Notification>, u64)>,
+> = crate::sync::SpinLock::new(Level::LogWatch, "who is told of new log records", None);
+
+/// From now on, `bits` are signalled on `note` when records are kept (note 0034), in place of
+/// whoever was told before.
+pub fn set_watch(note: alloc::sync::Arc<crate::obj::notification::Notification>, bits: u64) {
+    *WATCH.lock() = Some((note, bits));
+    NEW_RECORDS.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Tells the watcher if records were kept since it was last told. Called only where no lock is
+/// held (the end of a system call, the idle loop): records are kept from places that may hold
+/// any lock, where waking a thread isn't allowed, so keeping one only sets a flag.
+pub fn tell_watcher() {
+    use core::sync::atomic::Ordering::Relaxed;
+    if NEW_RECORDS.load(Relaxed) && NEW_RECORDS.swap(false, Relaxed) {
+        let watch = WATCH.lock().clone();
+        if let Some((note, bits)) = watch {
+            note.signal(bits);
+        }
+    }
+}
 
 /// Whether debug records are kept: `log=debug` on the command line (note 0032, section 2).
 static DEBUG: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

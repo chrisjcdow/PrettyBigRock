@@ -255,6 +255,7 @@ pub mod num {
     pub const NOTIFICATION_WAIT: u64 = 62;
     pub const LOG_WRITE: u64 = 70;
     pub const LOG_READ: u64 = 71;
+    pub const LOG_WATCH: u64 = 73;
     pub const CONSOLE_SCREEN_RELEASE: u64 = 72;
     pub const DEVICE_MEMORY_SLICE: u64 = 80;
     pub const DEVICE_MEMORY_INFO: u64 = 81;
@@ -408,6 +409,12 @@ pub fn log_write(log: u32, level: u64, text: &str) -> Result<()> {
 /// sequence number to read from next, and how many records had already gone.
 pub fn log_read(log: u32, from: u64, buf: &mut [u8]) -> Result<(u64, u64)> {
     call(num::LOG_READ, [log.into(), from, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0])
+}
+
+/// Asks the kernel to signal `bits` on the notification `note` whenever records are added to
+/// the log (note 0034), through `log` (a handle with the read right; interface 1.5).
+pub fn log_watch(log: u32, note: u32, bits: u64) -> Result<()> {
+    call(num::LOG_WATCH, [log.into(), note.into(), bits, 0, 0, 0]).map(|_| ())
 }
 
 /// Ends the whole process with `status`.

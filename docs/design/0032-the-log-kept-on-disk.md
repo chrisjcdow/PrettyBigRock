@@ -90,9 +90,10 @@ when it appears and goes, and is the one asked to turn the computer off or resta
   (through `/Volumes`); standard users and apps don't.
 - **When**: once the system volume is found, it writes every record the ring still holds (the
   whole start so far, unless more than 256 KiB came before it, which is then noted as lost);
-  then, every second, whatever is new, if anything; and once more just before it asks the
-  power service to turn off or restart. Writing only when there is something new spares a USB
-  stick.
+  then, when the kernel says records were added (`log_watch`, note 0034), it gathers for a
+  second and writes what is new; and once more just before it asks the power service to turn
+  off or restart. Nothing logged, nothing written, and no waking up; a burst of lines is one
+  write, which spares a USB stick.
 - **How much**: at most 4 MiB a start; past that, one record saying the rest isn't kept. The ten
   newest starts are kept; older files are removed at start.
 - **Not kept**: with the system volume in memory (no disk to keep it on), or after the system
@@ -183,6 +184,8 @@ None.
 
 ## Changes
 
+- 4 December 2026: the users service is told of new records (`log_watch`, note 0034) rather than
+  waking every second.
 - 4 December 2026: before anything was built, on Chris's question of what logging will need in
   later versions: entries are **records** (time, writer, level, text) rather than bytes;
   `log_write` takes a **level** (0 still info); each process has a **fair share** of the ring;

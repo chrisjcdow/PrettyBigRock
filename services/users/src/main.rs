@@ -164,6 +164,11 @@ const POWER_BUTTON: u64 = 1 << 60;
 /// `watch`): `/Volumes` is brought up to date, and the system volume looked for.
 const STORAGE_CHANGED: u64 = 1 << 59;
 const WATCHED: u64 = INPUT_GONE | FRONT_GONE | VOLUME_GONE | POWER_BUTTON | STORAGE_CHANGED;
+/// The kernel signals this bit when records are added to the log (`log_watch`, note 0034):
+/// they are saved a moment later, gathered (note 0032).
+const LOG_NEW: u64 = 1 << 58;
+/// Sessions' bits are below every bit above: at most this many sessions at once.
+const SESSION_BITS: u32 = 58;
 /// How long to wait for the storage service to find the disk the machine started from: it
 /// gives up itself after a minute.
 const BOOT_DISK_MS: u64 = 90_000;
@@ -255,6 +260,8 @@ struct Service {
     volumes: Volumes,
     /// Sessions' desktops' `watch_system`s: (session number, notification, bits).
     system_watchers: Vec<(u32, Notification, u64)>,
+    /// `watch_settings` (note 0034): (session number, notification, bits).
+    settings_watchers: Vec<(u32, Notification, u64)>,
     /// This start's log, kept on the system volume (note 0032), if it can be.
     keeper: Option<keeper::Keeper>,
 }
@@ -319,6 +326,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         layout_set: false,
         volumes: Volumes::new(),
         system_watchers: Vec::new(),
+        settings_watchers: Vec::new(),
         keeper: None,
     };
     // The log is kept from now on, if there is a disk to keep it on.
@@ -328,6 +336,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         s.keeper = keeper::Keeper::start(log, &s.system.root);
         if let Some(k) = &mut s.keeper {
             k.save();
+            k.watch(&s.ended, LOG_NEW);
         }
     }
     s.watch_storage();
@@ -804,8 +813,8 @@ impl Service {
 
         // Its sandbox manager: its own endpoint, this session's `pbr.users`, the archive, the
         // kernel log (without the right to take over the screen) and the tree.
-        // (Bit 63 is `INPUT_GONE`.)
-        let bit = (0..63)
+        // (The bits above are this service's own: `LOG_NEW` and up.)
+        let bit = (0..SESSION_BITS)
             .find(|b| !self.sessions.iter().any(|s| s.bit == *b))
             .ok_or("too many sessions")?;
         let ep = Endpoint::create().map_err(|e| format!("an endpoint: {e}"))?;
@@ -942,6 +951,7 @@ impl Service {
             let mut s = self.sessions.remove(i);
             self.volumes.end_session(s.number);
             self.system_watchers.retain(|w| w.0 != s.number);
+            self.settings_watchers.retain(|w| w.0 != s.number);
             match s.history.crashed(now_ms()) {
                 Decision::Restart { delay_ms } => {
                     granite::println!(
@@ -1337,15 +1347,16 @@ fn serve(s: &mut Service) {
     // When to look at what this service holds next. Nothing is looked at on a timer unless
     // something is awaited: what it holds signals it when it goes.
     let mut check_at: Option<u64> = None;
-    // When the log is next saved (note 0032), while it is kept.
-    let mut save_at = time::after_ms(keeper::EVERY_MS);
+    // When the log is next saved: a moment after the kernel said records were added (notes
+    // 0032 and 0034), so that a burst of them is one write.
+    let mut save_at: Option<u64> = None;
     loop {
         if s.waiting() && check_at.is_none() {
             check_at = Some(time::after_ms(CHECK_MS));
         }
         let mut wake = check_at.unwrap_or(time::FOREVER);
-        if s.keeper.as_ref().is_some_and(keeper::Keeper::keeping) {
-            wake = wake.min(save_at);
+        if let Some(t) = save_at {
+            wake = wake.min(t);
         }
         if let Some(due) = s.pending.iter().map(|p| p.due).min() {
             wake = wake.min(due * 1_000_000);
@@ -1384,6 +1395,9 @@ fn serve(s: &mut Service) {
                 }
             }
             Ok(Event::Signal(bits)) => {
+                if bits & LOG_NEW != 0 && save_at.is_none() {
+                    save_at = Some(time::after_ms(keeper::GATHER_MS));
+                }
                 if bits & POWER_BUTTON != 0 && !s.shut_down {
                     // As if Turn off were chosen; it returns only if the computer can't be.
                     let _ = s.power("the power button", false);
@@ -1399,7 +1413,7 @@ fn serve(s: &mut Service) {
                 if bits & STORAGE_CHANGED != 0 {
                     s.storage_changed();
                 }
-                s.ended(bits & !WATCHED)
+                s.ended(bits & !(WATCHED | LOG_NEW))
             }
             // The last copy of a `/Volumes` capability has gone.
             Ok(Event::Gone(badge)) => s.volumes.gone(badge),
@@ -1413,8 +1427,8 @@ fn serve(s: &mut Service) {
             check_at = None;
             s.check();
         }
-        if time::now() >= save_at {
-            save_at = time::after_ms(keeper::EVERY_MS);
+        if save_at.is_some_and(|t| time::now() >= t) {
+            save_at = None;
             if let Some(k) = &mut s.keeper {
                 k.save();
             }
@@ -1784,6 +1798,13 @@ impl Calls<'_> {
             self.s.layout_set = false;
             self.s.keep_layout();
         }
+        // Every session of this user that watches its settings is told (note 0034).
+        let sessions = &self.s.sessions;
+        for (number, note, bits) in &self.s.settings_watchers {
+            if sessions.iter().any(|s| s.number == *number && s.user.name == name) {
+                let _ = note.signal(*bits);
+            }
+        }
         Ok(())
     }
 }
@@ -1843,6 +1864,26 @@ impl users_if::Server for Calls<'_> {
     ) {
         let number = self.s.sessions[self.session].number;
         let w = &mut self.s.system_watchers;
+        w.retain(|w| w.0 != number);
+        if w.len() >= MAX_SYSTEM_WATCHERS {
+            w.remove(0);
+        }
+        w.push((number, note, bits));
+        answered(reply.ok())
+    }
+
+    fn watch_settings(
+        &mut self,
+        note: Notification,
+        bits: u64,
+        reply: users_if::watch_settings::Reply,
+    ) {
+        // The session's own capability and the desktop's, as `settings`; not Welcome's.
+        if self.access == Access::Welcome {
+            return answered(reply.err(UsersError::NotAllowed));
+        }
+        let number = self.s.sessions[self.session].number;
+        let w = &mut self.s.settings_watchers;
         w.retain(|w| w.0 != number);
         if w.len() >= MAX_SYSTEM_WATCHERS {
             w.remove(0);

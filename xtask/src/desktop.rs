@@ -1107,6 +1107,13 @@ impl Run<'_> {
             self.terminal_line(line)?;
             self.line(shows)?;
         }
+        // A new time zone shows on the taskbar's clock at once: the desktop is told the
+        // setting changed (note 0034), rather than reading it again on a timer. Then back.
+        for (zone, minutes) in [("+02:00", 120), ("+00:00", 0)] {
+            let drawn = self.count("desktop: clock ");
+            self.terminal_line(&format!("set timezone {zone}"))?;
+            self.clock_in(minutes, drawn + 1)?;
+        }
         self.layouts()?;
         self.minimise(&w)?;
         self.close_app("Terminal", "terminal")
@@ -1245,7 +1252,14 @@ impl Run<'_> {
     /// The taskbar's clock shows the time and date: the guest's clock is the host's (QEMU
     /// starts it from the host's, in UTC), and the test user's time zone is +00:00.
     fn clock(&mut self) -> Result<(), String> {
-        let text = self.line("desktop: clock ")?;
+        self.clock_in(0, 1)
+    }
+
+    /// Waits for the clock to have been drawn `n` times, and checks the last time shows the
+    /// host's time in the time zone `minutes` east of UTC.
+    fn clock_in(&mut self, minutes: i32, n: usize) -> Result<(), String> {
+        self.lines("desktop: clock ", n)?;
+        let text = self.text();
         let shown = text
             .lines()
             .rev()
@@ -1257,11 +1271,11 @@ impl Run<'_> {
             .as_secs();
         // It was drawn up to a few minutes ago (the clock line is written when it changes).
         let fits = (0..=5u64).any(|m| {
-            let (time, date) = pbr_desktop::clock::local(now.saturating_sub(m * 60), 0);
+            let (time, date) = pbr_desktop::clock::local(now.saturating_sub(m * 60), minutes);
             format!("{time} {date}") == shown
         });
         if !fits {
-            let (time, date) = pbr_desktop::clock::local(now, 0);
+            let (time, date) = pbr_desktop::clock::local(now, minutes);
             return Err(format!("the taskbar's clock shows {shown}, at {time} {date}"));
         }
         Ok(())

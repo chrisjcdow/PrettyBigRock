@@ -6,8 +6,9 @@
 //! The kernel keeps the newest records of everything printed in memory; this reads them, with a
 //! copy of the kernel log that has the `READ` right (only this service is given one), and adds
 //! them to this start's file, `System/logs/start-NNNN.jsonl`, in JSON Lines (one JSON object a
-//! line, section 6). It writes whatever is new once a second, and once more just before the
-//! computer is turned off or restarted. Keeping the log must never be what breaks a start, so a
+//! line, section 6). The kernel signals when records are added (note 0034); they are gathered
+//! for a second and then written, and once more just before the computer is turned off or
+//! restarted. Nothing logged, nothing written, and no waking up. Keeping the log must never be what breaks a start, so a
 //! failure is logged once and keeping stops.
 
 use alloc::format;
@@ -26,8 +27,9 @@ const KEEP: u32 = 10;
 const MAX_FILE: u64 = 4 << 20;
 /// The most one `write` takes (`pbr.file`'s `bytes<65536>`).
 const MAX_WRITE: usize = 65536;
-/// How often whatever is new is written.
-pub const EVERY_MS: u64 = 1000;
+/// How long new records are gathered after the kernel says some were added, before they are
+/// written: one write for a burst of lines spares a USB stick (note 0032).
+pub const GATHER_MS: u64 = 1000;
 const READ_WRITE: FileRights = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
 
 /// This start's log file, being written.
@@ -104,6 +106,13 @@ impl Keeper {
         file.write(0, header.as_bytes()).map_err(fail("writing its first line"))?;
         granite::println!("users: keeping this start's log in {path}.");
         Ok(Keeper { log, next: 0, file, at: header.len() as u64, wall, stopped: false })
+    }
+
+    /// Asks the kernel to signal `bits` on `note` when records are added (note 0034).
+    pub fn watch(&mut self, note: &granite::notification::Notification, bits: u64) {
+        if let Err(e) = granite::sys::log_watch(self.log.raw(), note.0.raw(), bits) {
+            self.stop(&format!("the kernel won't say when records are added: {e}"));
+        }
     }
 
     /// Writes every record that is new since the last time.
@@ -186,10 +195,5 @@ impl Keeper {
             self.stopped = true;
             granite::warn!("users: the log is no longer kept on the system volume ({why}).");
         }
-    }
-
-    /// Whether it is still keeping the log.
-    pub fn keeping(&self) -> bool {
-        !self.stopped
     }
 }

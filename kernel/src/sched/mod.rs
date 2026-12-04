@@ -666,6 +666,8 @@ pub fn join(t: &Thread) {
 /// Each core's idle loop: run whatever's ready, otherwise wait for an interrupt.
 pub fn idle_loop() -> ! {
     loop {
+        // Holding nothing: the place to tell the log's watcher of new records (note 0034).
+        crate::console::tell_watcher();
         arch::irq_disable();
         schedule(Action::Idle);
         arch::wait_for_interrupt();

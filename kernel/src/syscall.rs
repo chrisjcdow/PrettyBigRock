@@ -44,10 +44,13 @@ pub fn handle(num: u64, a: [u64; 6]) -> (u64, u64, u64) {
     let me = sched::current();
     let Some(u) = me.user.as_ref() else { return (Error::BadState as u64, 0, 0) };
     let p = u.process.clone();
-    match dispatch(&me, &p, num, a) {
+    let r = match dispatch(&me, &p, num, a) {
         Ok((r1, r2)) => (0, r1, r2),
         Err(e) => (e as u64, 0, 0),
-    }
+    };
+    // Holding nothing: the place to tell the log's watcher of new records (note 0034).
+    crate::console::tell_watcher();
+    r
 }
 
 fn handle_arg(x: u64) -> Result<u32, Error> {
@@ -447,6 +450,20 @@ fn dispatch(me: &Arc<Thread>, p: &Arc<Process>, num: u64, a: [u64; 6]) -> R {
             let got = crate::console::read_kept(a[1], &mut buf);
             p.space.lock().copy_out(a[2], &buf[..got.copied])?;
             Ok((got.next, got.lost))
+        }
+
+        // Being told of new records (note 0034): the notification a[1] gets bits a[2].
+        73 => {
+            let e = get(p, a[0])?;
+            if !matches!(e.object, Object::Log) {
+                return Err(Error::WrongType);
+            }
+            require(e.rights, rights::READ)?;
+            let n = get(p, a[1])?;
+            let Object::Notification(note) = n.object else { return Err(Error::WrongType) };
+            require(n.rights, rights::SIGNAL)?;
+            crate::console::set_watch(note, a[2]);
+            Ok((0, 0))
         }
 
         72 => {

@@ -77,11 +77,12 @@ const CLOCK: u32 = 0x4000_0000;
 /// How soon after the start menu is closed by a press elsewhere a press on the start button
 /// counts as that same press (nanoseconds; the two arrive one after the other).
 const DISMISS_NS: u64 = 250_000_000;
-/// How often the clock reads the time zone again, in seconds (see `Desktop::tick`).
-const ZONE_CHECK_S: u64 = 5;
 /// The bit the users service signals on this app's wake-up notification when where the files
 /// are kept changes (`pbr.users`' `watch_system`): the start-up disk taken out, say.
 const SYSTEM_CHANGED: u64 = 1 << 40;
+/// The bit the users service signals when this user's settings change (`pbr.users`'
+/// `watch_settings`, note 0034): a `set timezone` in the terminal, say.
+const SETTINGS_CHANGED: u64 = 1 << 41;
 /// Two clicks on the same icon within this long are a double click (nanoseconds).
 const DOUBLE_CLICK: u64 = 500_000_000;
 /// The start menu's heading: the theme's heading style, which sandstone's dialogs use too, so
@@ -267,6 +268,7 @@ fn main(mut start: granite::Start) -> i32 {
     d.say_icons();
     d.tick();
     d.watch_system();
+    d.watch_settings();
     say!("ready, {} apps, {} screens.", d.apps.len(), d.screens.len());
     d.check_system();
     // The Welcome window, until the user has answered it (note 0024, section 6a).
@@ -574,11 +576,20 @@ impl Desktop {
         }
     }
 
-    /// Redraws the clock when the time it shows has changed, and sets the timer again: for
-    /// the next minute, or sooner (every `ZONE_CHECK_S`), because the time zone is read again
-    /// each time. `pbr.users` has no way to say a setting changed, so a `set timezone` in the
-    /// terminal shows on the clock within a few seconds this way.
+    /// Redraws the clock when the time it shows has changed, and sets the timer again for
+    /// the next minute. A change of time zone comes as [`SETTINGS_CHANGED`] instead.
     fn tick(&mut self) {
+        let (time, date) = clock::local(time::wall_seconds(), self.timezone);
+        if format!("{time} {date}") != self.clock_said {
+            self.draw_panel();
+        }
+        let next = clock::until_next_minute(time::wall_seconds());
+        self.conn.set_timer(CLOCK, time::after_ms(next * 1000));
+    }
+
+    /// The user's settings changed: the time zone is read again, and the clock redrawn if it
+    /// now says something else.
+    fn settings_changed(&mut self) {
         if let Some(u) = &self.users
             && let Ok(list) = u.settings()
         {
@@ -586,12 +597,20 @@ impl Desktop {
             self.timezone =
                 tz.and_then(|s| pbr_manifest::settings::timezone_minutes(&s.value)).unwrap_or(0);
         }
-        let (time, date) = clock::local(time::wall_seconds(), self.timezone);
-        if format!("{time} {date}") != self.clock_said {
-            self.draw_panel();
+        self.tick();
+    }
+
+    /// Asks the users service to signal [`SETTINGS_CHANGED`] when this user's settings change
+    /// (note 0034).
+    fn watch_settings(&mut self) {
+        let Some(u) = &self.users else { return };
+        let r =
+            self.conn.notifier_to_send().map_err(|e| alloc::format!("{e:?}")).and_then(|n| {
+                u.watch_settings(n, SETTINGS_CHANGED).map_err(|e| alloc::format!("{e}"))
+            });
+        if let Err(e) = r {
+            say!("can't watch the settings: {e}");
         }
-        let next = clock::until_next_minute(time::wall_seconds()).min(ZONE_CHECK_S);
-        self.conn.set_timer(CLOCK, time::after_ms(next * 1000));
     }
 
     // ---- The start menu ------------------------------------------------------------------
@@ -1333,7 +1352,15 @@ impl Desktop {
                 // Sizes may have changed: everything is drawn again as it is configured.
             }
             Event::Timer(CLOCK) => self.tick(),
-            Event::Notified(bits) if bits & SYSTEM_CHANGED != 0 => self.check_system(),
+            // (Both may come in one signal.)
+            Event::Notified(bits) => {
+                if bits & SYSTEM_CHANGED != 0 {
+                    self.check_system();
+                }
+                if bits & SETTINGS_CHANGED != 0 {
+                    self.settings_changed();
+                }
+            }
             Event::Disconnected => {
                 say!("the display server has gone.");
                 *code = 3;

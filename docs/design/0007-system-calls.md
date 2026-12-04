@@ -240,6 +240,7 @@ be in the lower half. (It was added while building M3; programs can't set `FS` t
 |-----|------|-----------|---------|-------|
 | 70 | `log_write` | log h, text address, length, level | | `WRITE` |
 | 71 | `log_read` | log h, from, buffer address, length | next, lost | `READ` |
+| 73 | `log_watch` | log h, notification h, bits | | `READ` (log), `SIGNAL` (notification) |
 
 The text must be UTF-8, at most 1024 bytes per call. The kernel adds the process's name, makes
 each line a record of its own, and replaces control characters but tabs with `?`. The level
@@ -262,7 +263,8 @@ never reused, even if its call is retired.
   program's start-up role 13. `machine_power` is the first call to answer `NOT_SUPPORTED`.
   M7 ships **1.4** (note 0027) and then **1.5** (note 0032): call 71 (`log_read`), the level
   in `log_write`, `READ` on the kernel log, records split and stamped a line at a time, and
-  start-up role 14 (`LOG_READ`).
+  start-up role 14 (`LOG_READ`); and (note 0034) call 73, `log_watch`, which signals a
+  notification when records are added.
 - **The system page's header carries the same version** as the `version` call. The kernel
   writes it from the one constant that defines the version. (Until M5 the header still said
   1.0 under a 1.1 kernel; nothing read it.)

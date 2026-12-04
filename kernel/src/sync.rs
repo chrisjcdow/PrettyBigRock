@@ -70,6 +70,8 @@ pub enum Level {
     Test = 19,
     /// A process's share of the kept log (note 0032), taken alone, before the console.
     LogBudget = 20,
+    /// Who is told of new log records (note 0034), taken alone, where no lock is held.
+    LogWatch = 21,
     // Interrupt-masking spin locks.
     /// The list of every thread, for diagnostics (taken before anything else).
     ThreadList = 32,
