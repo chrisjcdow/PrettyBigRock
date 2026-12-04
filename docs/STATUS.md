@@ -196,7 +196,12 @@ Roxy keeps near 3 GiB, but its second stage mapped only the first 2 GiB: the rea
 with no handlers yet that is a reset. QEMU's 2 GiB machines keep their tables below 2 GiB, so no
 test saw it; `-machine pc -m 4096` and `q35 -m 2560` reproduce it. Fixed: the second stage maps
 4 GiB, the loader treats a table beyond that as missing, and the x86-64 test machines have
-2560 MiB, which puts QEMU's tables above 2 GiB. To check on Roxy with the next stick.
+2560 MiB, which puts QEMU's tables above 2 GiB (`5660610`). **Checked on Roxy (4 December)
+with `roxy-visit2e.zip`**: the BIOS start reaches the desktop, and the clock, Files' places and
+the start button behave. Chris then noticed that resizing Terminal blanked it, leaving only the
+prompt at the top (the old text went into the scrollback, as designed in M6): a resize now
+keeps what fits of the text on the screen, ending with the prompt, and only the rest goes
+above (`Grid::carry_from`; the console keeps its text the same way on a new screen).
 
 For stage 7's list, from Chris's questions: opening a file already open opens a second window
 (recommended: bring the open one forward); the ready-made `owner` administrator stays after
@@ -205,8 +210,7 @@ gives administrators every volume's root; recommended: remove an unused `owner`)
 at 1024x768 (the firmware's largest mode); the BIOS's `BadBar` lines for `00:02.0` and
 `00:1f.2`; Welcome's position under UEFI wasn't checked.
 
-**Next**: a short visit with a stick of today's fixes (the BIOS start, clock, places, start
-button), then the visits waiting for the serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
+**Next**: the visits waiting for the serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
 against Linux's, PS/2 through AML, the power button, the AHCI ports, the EHCI hand-over and the
 rate-matching hubs). Then stage 7.
 

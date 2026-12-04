@@ -1657,3 +1657,10 @@ the tests never saw it; `-machine pc -m 4096` reproduced it at once (page fault 
 `0xBFFE2339`, then a triple fault). The second stage now maps 4 GiB, the loader reads firmware
 tables only within that, and the x86-64 test machines have 2560 MiB, so QEMU's tables sit above
 2 GiB as a real PC's do.
+On 4 December Chris tried `roxy-visit2e.zip`, with all of the visit's fixes: the BIOS start
+reached the desktop, and the clock, Files' places and the start button all behaved. He noticed
+that resizing Terminal left only the prompt, at the top of a blank window, with the old text in
+the scrollback; that was M6's design (`Terminal::resize` started a blank grid). A resize now
+carries the old screen's text over (`Grid::carry_from`): what fits stays, ending with the
+cursor's row, rows wider than the new screen are split, and only what doesn't fit goes into the
+scrollback. The console does the same when its screen changes size.
