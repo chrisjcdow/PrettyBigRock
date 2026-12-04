@@ -197,6 +197,9 @@ desktop on USB input only) done 30 November (Stress passed but for QEMU's own cr
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
 - Ethernet, IPv4, IPv6, UDP, TCP, DHCP and DNS, with the network as a capability.
 - Then cryptography and TLS (open question Q5).
+- Built to last (note 0033): fuzzing every parser, in CI, from the first stage; soak tests of
+  days; reproducible builds; signed releases and updates that fall back by themselves if the
+  new version doesn't start.
 - Screenshots (Chris, 4 December 2026): a trusted tool, with a design note first, since it is
   the one deliberate exception to "no app can see another app's windows" (note 0022's
   security table). The display server captures only for a client the sandbox manager marks
@@ -211,6 +214,8 @@ server, and a screenshot can be taken from the desktop and opened in Paint.
 - Our C library, `posix_spawn`, and `fork` emulation.
 - Porting a first set of programs, such as Lua, a small C compiler, and Doom.
 - Rust standard library support.
+- Live updates of services and drivers (note 0033, section 4): the new version takes over the
+  old one's state and its clients' capabilities, without a restart.
 
 **Done when:** unmodified C programs, recompiled for PrettyBigRock, run inside a sandbox.
 
@@ -225,6 +230,9 @@ server, and a screenshot can be taken from the desktop and opened in Paint.
 - NVMe, USB 3 (xHCI), and the remaining ACPI needs (battery, lid, sleep on a laptop).
 - The IOMMU (Intel VT-d, AMD-Vi), so each device can reach only its own driver's memory and a
   hostile driver can't take over the machine (note 0010, section 6; added 25 November 2026).
+- Live kernel updates (note 0033, section 4): the new kernel builds its state from the old one's
+  and checks itself before committing, handing cores over one at a time so the system never
+  pauses as a whole; a failed check falls back to the old kernel.
 
 **Done when:** a current PC or laptop boots to the desktop and saves files on its own disk.
 
@@ -259,6 +267,8 @@ noticeable delay.
 **Done when:** PrettyBigRock browses ordinary websites and plays video smoothly.
 
 ## Beyond
+- proving the kernel's core correct by machine, starting with the capability tree (note 0033,
+  section 5);
 - self-hosting: building PrettyBigRock on PrettyBigRock (LLVM and Rust ports);
 - an office suite, ported or our own;
 - video capture and editing;

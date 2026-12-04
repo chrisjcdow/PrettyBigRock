@@ -44,6 +44,7 @@ written to be read cold.
 | [0030](0030-usb-devices-and-disks.md) | USB keyboards, mice and storage; SATA; disks that come and go | Accepted |
 | [0031](0031-stick-tests-and-stages.md) | The USB stick image, how M7 is tested, and the order of building | Accepted |
 | [0032](0032-the-log-kept-on-disk.md) | The log kept on disk | Accepted |
+| [0033](0033-built-to-last.md) | Built to last: robustness at scale, and updates without restarting | Accepted |
 
 ## Writing a note
 

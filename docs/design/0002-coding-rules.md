@@ -89,6 +89,14 @@ else.
 13. **Logs hold no secrets** (note 0032): no file contents, nothing typed, no passwords or keys
     in the log in ordinary starts. Self-test and desktop-test runs, on QEMU's test disks, may
     log more.
+14. **Everything has a bound** (note 0033): every queue, table, list and buffer has a limit,
+    written next to it as a constant, and a defined, tested behaviour at the limit (refuse with
+    an error, drop the oldest and count, or wait).
+15. **The kernel's state can be listed and is versioned** (note 0033): every kernel object is
+    reachable from the process list and the capability tree, and every structure the kernel
+    keeps has a layout version, so a live kernel update can walk and translate all of it.
+16. **Programs never hold kernel addresses** (note 0033): they reach the kernel through the
+    system page and hold capabilities, never pointers.
 
 ### Testing
 
@@ -142,3 +150,4 @@ else.
 - 4 December 2026, M7: rules 11 (foundations over quick fixes) and 12 (nothing polls what can
   tell it), Chris's, after the quick polling fixes of Roxy's visit 2; rule 13 (logs hold no
   secrets), from note 0032.
+- 4 December 2026, M7: rules 14 to 16, from note 0033 (built to last).
