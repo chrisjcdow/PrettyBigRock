@@ -197,8 +197,17 @@ impl Volumes {
         if self.nodes.len() >= MAX_NODES {
             return None;
         }
-        let number = self.next;
-        self.next = (self.next + 1) & 0xFFFF_FFFF;
+        // Numbers go round after 2^32 nodes: one still in use is skipped, since a badge that
+        // reached two nodes would reach the wrong volumes. (There is always a free one: at
+        // most `MAX_NODES` are in use.)
+        let mut number = self.next;
+        while self.nodes.contains_key(&number) {
+            number = (number + 1) & 0xFFFF_FFFF;
+            if number == 0 {
+                number = 1;
+            }
+        }
+        self.next = (number + 1) & 0xFFFF_FFFF;
         if self.next == 0 {
             self.next = 1;
         }
