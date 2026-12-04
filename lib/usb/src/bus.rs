@@ -158,6 +158,22 @@ pub const TRIES: u8 = 3;
 pub const MAX_HUB_DEPTH: usize = 5;
 /// The highest address.
 pub const MAX_ADDRESS: u8 = 127;
+/// The most control requests waiting for a device's endpoint 0 when a class driver asks for
+/// another (rule 14, note 0033): past it, [`ClassControl::Busy`]. Without it a class driver
+/// asking faster than its device answers could take all the host driver's memory, and every
+/// device on the controller with it. The bus's own requests are never refused.
+pub const MAX_CLASS_QUEUED: usize = 16;
+
+/// What became of a class driver's control request ([`Bus::class_control`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassControl {
+    /// It is queued, and finishes with [`Event::ControlDone`].
+    Sent,
+    /// Too many are waiting for the device already: ask again later.
+    Busy,
+    /// The interface has gone.
+    Gone,
+}
 /// How long to wait before polling a hub's status endpoint again after it failed.
 const REPOLL_MS: u64 = 100;
 /// How long a hub may take to end a reset before the device counts as failed.
@@ -570,7 +586,6 @@ impl Bus {
     /// Sends a class driver's control request for interface `child` (already checked against
     /// `pbr.usb`'s rules). It shares endpoint 0 with the bus's own requests and the device's
     /// other interfaces, so it waits its turn; it finishes with [`Event::ControlDone`].
-    /// `false` if the interface has gone.
     pub fn class_control(
         &mut self,
         child: u32,
@@ -579,14 +594,17 @@ impl Bus {
         data: &[u8],
         timeout_ms: u32,
         t: &mut impl Transport,
-    ) -> bool {
-        let Some(key) =
-            self.devices.values().find(|d| d.children.iter().any(|c| c.0 == child)).map(|d| d.key)
+    ) -> ClassControl {
+        let Some(d) = self.devices.values().find(|d| d.children.iter().any(|c| c.0 == child))
         else {
-            return false;
+            return ClassControl::Gone;
         };
+        if d.queue.len() >= MAX_CLASS_QUEUED {
+            return ClassControl::Busy;
+        }
+        let key = d.key;
         self.send(key, Purpose::Class(token), setup, data, timeout_ms, t);
-        true
+        ClassControl::Sent
     }
 
     /// After a split transfer to `child`'s endpoint `endpoint` failed: clears the transaction

@@ -33,7 +33,7 @@ use pbr_devices::regs::Registers;
 use pbr_driver::{CLIENT_BADGE, Device, Mmio, Service, serve};
 use pbr_interfaces::pbr_usb::{self as usb, UsbError};
 use pbr_interfaces::pbr_usb_host::{self as usb_host, Change, ChangeKind, Interface, UsbHostError};
-use pbr_usb::bus::{Added, Bus, Event, Outcome, Target, Transport};
+use pbr_usb::bus::{Added, Bus, ClassControl, Event, Outcome, Target, Transport};
 use pbr_usb::desc::{self, EndpointKind, PortStatus, Setup, Speed};
 use pbr_usb::rules::{self, Refusal};
 
@@ -750,14 +750,16 @@ impl usb::Server for Class<'_> {
         }
         let token = self.ehci.id();
         let (child, ehci) = (self.child, &mut *self.ehci);
-        let mut sent = false;
+        let mut sent = ClassControl::Gone;
         ehci.with_bus(|b, t| {
             sent = b.class_control(child, token, &setup, out, timeout_ms.max(1), t)
         });
-        if sent {
-            self.ehci.controls.insert(token, (self.badge, Control::Plain(reply)));
-        } else {
-            answered(reply.err(UsbError::Gone));
+        match sent {
+            ClassControl::Sent => {
+                self.ehci.controls.insert(token, (self.badge, Control::Plain(reply)));
+            }
+            ClassControl::Busy => answered(reply.err(UsbError::Busy)),
+            ClassControl::Gone => answered(reply.err(UsbError::Gone)),
         }
     }
 
@@ -849,14 +851,16 @@ impl usb::Server for Class<'_> {
         let token = self.ehci.id();
         let setup = Setup::clear_halt(endpoint);
         let (child, ehci) = (self.child, &mut *self.ehci);
-        let mut sent = false;
+        let mut sent = ClassControl::Gone;
         ehci.with_bus(|b, t| sent = b.class_control(child, token, &setup, &[], 5000, t));
-        if sent {
-            self.ehci
-                .controls
-                .insert(token, (self.badge, Control::ClearHalt(reply, address, endpoint)));
-        } else {
-            answered(reply.err(UsbError::Gone));
+        match sent {
+            ClassControl::Sent => {
+                self.ehci
+                    .controls
+                    .insert(token, (self.badge, Control::ClearHalt(reply, address, endpoint)));
+            }
+            ClassControl::Busy => answered(reply.err(UsbError::Busy)),
+            ClassControl::Gone => answered(reply.err(UsbError::Gone)),
         }
     }
 }

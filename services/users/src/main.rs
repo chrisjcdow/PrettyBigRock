@@ -1249,6 +1249,7 @@ impl Service {
         let _ = s.sandbox.process.stop(0);
         self.volumes.end_session(s.number);
         self.system_watchers.retain(|w| w.0 != s.number);
+        self.settings_watchers.retain(|w| w.0 != s.number);
         // Its memory comes back to this service's budget only once it has ended, which takes
         // a moment (its apps end with it): wait for that, up to two seconds, so that the new
         // session's budget fits.
@@ -1284,6 +1285,7 @@ impl Service {
             logged.push((s.user, s.history));
         }
         self.system_watchers.clear();
+        self.settings_watchers.clear();
         logged.extend(self.pending.drain(..).map(|p| (p.user, p.history)));
         let end = time::after_ms(60_000);
         let mut find_storage_again = storage_gone;

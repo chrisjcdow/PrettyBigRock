@@ -67,6 +67,9 @@ const CALL_MS: u64 = 5_000;
 const CHECK_MS: u64 = 1_000;
 /// How many times opening one device may fail before it is left alone.
 const MAX_TRIES: u32 = 5;
+/// The most devices remembered as having failed (rule 14, note 0033). Device numbers are never
+/// reused, so the oldest are of devices long gone, and are forgotten first.
+const MAX_REMEMBERED: usize = 256;
 /// How many keys may wait for the main thread. Keys that come faster than that for long (or
 /// a main thread that is stuck) lose the newest.
 const MAX_QUEUED: usize = 1024;
@@ -496,12 +499,18 @@ impl Devices {
                 t.1
             }
             None => {
+                if self.tries.len() >= MAX_REMEMBERED {
+                    self.tries.remove(0);
+                }
                 self.tries.push((id, 1));
                 1
             }
         };
         if tries >= MAX_TRIES {
             granite::println!("console: leaving {name} alone: {why}");
+            if self.ignored.len() >= MAX_REMEMBERED {
+                self.ignored.remove(0);
+            }
             self.ignored.push(id);
         } else {
             granite::println!("console: can't use {name}: {why}");

@@ -61,6 +61,9 @@ const CHECK_MS: u64 = 1_000;
 const SLOW_MS: u64 = 10_000;
 /// How many times opening one device may fail before it is left alone.
 const MAX_TRIES: u32 = 5;
+/// The most devices remembered as having failed (rule 14, note 0033). Device numbers are never
+/// reused, so the oldest are of devices long gone, and are forgotten first.
+const MAX_REMEMBERED: usize = 256;
 /// How many messages may wait for the main thread. If it is stuck for long, readers drop
 /// events and say so (as a driver does when its own ring fills).
 const MAX_QUEUED: usize = 4096;
@@ -339,12 +342,18 @@ impl Devices {
                 t.1
             }
             None => {
+                if self.tries.len() >= MAX_REMEMBERED {
+                    self.tries.remove(0);
+                }
                 self.tries.push((id, 1));
                 1
             }
         };
         if tries >= MAX_TRIES {
             granite::println!("input: leaving {name} alone: {why}");
+            if self.ignored.len() >= MAX_REMEMBERED {
+                self.ignored.remove(0);
+            }
             self.ignored.push(id);
         } else {
             granite::println!("input: can't use {name}: {why}");

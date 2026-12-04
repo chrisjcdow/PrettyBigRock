@@ -3,7 +3,7 @@
 
 //! Descriptors, and hubs and finding devices against the simulated bus (note 0029, section 10).
 
-use crate::bus::{Added, Bus, Event, Outcome};
+use crate::bus::{Added, Bus, ClassControl, Event, MAX_CLASS_QUEUED, Outcome};
 use crate::desc::{
     self, Configuration, DescError, DeviceDescriptor, EndpointKind, HubDescriptor, Speed,
 };
@@ -568,8 +568,8 @@ fn class_requests_share_endpoint_0_and_end_when_the_device_goes() {
     let a = added(&bus.take_events());
     let get = desc::Setup::get_descriptor(desc::kind::DEVICE, 0, 0, 18);
     // Both interfaces at once: they take turns on endpoint 0.
-    assert!(bus.class_control(a[0].child, 77, &get, &[], 1000, &mut sim));
-    assert!(bus.class_control(a[1].child, 78, &get, &[], 1000, &mut sim));
+    assert_eq!(bus.class_control(a[0].child, 77, &get, &[], 1000, &mut sim), ClassControl::Sent);
+    assert_eq!(bus.class_control(a[1].child, 78, &get, &[], 1000, &mut sim), ClassControl::Sent);
     sim.run(&mut bus, 10);
     let done: Vec<(u64, Outcome, usize)> = bus
         .take_events()
@@ -584,7 +584,7 @@ fn class_requests_share_endpoint_0_and_end_when_the_device_goes() {
         .collect();
     assert_eq!(done, [(77, Outcome::Done, 18), (78, Outcome::Done, 18)]);
     // A request outstanding when the device goes ends with Gone.
-    assert!(bus.class_control(a[0].child, 79, &get, &[], 1000, &mut sim));
+    assert_eq!(bus.class_control(a[0].child, 79, &get, &[], 1000, &mut sim), ClassControl::Sent);
     sim.unplug(&[1]);
     sim.run(&mut bus, 100);
     let events = bus.take_events();
@@ -594,5 +594,30 @@ fn class_requests_share_endpoint_0_and_end_when_the_device_goes() {
             .any(|e| matches!(e, Event::ControlDone { token: 79, outcome: Outcome::Gone, .. })),
         "{events:?}"
     );
-    assert!(!bus.class_control(a[0].child, 80, &get, &[], 1000, &mut sim));
+    assert_eq!(bus.class_control(a[0].child, 80, &get, &[], 1000, &mut sim), ClassControl::Gone);
+}
+
+/// Rule 14: a class driver asking faster than its device answers is told Busy, not queued
+/// without end; once the queue drains it may ask again.
+#[test]
+fn a_class_driver_can_queue_only_so_many_control_requests() {
+    let (mut bus, mut sim) = start(1);
+    sim.plug(&[1], SimDevice::composite(Speed::High));
+    sim.run(&mut bus, 1000);
+    let a = added(&bus.take_events());
+    let get = desc::Setup::get_descriptor(desc::kind::DEVICE, 0, 0, 18);
+    let mut sent = 0;
+    for token in 0..100 {
+        match bus.class_control(a[0].child, 1000 + token, &get, &[], 1000, &mut sim) {
+            ClassControl::Sent => sent += 1,
+            ClassControl::Busy => break,
+            ClassControl::Gone => panic!("the device went"),
+        }
+    }
+    // One on endpoint 0 and the rest waiting: never more than the bound waiting.
+    assert!((MAX_CLASS_QUEUED..=MAX_CLASS_QUEUED + 1).contains(&sent), "{sent}");
+    sim.run(&mut bus, 100);
+    let done = bus.take_events().iter().filter(|e| matches!(e, Event::ControlDone { .. })).count();
+    assert_eq!(done, sent);
+    assert_eq!(bus.class_control(a[0].child, 2000, &get, &[], 1000, &mut sim), ClassControl::Sent);
 }
