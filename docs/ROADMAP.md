@@ -197,9 +197,15 @@ desktop on USB input only) done 30 November (Stress passed but for QEMU's own cr
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
 - Ethernet, IPv4, IPv6, UDP, TCP, DHCP and DNS, with the network as a capability.
 - Then cryptography and TLS (open question Q5).
+- Screenshots (Chris, 4 December 2026): a trusted tool, with a design note first, since it is
+  the one deliberate exception to "no app can see another app's windows" (note 0022's
+  security table). The display server captures only for a client the sandbox manager marks
+  with a flag of its own, given by a manifest key only system apps can hold; Print Screen
+  saves the screens to `Pictures`. Screen recording too if it fits; otherwise screenshots
+  alone, and recording waits for M15's media work.
 
 **Done when:** PrettyBigRock gets an address on your network and fetches a page from a web
-server.
+server, and a screenshot can be taken from the desktop and opened in Paint.
 
 ## M9: POSIX and ported software
 - Our C library, `posix_spawn`, and `fork` emulation.
