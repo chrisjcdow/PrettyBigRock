@@ -16,58 +16,110 @@ This note keeps the log: the kernel holds a copy of what it was asked to print, 
 service, which already holds the system volume, saves it to files there, so that after a
 restart (or after taking the stick to another computer) the last starts can be read.
 
-It also closes a small hole found while looking at the log: a program can forge lines.
+Because the log will be with us for good, the note also lays the foundations that later uses
+will build on (section 8): each entry is a **record** with its time, its writer and its
+**level**, not just text, and programs say how important a line is. Those two are what would
+be expensive to change once hundreds of programs log; the rest can come later. It also closes
+a small hole: a program can forge lines.
 
 ## The design
 
-### 1. The kernel keeps a copy (kernel interface 1.5)
+### 1. Records, and the kernel's copy (kernel interface 1.5)
 
-- **A ring buffer of 256 KiB** in the kernel holds the text of every line printed, from the
-  first line of the kernel's report on: each line exactly as it goes to the serial port. When
-  it is full, the oldest text goes. A ring buffer is a fixed piece of memory written round and
-  round, so keeping the log can never use more memory than that.
-- **Positions.** Every byte ever written has a position, counted from 0 at start and never
-  reused (64 bits, so it never goes round). The ring holds the bytes from `oldest` to `next`.
-- **Reading** is a new system call on the kernel log object, needing the new right **`READ`**
-  on it (note 0006's table gains it):
-  `log_read(log, from, buffer, length) -> (next_from, lost)` copies up to `length` bytes from
-  position `from` (or from `oldest`, if `from` has already gone, with `lost` saying how many
-  bytes were missed) and answers where to read from next. Reading never waits; a reader with
-  nothing new polls (section 2 says how often).
-- **Who holds `READ`**: only the users service (section 2). The root program's own log
-  capability has it, and it passes a copy with `READ` to the users service only. Every other
-  program keeps the log capability it has now, write-only, so no app can read what other
+- **A record** is one entry in the log: its **sequence number** (counting from 0 at start,
+  never reused: 64 bits never go round), the **time since start** in nanoseconds, the
+  **writer** (its process number and name, as the kernel knows them; 0 and `kernel` for the
+  kernel's own lines), its **level** (section 2) and its **text** (one line, at most 1024
+  bytes). The writer is stamped by the kernel, so it is always true (section 4).
+- **The serial port and the screen** get records as text, as now: `[name] text`. Nothing a
+  person or a boot test reads there changes.
+- **A ring buffer of 256 KiB** in the kernel keeps the records, from the first line of the
+  kernel's report on. A ring buffer is a fixed piece of memory written round and round: when
+  it is full, the oldest records go, so keeping the log can never use more memory than that.
+- **Reading** is a new system call on the kernel log object, call **71**, needing the new right
+  **`READ`** on it (note 0006's table gains it):
+  `log_read(log, from, buffer, length) -> (next, lost)` copies whole records, oldest first,
+  starting at sequence number `from` (or at the oldest still held, if `from` has gone, with
+  `lost` saying how many records were missed), as many as fit in `length` bytes, each as a
+  small fixed header (section 1's fields, little-endian) followed by the name and the text. It
+  answers the sequence number to read from next. Reading never waits; a reader with nothing
+  new polls (section 5 says how often).
+- **Who holds `READ`**: only the users service (section 5). The root program's own log
+  capability has it, and it passes a copy with nothing but `READ` to the users service, at a
+  start-up role of its own. Every other program's log capability is write-only (granite's
+  `log::WRITE_ONLY`: everything but `CONTROL` and `READ`), so no app can read what other
   programs print.
 
-### 2. The users service saves it
+### 2. Levels
+
+Each record has a level: **error**, **warning**, **info** or **debug**.
+
+- `log_write` (call 70) takes the level in its fourth argument, which programs today pass as 0:
+  **0 is info**, so every existing program is unchanged. 1 is debug, 2 warning, 3 error; any
+  other value is `INVALID_ARGUMENT`.
+- **Granite** gains `error!`, `warn!`, `info!` and `debug!` beside `println!`, which stays as
+  info. Programs move over as they are worked on, drivers and services first; nothing has to
+  change at once.
+- **Debug records** are dropped by the kernel unless the command line says `log=debug`, so
+  programs can leave detailed lines in place at no cost to an ordinary start. (Per-program
+  choice, `log=debug:devmgr`, is for later, section 8.)
+- The serial port and the screen show a level only when it isn't info: `[devmgr] warning: …`.
+
+### 3. A fair share for each program
+
+A broken program printing in a loop must not wash everyone else's records out of the ring. The
+kernel gives each process a **budget**: up to 2000 records at once, refilled at 200 a second.
+Past it, the process's records still go to the serial port, but aren't kept; when its budget
+returns, the kernel keeps one record of its own, at warning: `N records from NAME weren't
+kept`. (Boot tests read the serial port, so they are unaffected.)
+
+### 4. Records can't be forged
+
+Today a program can put a newline in the middle of its text, and what follows looks like a line
+from anyone. From 1.5 the kernel splits a program's text at each newline into separate records,
+each stamped with the writer, and replaces other control characters (escape sequences could
+move the cursor on a terminal reading the serial port) with `?`.
+
+### 5. The users service saves it
 
 The users service is the natural keeper: it already holds the system volume (note 0017), knows
 when it appears and goes, and is the one asked to turn the computer off or restart.
 
-- **Where**: `System/logs/` on the system volume, one file per start, `start-NNNN.txt`
+- **Where**: `System/logs/` on the system volume, one file per start, `start-NNNN.jsonl`
   (`NNNN` counting up, kept in `System/logs/next.txt`). Only administrators reach `System/`
   (through `/Volumes`); standard users and apps don't.
-- **When**: once the system volume is found, it writes everything the ring holds from position
-  0 (the whole start so far, unless more than 256 KiB came before it, which is then noted as
-  lost); then, every second, whatever is new, if anything; and once more just before it asks
-  the power service to turn off or restart. Writing only when there is something new spares
-  a USB stick.
-- **How much**: at most 4 MiB a start; past that, one line saying the rest isn't kept. The ten
+- **When**: once the system volume is found, it writes every record the ring still holds (the
+  whole start so far, unless more than 256 KiB came before it, which is then noted as lost);
+  then, every second, whatever is new, if anything; and once more just before it asks the
+  power service to turn off or restart. Writing only when there is something new spares a USB
+  stick.
+- **How much**: at most 4 MiB a start; past that, one record saying the rest isn't kept. The ten
   newest starts are kept; older files are removed at start.
 - **Not kept**: with the system volume in memory (no disk to keep it on), or after the system
   disk has been taken out (it stops, and says so in the log).
 - **A failure to write** is logged once and never stops the users service: keeping the log
   must not be what breaks a start.
 
-### 3. Lines can't be forged
+### 6. The file format: JSON Lines, version 1
 
-The kernel puts the writer's name before each line (`[users] ...`). Today a program can put a
-newline in the middle of its text, and what follows looks like a line from anyone. From 1.5 the
-kernel splits the text at each newline and stamps every piece, and replaces other control
-characters (escape sequences could move the cursor on a terminal reading the serial port) with
-`?`. Each line is then truly from the program named.
+Each file is **JSON Lines**: one JSON object per line. It can be read in any editor, filtered
+with ordinary tools (`jq`, Python), and sent to other systems' log tools as it is; fields can
+be added later without breaking any reader; JSON's escaping already covers every character a
+message can hold. One record per line means a file cut short (a crash, a stick pulled out)
+loses at most its last line. PrettyBigRock only writes JSON, a few dozen lines of code
+(`lib/logring`); nothing in the system needs to read it yet.
 
-### 4. What may not be logged
+- **The first line** says what the file is:
+  `{"format":"pbr-log","version":1,"start":12,"kernel":"2.0.0-alpha.2","time":"2026-12-04T09:41:00Z"}`
+  (the start's number, the kernel's version, and the wall-clock time the start began, UTC).
+- **Each record**:
+  `{"seq":40,"up":3.456123,"time":"2026-12-04T09:41:03.456Z","level":"warning","from":"devmgr","process":12,"text":"…"}`
+  (`up` in seconds since start; `time` from the start's wall clock and `up`).
+- **Records missed** (the ring went round, or the 4 MiB cap): `{"lost":120}`.
+- **Version 1's rule**: a reader ignores fields it doesn't know, and a change that would
+  mislead an old reader takes version 2.
+
+### 7. What may not be logged
 
 Since the log is now kept, a rule for every program (added to note 0002's rules): **no file
 contents, nothing typed, no passwords or keys** in the log, in ordinary starts. Self-test and
@@ -75,22 +127,38 @@ desktop-test runs may log more (the console's mirror, note 0018; apps' descripti
 0026), as they do now: those runs are on QEMU's test disks. Stage 7's review checks every
 program against this rule.
 
-### 5. Later
+### 8. Built on this later
 
-Keeping the log stays on through the alphas. Before 2.0 itself: whether to keep logs, and how
-many starts, become settings an administrator can change, and what each program logs is
-reviewed again. Encrypting the system volume, much later, protects the logs with the files.
+None of these is built now; each is a note of its own when its time comes, and the foundations
+above are meant to carry them:
+- **A log viewer** app, and a `log` command in the shell, showing records by start, level and
+  writer.
+- **Per-program detail**: `log=debug:devmgr`, and changing it while running.
+- **Per-user logs**: an app's records belong to the user who ran it; administrators see the
+  system's. Needs the sandbox manager to tell the kernel whose an app is.
+- **An audit log**: security events kept apart (signing in, permissions granted through the
+  picker, users added or removed), kept longer and hard to tamper with.
+- **Crash reports**: a program's crash saved with its registers and its last records.
+- **Surviving a panic or a reset**: the ring in memory the firmware keeps, or UEFI's own
+  storage.
+- **Remote logging**: sending records to another machine (the home server, M14).
+- **POSIX programs** (M9): `stderr` and `syslog` become records with levels.
+- **Settings**: whether to keep logs, and how many starts, set by an administrator (before
+  2.0 itself), with what each program logs reviewed again then. Encrypting the system volume,
+  much later, protects the logs with the files.
 
-### 6. Testing
+### 9. Testing
 
-- **On the host**: the ring as ordinary logic (in `lib/ranges` or its own small library):
-  writing round, positions, reading from a position that has gone (`lost`), reading in pieces;
-  the kernel's splitting and stamping of lines, and the replacement of control characters.
+- **On the host** (`lib/logring`): the ring of records (writing round, sequence numbers,
+  reading from one that has gone, reading in pieces, whole records only); splitting and
+  cleaning a program's text; the per-process budget; the JSON line for a record, with every
+  awkward character.
 - **In QEMU**: the self-test reads the log through the root program's capability and finds its
-  own earlier lines; a program's attempt to forge a line with an embedded newline comes out
-  stamped with its own name; a program without `READ` is refused. The desktop boot's second
-  start finds the first start's file in `System/logs/` with the first start's lines in it,
-  through the terminal (`ls` and a line read from it).
+  own earlier records with the right writer and level; a forged line comes out as a separate
+  record stamped with the forger's name; a level out of range is refused; a program without
+  `READ` is refused; a flood from one program leaves others' records kept and a "weren't kept"
+  record. The desktop boot's second start finds the first start's file in `System/logs/`, and
+  a record from the first start in it, through the terminal.
 - **On Roxy**: the next visit's stick; Chris copies `System/logs/` off the stick in Windows
   (or I read it on Impala).
 
@@ -115,5 +183,10 @@ None.
 
 ## Changes
 
+- 4 December 2026: before anything was built, on Chris's question of what logging will need in
+  later versions: entries are **records** (time, writer, level, text) rather than bytes;
+  `log_write` takes a **level** (0 still info); each process has a **fair share** of the ring;
+  the files are **JSON Lines**, version 1; and section 8 lists what is meant to be built on
+  this. Accepted by Chris the same day.
 - 4 December 2026: first draft, for discussion with Chris; accepted by Chris the same day (from
   a summary of its decisions).
