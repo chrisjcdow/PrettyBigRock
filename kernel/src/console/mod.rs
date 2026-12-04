@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! The early console: where the kernel's messages go before there are any drivers. Every
-//! message goes to the serial port (if there is one) and to the first screen (if there is one).
+//! message goes to the serial port (if there is one) and to the first screen (if there is one),
+//! and is kept as a **record** (its time, its writer, its level and its text) in a ring of the
+//! newest records, which the users service reads and saves to disk (note 0032).
 
 mod fb;
 mod uart;
@@ -10,6 +12,10 @@ mod uart;
 use crate::sync::{IrqSpinLock, Level};
 use core::fmt::{self, Write};
 use pbr_bootinfo::BootInfo;
+use pbr_logring::{Level as LogLevel, MAX_TEXT, Read, Record, Ring};
+
+/// How much of the log is kept in memory (note 0032, section 1).
+const KEPT: usize = 256 * 1024;
 
 enum Serial {
     None,
@@ -39,14 +45,22 @@ struct Console {
     /// Set when the display stack has taken the screen: text is no longer drawn on it, except
     /// a panic's (note 0010, section 7).
     screen_released: bool,
+    /// The newest records (note 0032).
+    kept: Ring<KEPT>,
+    /// The kernel's own line being printed, until its newline makes it a record.
+    line: [u8; MAX_TEXT],
+    line_len: usize,
+    /// The level the kernel's own lines are kept at: error while a panic is printed.
+    kernel_level: LogLevel,
 }
 
 // SAFETY: the console's raw pointers are to device memory that only the console uses, and the
 // lock around it lets one core at a time near it.
 unsafe impl Send for Console {}
 
-impl Write for Console {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
+impl Console {
+    /// Sends text to the serial port and the screen.
+    fn out(&mut self, s: &str) {
         for b in s.bytes() {
             if b == b'\n' {
                 self.serial.write_byte(b'\r');
@@ -58,6 +72,38 @@ impl Write for Console {
         {
             screen.write_str(s, &mut self.text);
         }
+    }
+
+    /// Keeps a record, unless it is a debug one and `log=debug` wasn't asked for.
+    fn keep(&mut self, process: u32, name: &str, level: LogLevel, text: &str) {
+        if level == LogLevel::Debug && !DEBUG.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let up_ns = crate::time::now_ns();
+        self.kept.push(Record { seq: 0, up_ns, process, level, name, text });
+    }
+}
+
+/// The kernel's own messages: printed as they come, and kept a line at a time as records from
+/// `kernel` (process 0).
+impl Write for Console {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.out(s);
+        for &b in s.as_bytes() {
+            if b == b'\n' {
+                let mut line = [0u8; MAX_TEXT];
+                let len = core::mem::take(&mut self.line_len);
+                line[..len].copy_from_slice(&self.line[..len]);
+                // Bytes were cut only at the end of a full line, never mid-character: the
+                // kernel's lines are far shorter than a record's text.
+                let text = core::str::from_utf8(&line[..len]).unwrap_or("?");
+                let level = self.kernel_level;
+                self.keep(0, "kernel", level, text);
+            } else if self.line_len < MAX_TEXT {
+                self.line[self.line_len] = b;
+                self.line_len += 1;
+            }
+        }
         Ok(())
     }
 }
@@ -65,8 +111,25 @@ impl Write for Console {
 static CONSOLE: IrqSpinLock<Console> = IrqSpinLock::new(
     Level::Console,
     "console",
-    Console { serial: Serial::None, screen: None, text: fb::Text::new(), screen_released: false },
+    Console {
+        serial: Serial::None,
+        screen: None,
+        text: fb::Text::new(),
+        screen_released: false,
+        kept: Ring::new(),
+        line: [0; MAX_TEXT],
+        line_len: 0,
+        kernel_level: LogLevel::Info,
+    },
 );
+
+/// Whether debug records are kept: `log=debug` on the command line (note 0032, section 2).
+static DEBUG: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Keeps debug records from now on (`log=debug`).
+pub fn keep_debug() {
+    DEBUG.store(true, core::sync::atomic::Ordering::Relaxed);
+}
 
 static UART_KIND: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static UART_ADDRESS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -124,12 +187,50 @@ pub fn print(args: fmt::Arguments<'_>) {
     let _ = CONSOLE.lock().write_fmt(args);
 }
 
+/// A line from a program (note 0032): printed as `[name] text` (with its level, if it isn't
+/// info), and kept as a record unless `keep` is false (the process has used up its share).
+pub fn program_line(process: u32, name: &str, level: LogLevel, text: &str, keep: bool) {
+    let mut c = CONSOLE.lock();
+    let _ = match level {
+        LogLevel::Info => writeln!(Out(&mut c), "[{name}] {text}"),
+        l => writeln!(Out(&mut c), "[{name}] {}: {text}", l.name()),
+    };
+    if keep {
+        c.keep(process, name, level, text);
+    }
+}
+
+/// A record from the kernel itself, at `level`, printed and kept like its other lines.
+pub fn kernel_record(level: LogLevel, args: fmt::Arguments<'_>) {
+    let mut c = CONSOLE.lock();
+    let old = core::mem::replace(&mut c.kernel_level, level);
+    let _ = c.write_fmt(format_args!("{args}\n"));
+    c.kernel_level = old;
+}
+
+/// Writes to the serial port and the screen only: a program's line is kept as a record of its
+/// own, not as a line of the kernel's.
+struct Out<'a>(&'a mut Console);
+
+impl Write for Out<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0.out(s);
+        Ok(())
+    }
+}
+
+/// Copies whole records from sequence number `from` into `out` (note 0032, section 1).
+pub fn read_kept(from: u64, out: &mut [u8]) -> Read {
+    CONSOLE.lock().kept.read(from, out)
+}
+
 /// Prints even if the console is locked: for reporting a panic, which may have happened while
-/// this core was printing.
+/// this core was printing. Its lines are kept as errors.
 pub fn print_panic(args: fmt::Arguments<'_>) {
     for _ in 0..10_000_000 {
         if let Some(mut c) = CONSOLE.try_lock() {
             c.screen_released = false; // a panic is drawn over whatever is on the screen
+            c.kernel_level = LogLevel::Error;
             let _ = c.write_fmt(args);
             return;
         }
@@ -139,6 +240,7 @@ pub fn print_panic(args: fmt::Arguments<'_>) {
     unsafe { CONSOLE.force_unlock() };
     let mut c = CONSOLE.lock();
     c.screen_released = false;
+    c.kernel_level = LogLevel::Error;
     let _ = c.write_fmt(args);
 }
 

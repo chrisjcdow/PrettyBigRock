@@ -24,6 +24,7 @@ pbr-font = { path = "../lib/font" }
 pbr-microcode = { path = "../lib/microcode" }
 pbr-platform = { path = "../lib/platform" }
 pbr-ranges = { path = "../lib/ranges" }
+pbr-logring = { path = "../lib/logring" }
 
 [lints]
 workspace = true

@@ -238,9 +238,14 @@ be in the lower half. (It was added while building M3; programs can't set `FS` t
 
 | No. | Call | Arguments | Results | Needs |
 |-----|------|-----------|---------|-------|
-| 70 | `log_write` | log h, text address, length | | `WRITE` |
+| 70 | `log_write` | log h, text address, length, level | | `WRITE` |
+| 71 | `log_read` | log h, from, buffer address, length | next, lost | `READ` |
 
-The text must be UTF-8, at most 1024 bytes per call. The kernel adds the process's name.
+The text must be UTF-8, at most 1024 bytes per call. The kernel adds the process's name, makes
+each line a record of its own, and replaces control characters but tabs with `?`. The level
+(1.5) is 0 info, 1 debug, 2 warning, 3 error; programs before 1.5 pass 0. `log_read` (1.5)
+copies whole records from sequence number `from` (at most 64 KiB), answering the next number to
+read and how many records had gone; note 0032 has the record's layout.
 
 Numbers are grouped by tens to leave room for related calls. A number, once given out, is
 never reused, even if its call is retired.
@@ -255,6 +260,9 @@ never reused, even if its call is retired.
   clock in the system data page (offset 24). M6 ships **1.3** (note 0019): calls 59
   (`endpoint_watch_receiver`) and 100 (`machine_power`), the machine object and the root
   program's start-up role 13. `machine_power` is the first call to answer `NOT_SUPPORTED`.
+  M7 ships **1.4** (note 0027) and then **1.5** (note 0032): call 71 (`log_read`), the level
+  in `log_write`, `READ` on the kernel log, records split and stamped a line at a time, and
+  start-up role 14 (`LOG_READ`).
 - **The system page's header carries the same version** as the `version` call. The kernel
   writes it from the one constant that defines the version. (Until M5 the header still said
   1.0 under a 1.1 kernel; nothing read it.)
@@ -343,3 +351,4 @@ The cost is a few instructions on each exception taken in the kernel.
 - 2 November 2026, M5: interface version 1.2 (section 7; note 0013), and the system page's
   header version written from the kernel's constant.
 - 10 November 2026, M6: interface version 1.3 (section 7; note 0019).
+- 4 December 2026, M7: interface version 1.5 (section 7; note 0032).

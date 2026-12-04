@@ -95,7 +95,7 @@ type; bits 8–15 depend on the type; bits 16–31 are reserved and always 0.
 | 0 | `DUPLICATE` | May be copied (section 5) |
 | 1 | `TRANSFER` | May be sent in a message |
 | 2 | `REVOKE` | May revoke the copies derived from it |
-| 3 | `READ` | Memory: read it, or map it readable |
+| 3 | `READ` | Memory: read it, or map it readable. Kernel log: read the records it keeps (interface 1.5, note 0032) |
 | 4 | `WRITE` | Memory: write it, or map it writable. Kernel log: write to it |
 | 5 | `EXECUTE` | Memory: map it executable |
 | 6 | `MAP` | Memory: map it at all |
@@ -281,3 +281,5 @@ Every process has a **budget** in bytes, and a count of how much of it is used.
   so a thread calling an endpoint and another thread of the same process sending a capability
   for it away could deadlock two cores. Stress found it four times in 30 runs, on x86-64 and
   ARM64 (run 43415528657); none in 30 runs after the fix (run 43425586508).
+- 4 December 2026, M7: `READ` on the kernel log reads the records the kernel keeps (interface
+  1.5, note 0032); only the users service is given it.

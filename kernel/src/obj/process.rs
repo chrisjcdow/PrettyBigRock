@@ -107,6 +107,8 @@ pub struct Process {
     pub max_priority: u8,
     /// Where its system code page is (the system data page follows it).
     pub syspage: u64,
+    /// Its fair share of the kept log (note 0032, section 3).
+    pub log_budget: SpinLock<pbr_logring::Budget>,
     state: SpinLock<State>,
     threads: SpinLock<Vec<Arc<Thread>>>,
     watchers: SpinLock<Vec<(Arc<Notification>, u64)>>,
@@ -157,6 +159,11 @@ impl Process {
             budget,
             max_priority,
             syspage: at,
+            log_budget: SpinLock::new(
+                Level::LogBudget,
+                "a process's share of the log",
+                pbr_logring::Budget::new(crate::time::now_ns()),
+            ),
             state: SpinLock::new(Level::ProcessState, "a process's state", State::Running),
             threads: SpinLock::new(Level::ProcessThreads, "a process's threads", Vec::new()),
             watchers: SpinLock::new(Level::ProcessWatchers, "a process's watchers", Vec::new()),

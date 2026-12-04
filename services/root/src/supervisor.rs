@@ -552,6 +552,11 @@ impl Inner {
                 caps.push((DEVMGR_LOG_CONTROL, granite::log::handle(), mask, false));
             }
         }
+        // The users service keeps the log on the system volume (note 0032): it alone may read
+        // what everyone writes, through a copy that can do nothing else.
+        if kind == Kind::Users && granite::log::handle() != 0 {
+            caps.push((role::LOG_READ, granite::log::handle(), rights::READ, false));
+        }
         if kind == Kind::Power {
             for (r, h, mask) in &self.power {
                 caps.push((*r, h.raw(), *mask, false));

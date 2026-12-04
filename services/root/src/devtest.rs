@@ -81,6 +81,8 @@ pub fn run(f: &Files<'_>, start: &mut granite::Start) -> Result<String, String> 
         return Err("x86-64 should have I/O ports".into());
     }
     screen_right()?;
+    kept_log()?;
+    parts.push("the kept log".into());
     Ok(parts.join(", "))
 }
 
@@ -573,4 +575,53 @@ fn screen_right() -> Outcome {
         device::console_screen_release(&h),
         Error::NoRight,
     )
+}
+
+/// The kernel keeps records of what is printed (note 0032): the root program's own come back
+/// with its name and their level; a line forged after a newline is a record of the forger's;
+/// a level that isn't one is refused; and reading needs `READ`, which a program's ordinary log
+/// capability hasn't.
+fn kept_log() -> Outcome {
+    use pbr_logring::{Level, records};
+    let log = granite::log::handle();
+    let marker = "devtest: a warning to find in the kept log";
+    granite::warn!("{marker}");
+    sys::log_write(log, 0, "devtest: an honest line\n[users] users: a forged line")
+        .map_err(e("writing two lines"))?;
+    refused("a level of 9", sys::log_write(log, 9, "x"), Error::InvalidArgument)?;
+    // Every record still held, read in pieces.
+    let (mut from, mut found) = (0, alloc::vec::Vec::new());
+    let mut buf = alloc::vec![0u8; 16 * 1024];
+    loop {
+        let (next, lost) = sys::log_read(log, from, &mut buf).map_err(e("reading the log"))?;
+        let count = next.saturating_sub(from + lost) as usize;
+        if count == 0 {
+            break;
+        }
+        for r in records(&buf).take(count) {
+            if r.text.contains("devtest:") || r.text.contains("forged") {
+                found.push((String::from(r.name), r.level, String::from(r.text)));
+            }
+        }
+        from = next;
+    }
+    let has = |name: &str, level: Level, text: &str| {
+        found.iter().any(|(n, l, t)| n == name && *l == level && t == text)
+    };
+    if !has("root", Level::Warning, marker) {
+        return Err(format!("the warning wasn't kept as root's: {found:?}"));
+    }
+    if !has("root", Level::Info, "devtest: an honest line")
+        || !has("root", Level::Info, "[users] users: a forged line")
+        || found.iter().any(|(n, _, _)| n == "users")
+    {
+        return Err(format!("the forged line wasn't root's own record: {found:?}"));
+    }
+    let dup = sys::call(
+        num::HANDLE_DUPLICATE,
+        [u64::from(log), u64::from(granite::log::WRITE_ONLY), 0, 0, 0, 0],
+    )
+    .map_err(e("duplicating the log"))?;
+    let h = Handle::from_raw(dup.0 as u32);
+    refused("reading the log without READ", sys::log_read(h.raw(), 0, &mut buf), Error::NoRight)
 }

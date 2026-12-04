@@ -56,6 +56,9 @@ pub mod role {
     /// The machine capability, for turning the machine off and restarting it (the root program
     /// only; docs/design/0019-kernel-1.3.md, section 1).
     pub const POWER: u32 = 13;
+    /// A copy of the kernel log that can be read (the users service only;
+    /// docs/design/0032-the-log-kept-on-disk.md, section 1).
+    pub const LOG_READ: u32 = 14;
     /// The role of the file tree's first entry's capability.
     pub const FILE_TREE_FIRST: u32 = 100;
     /// The first role a launcher and its program agree between themselves.
@@ -306,8 +309,8 @@ pub fn spawn(s: &Spawn<'_>) -> core::result::Result<Spawned, SpawnError> {
     let thread = Thread(Handle::from_raw(t as u32));
     entries.push((role::THREAD, process.give(thread.0.raw(), rights::ALL, false)?));
     if s.log && crate::log::handle() != 0 {
-        let mask = rights::ALL & !rights::CONTROL;
-        entries.push((role::LOG, process.give(crate::log::handle(), mask, false)?));
+        entries
+            .push((role::LOG, process.give(crate::log::handle(), crate::log::WRITE_ONLY, false)?));
     }
     for &(r, h, mask, moving) in s.caps {
         entries.push((r, process.give(h, mask, moving)?));

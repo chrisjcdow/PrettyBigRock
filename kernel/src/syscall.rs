@@ -16,14 +16,14 @@ use crate::obj::process::{Process, Status};
 use crate::obj::table::Entry;
 use crate::obj::{Error, Object, caps, charge, require, rights};
 use crate::sched::{self, Thread};
-use crate::{kprintln, time, user};
+use crate::{time, user};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 
 /// The interface version (note 0007, section 7; 1.2 is note 0013, 1.3 note 0019, 1.4
 /// note 0027).
-pub const VERSION: (u64, u64) = (1, 4);
+pub const VERSION: (u64, u64) = (1, 5);
 
 type R = Result<(u64, u64), Error>;
 
@@ -402,21 +402,51 @@ fn dispatch(me: &Arc<Thread>, p: &Arc<Process>, num: u64, a: [u64; 6]) -> R {
             n.wait(a[1], move || q.table.lock().holds(hv, e.node)).map(|b| (b, 0))
         }
 
-        // The kernel log.
+        // The kernel log (note 0032): a program's text becomes records, one a line, each
+        // stamped with the program and its level (a[3]; 0, which older programs pass, is
+        // info), and kept while the program has a share of the ring left.
         70 => {
             let e = get(p, a[0])?;
             if !matches!(e.object, Object::Log) {
                 return Err(Error::WrongType);
             }
             require(e.rights, rights::WRITE)?;
+            let level = pbr_logring::Level::from_number(a[3]).ok_or(Error::InvalidArgument)?;
             if a[2] > 1024 {
                 return Err(Error::TooBig);
             }
             let mut text = vec![0u8; a[2] as usize];
             p.space.lock().copy_in(a[1], &mut text)?;
             let text = core::str::from_utf8(&text).map_err(|_| Error::InvalidArgument)?;
-            kprintln!("[{}] {}", p.name, text.trim_end_matches('\n'));
+            let id = u32::try_from(p.id).unwrap_or(u32::MAX);
+            pbr_logring::lines(text, |line| {
+                let take = p.log_budget.lock().take(crate::time::now_ns());
+                if let pbr_logring::Take::KeepAfterDropping(n) = take {
+                    crate::console::kernel_record(
+                        pbr_logring::Level::Warning,
+                        format_args!("{n} records from {} weren't kept", p.name),
+                    );
+                }
+                let keep = take != pbr_logring::Take::Drop;
+                crate::console::program_line(id, &p.name, level, line, keep);
+            });
             Ok((0, 0))
+        }
+
+        // Reading the kept log: whole records from sequence number a[1] into the buffer at
+        // a[2] of a[3] bytes (at most 64 KiB). Answers (the next to read, how many were lost).
+        71 => {
+            let e = get(p, a[0])?;
+            if !matches!(e.object, Object::Log) {
+                return Err(Error::WrongType);
+            }
+            require(e.rights, rights::READ)?;
+            let mut buf = vec![0u8; a[3].min(64 * 1024) as usize];
+            // Copied out of the ring under the console's lock, and to the program after it
+            // is released: copying to a program can fault, which must not happen under it.
+            let got = crate::console::read_kept(a[1], &mut buf);
+            p.space.lock().copy_out(a[2], &buf[..got.copied])?;
+            Ok((got.next, got.lost))
         }
 
         72 => {

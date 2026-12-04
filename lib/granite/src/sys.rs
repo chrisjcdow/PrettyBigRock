@@ -254,6 +254,7 @@ pub mod num {
     pub const NOTIFICATION_SIGNAL: u64 = 61;
     pub const NOTIFICATION_WAIT: u64 = 62;
     pub const LOG_WRITE: u64 = 70;
+    pub const LOG_READ: u64 = 71;
     pub const CONSOLE_SCREEN_RELEASE: u64 = 72;
     pub const DEVICE_MEMORY_SLICE: u64 = 80;
     pub const DEVICE_MEMORY_INFO: u64 = 81;
@@ -275,7 +276,7 @@ pub mod num {
 
 /// The interface version this `granite` is built for, recorded in every program's
 /// PrettyBigRock note.
-pub const VERSION: (u16, u16) = (1, 4);
+pub const VERSION: (u16, u16) = (1, 5);
 
 static CALL: AtomicU64 = AtomicU64::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(0);
@@ -395,9 +396,18 @@ pub fn version() -> (u64, u64) {
     call(num::VERSION, [0; 6]).unwrap_or((0, 0))
 }
 
-/// Writes `text` to the kernel log through `log` (a handle with the write right).
-pub fn log_write(log: u32, text: &str) -> Result<()> {
-    call(num::LOG_WRITE, [log.into(), text.as_ptr() as u64, text.len() as u64, 0, 0, 0]).map(|_| ())
+/// Writes `text` to the kernel log through `log` (a handle with the write right), at `level`
+/// (note 0032: 0 info, 1 debug, 2 warning, 3 error; interface 1.5).
+pub fn log_write(log: u32, level: u64, text: &str) -> Result<()> {
+    call(num::LOG_WRITE, [log.into(), text.as_ptr() as u64, text.len() as u64, level, 0, 0])
+        .map(|_| ())
+}
+
+/// Reads whole records the kernel kept, from sequence number `from`, into `buf` (at most
+/// 64 KiB are used), through `log` (a handle with the read right; interface 1.5). Answers the
+/// sequence number to read from next, and how many records had already gone.
+pub fn log_read(log: u32, from: u64, buf: &mut [u8]) -> Result<(u64, u64)> {
+    call(num::LOG_READ, [log.into(), from, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0])
 }
 
 /// Ends the whole process with `status`.

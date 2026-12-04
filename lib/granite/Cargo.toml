@@ -15,6 +15,7 @@ name = "granite"
 [dependencies]
 pbr-elf = { path = "../elf", features = ["alloc"] }
 pbr-filetree = { path = "../filetree" }
+pbr-logring = { path = "../logring" }
 
 [lints]
 workspace = true

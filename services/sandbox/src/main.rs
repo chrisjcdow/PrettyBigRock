@@ -1301,7 +1301,7 @@ impl Sandbox {
         let mut keep: Vec<Handle> = Vec::new();
         let mut caps: Vec<process::Grant> = Vec::new();
         if granite::log::handle() != 0 {
-            caps.push((role::LOG, granite::log::handle(), rights::ALL & !rights::CONTROL, false));
+            caps.push((role::LOG, granite::log::handle(), granite::log::WRITE_ONLY, false));
         }
         // The picker this program keeps running is told so by its badges and roles: its
         // `pbr.sandbox` may only grant, and it serves the picker's endpoint.

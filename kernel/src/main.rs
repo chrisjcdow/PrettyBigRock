@@ -227,6 +227,10 @@ extern "C" fn continue_start_up() -> ! {
     if command_line().split_whitespace().any(|w| w == "acpidump") {
         hw::dump_tables(boot.acpi_rsdp);
     }
+    // Programs' debug records are kept only when asked for (note 0032, section 2).
+    if command_line().split_whitespace().any(|w| w == "log=debug") {
+        console::keep_debug();
+    }
     let m = hw_machine();
     let ids: Vec<u64> = m.cores.iter().map(|c| c.hw_id).collect();
     percpu::create(&ids);

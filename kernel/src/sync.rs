@@ -68,6 +68,8 @@ pub enum Level {
     ThreadEntry = 18,
     /// The kernel self-test's counter.
     Test = 19,
+    /// A process's share of the kept log (note 0032), taken alone, before the console.
+    LogBudget = 20,
     // Interrupt-masking spin locks.
     /// The list of every thread, for diagnostics (taken before anything else).
     ThreadList = 32,

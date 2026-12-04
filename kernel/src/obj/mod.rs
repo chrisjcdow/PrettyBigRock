@@ -213,7 +213,7 @@ impl Object {
             Object::Endpoint(_) => COMMON | SEND | RECEIVE | ENDPOINT_WATCH,
             Object::Notification(_) => COMMON | SIGNAL | WAIT,
             Object::Reply(_) => 0,
-            Object::Log => COMMON | WRITE | CONTROL,
+            Object::Log => COMMON | READ | WRITE | CONTROL,
             Object::Interrupts(_) => COMMON | BIND | ACKNOWLEDGE | CONFIGURE,
             Object::DeviceMemory(_) => COMMON | READ | WRITE | MAP | DMA,
             Object::IoPorts(_) => COMMON | READ | WRITE,

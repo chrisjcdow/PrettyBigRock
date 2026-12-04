@@ -399,6 +399,7 @@ version = "0.0.0"
 dependencies = [
  "pbr-elf",
  "pbr-filetree",
+ "pbr-logring",
 ]
 
 [[package]]
@@ -437,6 +438,7 @@ dependencies = [
  "pbr-captree",
  "pbr-elf",
  "pbr-font",
+ "pbr-logring",
  "pbr-microcode",
  "pbr-platform",
  "pbr-ranges",
@@ -567,6 +569,7 @@ dependencies = [
  "pbr-devices",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-logring",
  "pbr-manifest",
  "pbr-partition",
  "pbr-platform",
@@ -784,6 +787,7 @@ dependencies = [
  "pbr-archive",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-logring",
  "pbr-manifest",
  "pbr-partition",
  "pbr-supervise",
