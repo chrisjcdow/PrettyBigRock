@@ -1263,30 +1263,36 @@ impl Run<'_> {
         self.clock_in(0, 1)
     }
 
-    /// Waits for the clock to have been drawn `n` times, and checks the last time shows the
-    /// host's time in the time zone `minutes` east of UTC.
+    /// Waits for the clock to have been drawn at least `n` times, the last time showing the
+    /// host's time (up to a few minutes ago: the line is written only when the clock changes)
+    /// in the time zone `minutes` east of UTC. It waits for that, rather than checking the
+    /// `n`th line: the minute may tick over just before a change of time zone is drawn, which
+    /// on a slow machine (ARM64 emulated) adds a line in the old zone first.
     fn clock_in(&mut self, minutes: i32, n: usize) -> Result<(), String> {
-        self.lines("desktop: clock ", n)?;
-        let text = self.text();
-        let shown = text
-            .lines()
-            .rev()
-            .find_map(|l| l.split_once("desktop: clock ").map(|(_, r)| r.trim().to_string()))
-            .ok_or("no clock")?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        // It was drawn up to a few minutes ago (the clock line is written when it changes).
-        let fits = (0..=5u64).any(|m| {
-            let (time, date) = pbr_desktop::clock::local(now.saturating_sub(m * 60), minutes);
-            format!("{time} {date}") == shown
-        });
-        if !fits {
-            let (time, date) = pbr_desktop::clock::local(now, minutes);
-            return Err(format!("the taskbar's clock shows {shown}, at {time} {date}"));
-        }
-        Ok(())
+        let shows_the_time =
+            |t: &str| {
+                let Some(shown) = t.lines().rev().find_map(|l| {
+                    l.split_once("desktop: clock ").map(|(_, r)| r.trim().to_string())
+                }) else {
+                    return false;
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                t.matches("desktop: clock ").count() >= n
+                    && (0..=5u64).any(|m| {
+                        let (time, date) =
+                            pbr_desktop::clock::local(now.saturating_sub(m * 60), minutes);
+                        format!("{time} {date}") == shown
+                    })
+            };
+        let (time, date) = pbr_desktop::clock::local(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            minutes,
+        );
+        self.wait(&format!("the taskbar's clock to show {time} {date}"), shows_the_time).map(|_| ())
     }
 
     /// Launches `app` with a double click on its desktop icon, and waits for its window,

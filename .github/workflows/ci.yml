@@ -29,6 +29,8 @@ jobs:
           path: |
             build/*/prettybigrock.img
             build/qemu/serial-*.txt
+            build/qemu/desktop-*.txt
+            build/qemu/*.registers.txt
 
   classic:
     name: PrettyBigRock 1.x (classic)
