@@ -43,6 +43,7 @@ written to be read cold.
 | [0029](0029-usb.md) | USB: the EHCI driver, hubs, `pbr.usb` and devices that come and go | Accepted |
 | [0030](0030-usb-devices-and-disks.md) | USB keyboards, mice and storage; SATA; disks that come and go | Accepted |
 | [0031](0031-stick-tests-and-stages.md) | The USB stick image, how M7 is tested, and the order of building | Accepted |
+| [0032](0032-the-log-kept-on-disk.md) | The log kept on disk | Accepted |
 
 ## Writing a note
 
