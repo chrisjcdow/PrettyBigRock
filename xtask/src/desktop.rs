@@ -3076,11 +3076,12 @@ impl Run<'_> {
         let v = self.view("Terminal", |v| v.window("Terminal").is_some())?;
         let w = v.window("Terminal").cloned().ok_or("no Terminal")?;
         self.click_at(w.x + 120, w.y - 13)?;
+        let ver = format!("terminal: [console] PrettyBigRock {}", pbr_manifest::VERSION);
         for (line, shows) in [
             ("pwd", "terminal: [console] /Home"),
             ("calc (2+3)*4^2", "terminal: [console] = 80"),
             ("potato", "terminal: [console] Hello, potato. <3"),
-            ("ver", "terminal: [console] PrettyBigRock 2.0.0-alpha.1"),
+            ("ver", ver.as_str()),
             ("mem", "terminal: [console] Installed memory: "),
             ("uptime", "terminal: [console] Up "),
             ("ls Documents", "terminal: [console] rock notes.txt"),
@@ -3131,7 +3132,8 @@ impl Run<'_> {
         let title = "About PrettyBigRock";
         let w = self.launch_app(title, "about")?;
         self.check_tree("about", &[])?;
-        for fact in ["version 2.0.0-alpha.1", "display ", "memory ", "uptime ", "disk "] {
+        let version = format!("version {}", pbr_manifest::VERSION);
+        for fact in [version.as_str(), "display ", "memory ", "uptime ", "disk "] {
             let text = self.line(&format!("about: {fact}"))?;
             let value = text
                 .lines()

@@ -822,7 +822,12 @@ fn just_opened(scale: u32) -> Rig {
     let app = TerminalApp::new(window.clone(), Fake::default(), false);
     let h = Harness::with_scale(app, settings(), scale);
     let mut r = Rig { h, shell, window, _window_bell: window_bell };
-    r.says("PrettyBigRock 2.0.0-alpha.1 terminal\nType 'help' to see what I can do.\n\n");
+    // The real version: the desktop boot compares Terminal's window, as the system draws it,
+    // with this picture.
+    r.says(&format!(
+        "PrettyBigRock {} terminal\nType 'help' to see what I can do.\n\n",
+        pbr_manifest::VERSION
+    ));
     r.asks();
     r
 }

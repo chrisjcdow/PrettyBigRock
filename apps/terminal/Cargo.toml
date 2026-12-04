@@ -34,6 +34,7 @@ pbr-window = { path = "../../lib/window" }
 
 [dev-dependencies]
 pbr-interfaces = { path = "../../lib/interfaces" }
+pbr-manifest = { path = "../../lib/manifest" }
 pbr-sandstone = { path = "../../lib/sandstone", features = ["testing"] }
 pbr-window = { path = "../../lib/window" }
 

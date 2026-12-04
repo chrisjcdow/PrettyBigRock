@@ -357,7 +357,7 @@ fn facts(u: &Users, storage: &Storage) -> Result<(), String> {
     };
     let s = of("chris")?;
     let v = s.version().map_err(|e| format!("version: {e}"))?;
-    if v.name != "PrettyBigRock" || v.version != "2.0.0-alpha.1" {
+    if v.name != pbr_manifest::SYSTEM_NAME || v.version != pbr_manifest::VERSION {
         return Err(format!("the version is {} {}", v.name, v.version));
     }
     let m = s.memory().map_err(|e| format!("memory: {e}"))?;

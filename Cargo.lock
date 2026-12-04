@@ -684,6 +684,7 @@ dependencies = [
  "pbr-files",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-manifest",
  "pbr-sandstone",
  "pbr-shell",
  "pbr-terminal",
