@@ -284,7 +284,10 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     endpoint.bind(&ended).map_err(|e| format!("binding a notification: {e}"))?;
 
     granite::println!("users: looking for the system volume.");
-    let (system, users) = find_system(&storage, ignore_system, "")?;
+    let (system, mut users) = find_system(&storage, ignore_system, "")?;
+    if !system.in_memory {
+        retire_replaced(&system.root, &mut users);
+    }
     let console_user = users.iter().find(|u| u.kind == Kind::Admin).map(|u| u.name.clone());
     let mut s = Service {
         endpoint,
@@ -408,6 +411,103 @@ fn write_file(dir: &file::Client, path: &str, data: &[u8], replace: bool) -> Res
 }
 
 /// Makes a user's home and its places, and their rules file if they have none.
+/// The administrator the ready-made system disk comes with (note 0024, section 6a).
+const READY_MADE: &str = "owner";
+/// Where `add_first`, asked by the ready-made administrator, notes them as replaced: at the next
+/// start they are removed if nothing of theirs was saved (note 0024, Changes).
+const REPLACED: &str = "System/replaced.txt";
+/// Apps' own data in a home (the sandbox manager's `/Home/Apps`): it doesn't count as saved.
+const APPS: &str = "Apps";
+/// How deep [`saved_in`] and [`remove_tree`] go: further down counts as saved, and is kept.
+const MAX_DEPTH: u32 = 16;
+
+/// Every entry of the folder `dir`.
+fn entries(dir: &file::Client) -> Result<Vec<file::Entry>, CallError<FileError>> {
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let r = dir.list(cursor, 56)?;
+        out.extend(r.entries);
+        if r.next == 0 || out.len() > 100_000 {
+            return Ok(out);
+        }
+        cursor = r.next;
+    }
+}
+
+/// Whether the folder `dir` holds a file anywhere below it, leaving out its top-level `skip`.
+/// Anything that can't be looked at, or is too deep, counts as saved: the answer decides
+/// whether things are deleted, so when in doubt it is yes.
+fn saved_in(dir: &file::Client, skip: Option<&str>, depth: u32) -> bool {
+    let Ok(list) = entries(dir) else { return true };
+    list.iter().filter(|e| Some(e.name.as_str()) != skip).any(|e| {
+        e.kind != NodeKind::Folder
+            || depth >= MAX_DEPTH
+            || open(dir, &e.name, READ).map_or(true, |sub| saved_in(&sub, None, depth + 1))
+    })
+}
+
+/// Removes `path` below `dir` and everything in it.
+fn remove_tree(dir: &file::Client, path: &str, depth: u32) -> Result<(), String> {
+    let fail = |e: CallError<FileError>| format!("removing {path}: {e}");
+    if depth < MAX_DEPTH
+        && let Ok(sub) = open(dir, path, READ_WRITE)
+        && sub.info().is_ok_and(|i| i.kind == NodeKind::Folder)
+    {
+        for e in entries(&sub).map_err(fail)? {
+            remove_tree(dir, &format!("{path}/{}", e.name), depth + 1)?;
+        }
+    }
+    match dir.remove(path) {
+        Ok(()) | Err(CallError::Service(FileError::NotFound)) => Ok(()),
+        Err(e) => Err(fail(e)),
+    }
+}
+
+/// At start, before any session: the ready-made administrator, if Welcome made someone else
+/// the first user at the last start (`REPLACED`), goes now unless something of theirs was saved
+/// outside their apps' own data (note 0024, Changes). Their line in `users.txt` goes first, so a
+/// failure later leaves at worst an unlisted folder. The note goes either way: this is asked
+/// once.
+fn retire_replaced(root: &file::Client, users: &mut Vec<User>) {
+    let Ok(text) = read_file(root, REPLACED, 256) else { return };
+    let name = core::str::from_utf8(&text).unwrap_or("").trim();
+    let listed = users.iter().position(|u| u.name == name);
+    let outcome = match listed {
+        _ if name != READY_MADE => Err(alloc::format!("{name} isn't the ready-made user")),
+        None | Some(0) => Err(alloc::format!("{name} isn't a replaced user")),
+        Some(_) => match open(root, &format!("Users/{name}"), READ) {
+            Ok(home) if saved_in(&home, Some(APPS), 0) => {
+                Err(alloc::format!("{name} saved files, so they stay"))
+            }
+            Err(e) if !matches!(e, CallError::Service(FileError::NotFound)) => {
+                Err(alloc::format!("{name}'s folder can't be read ({e}), so they stay"))
+            }
+            _ => Ok(()),
+        },
+    };
+    match outcome.and_then(|()| {
+        let all: Vec<User> = users.iter().filter(|u| u.name != name).cloned().collect();
+        let text = users_txt::format(&all).ok_or("the users file")?;
+        write_file(root, "System/users.txt", text.as_bytes(), true)?;
+        *users = all;
+        for path in [
+            format!("Users/{name}"),
+            format!("System/rules/{name}.txt"),
+            format!("System/settings/{name}.txt"),
+        ] {
+            remove_tree(root, &path, 0)?;
+        }
+        Ok(())
+    }) {
+        Ok(()) => granite::println!("users: {name}, replaced and unused, has been removed."),
+        Err(why) => granite::println!("users: {why}."),
+    }
+    if let Err(e) = root.remove(REPLACED) {
+        granite::println!("users: removing {REPLACED}: {e}");
+    }
+}
+
 fn make_home(root: &file::Client, name: &str) -> Result<(), String> {
     folder(root, "Users")?;
     folder(root, &format!("Users/{name}"))?;
@@ -1510,6 +1610,13 @@ impl Calls<'_> {
         if first {
             already_welcomed(&s.system.root, &user.name);
             granite::println!("users: added {}, who is logged in from the next start.", user.name);
+            // The ready-made administrator, asking: they go at the next start if unused.
+            let asking = &s.sessions[self.session].user.name;
+            if asking == READY_MADE
+                && let Err(e) = write_file(&s.system.root, REPLACED, asking.as_bytes(), true)
+            {
+                granite::println!("users: noting {asking} as replaced: {e}");
+            }
         } else {
             granite::println!("users: added {}.", user.name);
         }

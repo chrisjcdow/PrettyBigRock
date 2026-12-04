@@ -218,8 +218,104 @@ pub fn run(sup: &Supervisor, storage: &Storage) -> Result<String, String> {
     });
     sup.retire(Kind::Users)?;
     let summary = r?;
+    let replaced = replaced_owner(sup, storage)?;
     without_system_volume(sup, storage)?;
-    Ok(summary)
+    Ok(format!("{summary}, {replaced}"))
+}
+
+/// The system volume, `Home`, opened directly through the storage service.
+fn home(storage: &Storage) -> Result<Disk, String> {
+    let mut root = file::Client::new(Endpoint(
+        storage.admin.open(disk_id(storage, "Home")?).map_err(|e| format!("opening Home: {e}"))?,
+    ));
+    root.set_timeout_ms(30_000);
+    Ok(Disk { root })
+}
+
+/// Removes `path` below `root` and everything in it, if it is there.
+fn remove_tree(root: &file::Client, path: &str) {
+    if let Ok(o) = root.open(path, RW)
+        && o.info.kind == NodeKind::Folder
+    {
+        let mut names = Vec::new();
+        let mut cursor = 0;
+        while let Ok(r) = o.node.list(cursor, 56) {
+            names.extend(r.entries.into_iter().map(|e| e.name));
+            if r.next == 0 {
+                break;
+            }
+            cursor = r.next;
+        }
+        for n in names {
+            remove_tree(root, &format!("{path}/{n}"));
+        }
+    }
+    let _ = root.remove(path);
+}
+
+/// The ready-made administrator, `owner`, replaced through the Welcome window (note 0024,
+/// Changes): at the next start they are removed if nothing of theirs was saved, and kept if
+/// something was. The system volume is put back as it was afterwards, users and all.
+fn replaced_owner(sup: &Supervisor, storage: &Storage) -> Result<String, String> {
+    let disk = home(storage)?;
+    let before = disk.read("System/users.txt")?;
+    let r = replaced_cases(sup, &disk);
+    let _ = sup.retire(Kind::Users);
+    disk.write("System/users.txt", core::str::from_utf8(&before).map_err(|e| format!("{e}"))?)?;
+    for name in ["owner", "eve", "fay"] {
+        remove_tree(&disk.root, &format!("Users/{name}"));
+        remove_tree(&disk.root, &format!("System/rules/{name}.txt"));
+        remove_tree(&disk.root, &format!("System/settings/{name}.txt"));
+    }
+    remove_tree(&disk.root, "System/replaced.txt");
+    r
+}
+
+fn replaced_cases(sup: &Supervisor, disk: &Disk) -> Result<String, String> {
+    for (new, saved) in [("eve", false), ("fay", true)] {
+        let u = start(sup, "")?;
+        let chris = session(&u, "chris")?;
+        let owner = user("owner", UserKind::Admin, "Owner");
+        chris.users.add(&owner).map_err(|e| format!("adding owner: {e}"))?;
+        if saved {
+            disk.write("Users/owner/Documents/mine.txt", "owner's")?;
+        }
+        // Owner's Welcome window makes `new` the first user.
+        let _session = session(&u, "owner")?;
+        let h = u.debug.welcome("owner").map_err(|e| format!("owner's Welcome: {e}"))?;
+        let mut welcome = users::Client::new(Endpoint(h));
+        welcome.set_timeout_ms(60_000);
+        let display = if saved { "Fay" } else { "Eve" };
+        welcome
+            .add_first(&user(new, UserKind::Admin, display))
+            .map_err(|e| format!("owner's Welcome adding {new}: {e}"))?;
+        if disk.read("System/replaced.txt")? != b"owner" {
+            return Err("owner wasn't noted as replaced".into());
+        }
+        // The next start. Its first answer comes once it has found the system volume, which is
+        // after the replaced user has been dealt with.
+        sup.retire(Kind::Users)?;
+        let u = start(sup, "")?;
+        u.debug.system().map_err(|e| format!("after restarting: {e}"))?;
+        let text = disk.read("System/users.txt")?;
+        let listed = pbr_manifest::users::parse(&text).map_err(|e| format!("users.txt: {e:?}"))?;
+        let kept = listed.iter().any(|u| u.name == "owner");
+        if listed.first().map(|u| u.name.as_str()) != Some(new) || kept != saved {
+            return Err(format!(
+                "after replacing owner (saved {saved}), users.txt says {listed:?}"
+            ));
+        }
+        if disk.exists("Users/owner") != saved || disk.exists("System/rules/owner.txt") != saved {
+            return Err(format!("owner's folder or rules (saved {saved}) were dealt with wrongly"));
+        }
+        if disk.exists("System/replaced.txt") {
+            return Err("the note of owner being replaced is still there".into());
+        }
+        sup.retire(Kind::Users)?;
+        // Owner, kept, is taken out by hand before the next case (and the volume put back
+        // afterwards in any case).
+    }
+    Ok(String::from("the ready-made owner removed when unused and kept when not"))
 }
 
 fn with_system_volume(sup: &Supervisor, u: &Users, storage: &Storage) -> Result<String, String> {

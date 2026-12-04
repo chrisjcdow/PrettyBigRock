@@ -166,7 +166,9 @@ whose they are.
     like a user of your own?", a name box, **Make my user** and **Carry on as DISPLAY**. Make my
     user calls `add_first` (note 0017, section 3) with an administrator named from the box (the
     name lowercased; the display name as typed), sets `welcome done`, and offers **Restart
-    now**; from the next start that user is logged in. The old user and their folder stay.
+    now**; from the next start that user is logged in. The old user and their folder stay,
+    except the ready-made `owner`, who goes at that start if they saved nothing (Changes, 4
+    December).
     Carry on sets `welcome done` and closes.
   - **In memory**: "PrettyBigRock isn't set up on a disk yet, so your files are kept in memory
     and will be gone after a restart. Set it up on a disk now?", the disks `setup` can use
@@ -336,6 +338,16 @@ The sandbox manager itself gets the session's display capability at its own role
 - Desktop icons for files and folders, not only apps.
 
 ## Changes
+- 4 December 2026 (M7 stage 7, Chris's decision after Roxy): **the ready-made `owner` goes
+  when replaced and unused.** Section 6a said the old user and their folder stay after Make my
+  user, so on the ready-made disk the new administrator saw an empty `owner` beside them (an
+  administrator sees every volume's root, note 0017). Now `add_first`, asked by `owner` (the
+  ready-made disk's administrator), notes them in `System/replaced.txt`; at the next start,
+  before any session, the users service removes them (their line in `users.txt` first, then
+  `Users/owner`, their rules and settings) if they are still listed, not first, and saved
+  nothing outside their apps' own data (`Apps`); otherwise they stay. Anything that can't be
+  read counts as saved. The note goes either way. Another user who makes someone first is never
+  removed.
 - 28 November 2026 (M7 stage 2, note 0028, section 7): the power service no longer finds the
   sleep type itself. On x86-64 it asks the ACPI service to turn the computer off
   (`pbr.acpi.off`), so the root program gives it only the machine capability, and
