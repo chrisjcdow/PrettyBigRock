@@ -93,6 +93,9 @@ These settle arguments when a design question comes up.
    failure.
 7. **No hidden dependencies.** Anything borrowed is behind our own interface, so it can be
    swapped out without changing anything that uses it.
+8. **Built to last.** Built as if billions of people and servers will run it (Chris, M7; note
+   0033): the proper design over a quick fix, nothing polls what can tell it, everything has a
+   bound, and the system should be updatable while it runs, the kernel included.
 
 ---
 
@@ -406,6 +409,9 @@ the file picker, the clipboard and the permissions viewer.
 - **App installer**: installs apps with their manifests; a package format of our own.
 - **Logging and tracing**: one place to see what every part of the system is doing,
   including messages flowing between programs. This is essential for debugging a microkernel.
+  Since M7 (note 0032) the kernel keeps every line printed as a record (its time, the program
+  that wrote it, its level), and the users service saves each start's records to the system
+  volume; tracing messages, a log viewer and the rest build on that (note 0032, section 8).
 
 ### Text and fonts
 
@@ -656,3 +662,4 @@ Q8 was settled on 9 November 2026 (below).
 - 22 November 2026: section 8 says what M6 built (the 2.0 alpha), with Q8's answer where the
   question was asked.
 - 25 November 2026: section 14's rule for firmware, and Intel's microcode (note 0027).
+- 4 December 2026: principle 8 (built to last, note 0033); logging as M7 built it (note 0032).

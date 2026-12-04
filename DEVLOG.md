@@ -1664,3 +1664,39 @@ the scrollback; that was M6's design (`Terminal::resize` started a blank grid). 
 carries the old screen's text over (`Grid::carry_from`): what fits stays, ending with the
 cursor's row, rows wider than the new screen are split, and only what doesn't fit goes into the
 scrollback. The console does the same when its screen changes size.
+
+**Stage 7 begins, 4 December (note 0031, section 5).** Chris has no serial cable yet, so its
+visits wait. The review of what M7 added that hands out or checks capabilities found one real
+gap: any driver without a parent could list a child of any class through `pbr.driver.host`'s
+`child`, and the input service listens to every input device, so a compromised disk driver
+could have typed into the desktop. Manifests now name their children's class (`children
+block` for AHCI), and the device manager refuses any other. `/Volumes` node numbers no longer
+reuse one in use. The rest held: `pbr.usb`'s rules, the EHCI driver's badges (revoked on
+`open` and removal, interface numbers never reused), class drivers' plans (one capability,
+nothing else), the storage service's access rule, `/Volumes`' rights, the ACPI service's
+badges. Chris's decisions from visit 2 followed: a file already open brings its app's window
+forward instead of opening twice (the first run caught that Notepad's own Documents grant hid
+the chosen file, so chosen files are now remembered either way), and the ready-made `owner` is
+removed at the next start once someone else is first, if `owner` saved nothing.
+Then three notes from Chris's questions. **Note 0032**, the log kept on disk: the kernel keeps
+every line as a record (time, writer, level) in a 256 KiB ring, readable only with a new `READ`
+right that the users service alone holds, and the users service writes each start's records to
+`System/logs/start-NNNN.jsonl`. Chris asked what logging later versions will need, and the note
+was redesigned before anything was built: records and levels rather than bytes, fair shares,
+JSON Lines; lines can no longer be forged with an embedded newline. The first desktop run found
+`pbr.file`'s 64 KiB write limit (the first save of a start is bigger). **Note 0033**, built to
+last, after Chris set the standard of billions of users and servers: rules 14 to 16 (everything
+has a bound; the kernel's state can be listed and is versioned; programs never hold kernel
+addresses), fuzzing and signed updates in M8, live service updates in M9, and live kernel
+updates in M11, with cores handed over one at a time (Chris's idea) so the system never pauses
+as a whole. **Note 0034**, being told: rule 12 (nothing polls what can tell it, also Chris's)
+replaced the clock's, Files' and the log keeper's timers with `watch_settings`, folder watches
+and `log_watch`. Building it found that a folder removed must tell its own watchers too, and
+that the kernel can't wake a thread where it prints, so keeping a record sets a flag that the
+end of each system call and the idle loop act on.
+The bounds review (rule 14) found the one that mattered: a USB device's control queue had no
+limit, so a class driver asking faster than its device answered could have taken the EHCI
+driver's memory, and every device on the controller with it; class requests past 16 waiting are
+now `Busy`. The input service's and the console's lists of failed devices are capped too, and
+the users service's sessions' bits are bounded below its own. The version is now
+`2.0.0-alpha.2`; Terminal's reference pictures follow it.

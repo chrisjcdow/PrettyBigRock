@@ -33,8 +33,9 @@ records who did what in each session. Chris directs; Claude writes the code and 
 
 ![The PrettyBigRock 2 desktop, Table Mountain at dusk again](docs/screenshot-pbr2-desktop.png)
 
-PrettyBigRock 2 (milestone M6, the 2.0 alpha) starts on x86-64 PCs with UEFI or a BIOS, and on
-ARM64 machines with UEFI, all from the same disk image. The kernel then:
+PrettyBigRock 2 (milestones M6 and M7, the 2.0 alphas) starts on x86-64 PCs with UEFI or a
+BIOS, and on ARM64 machines with UEFI, all from the same disk image, in QEMU or from a USB stick
+on a real PC. The kernel then:
 - takes over memory management;
 - handles interrupts and exceptions;
 - keeps time;
@@ -44,20 +45,29 @@ ARM64 machines with UEFI, all from the same disk image. The kernel then:
   only way a program can reach anything), talking to each other by messages;
 - starts the first program, `root`, from an archive the loader brings along;
 - lets programs reach hardware only through capabilities for a device's own registers,
-  interrupts and I/O ports.
+  interrupts and I/O ports;
+- protects programs from each other against Meltdown-style attacks (separate page tables for
+  programs, and clearing the processor's buffers on the way back to them), and loads Intel's
+  microcode updates;
+- keeps a log of everything printed, each line stamped with the program that wrote it, which
+  the users service saves to the system volume, a file for each start (`System/logs`).
 
-`root` starts the **device manager**, which finds the devices (PCI Express, and on PCs the
-second serial port and the PS/2 controller), and starts a driver program for each, giving it
-only that device: virtio disk, keyboard and mouse, the framebuffer, PS/2 keyboard and mouse,
-and a 16550 serial port. When a driver crashes, the device manager switches its device off,
-cleans up, and starts it again, while everything else keeps running.
+`root` starts the **device manager**, which finds the devices (PCI Express, and through
+PrettyBigRock's own **ACPI** interpreter the serial ports, the PS/2 controller and the power
+button), and starts a driver program for each, giving it only that device: virtio disk,
+keyboard and mouse, the framebuffer, PS/2 keyboard and mouse, a 16550 serial port, **SATA**
+disks (AHCI), and **USB 2** (EHCI) with its hubs, keyboards, mice and USB sticks, each USB
+device's driver reaching only its own device. When a driver crashes, the device manager
+switches its device off, cleans up, and starts it again, while everything else keeps running.
 
 Then come **files**. The **storage service** finds the disks' partitions and volumes, keeps
 one block cache for them all, and starts a filesystem server for each volume: **RockFS**,
 PrettyBigRock's own filesystem (the Rust version reads and writes the disks 1.3 made), or
 **FAT32**. A program never sees a disk or a whole filesystem: it gets capabilities for just
 the folders and files it is given, which it sees as one tree of paths (`/Home/Documents`),
-and nothing outside them exists for it.
+and nothing outside them exists for it. Disks come and go: a USB stick plugged in appears under
+`/Volumes`, in Files and in the file picker, and one pulled out goes; disks inside the computer
+are only read, unless PrettyBigRock lives on them.
 
 The **users service** finds the system volume (or, without one, keeps an `owner`'s files in
 memory) and starts a **session** for each user, with their home folder and, for
@@ -131,9 +141,12 @@ a user of your own (it restarts as you). Delete `data.img` to start afresh. With
 disk (the image on its own), files are kept in memory until QEMU stops, and the Welcome window
 offers to set a blank disk up instead, as Terminal's `setup VOLUME NAME` does.
 
-The image is also a real boot disk: written to a USB stick, it should start a PC or an ARM64
-machine with UEFI (with Secure Boot turned off), or an older PC with a BIOS. Real hardware is
-milestone M7, so expect surprises.
+For real PCs there is a **USB stick image**, `prettybigrock-stick.img`: written to a stick
+(with Rufus on Windows, choosing Cancel if Windows offers to format it), it starts a PC with
+UEFI (Secure Boot off) or a BIOS, without touching the computer's own disks, and keeps your
+files on the stick itself. It has been tried on Roxy, a 2011 PC (an Intel Core i5-2300 on a
+Foxconn H61MX), where the desktop runs with a USB keyboard and mouse. Other PCs may well show
+surprises; the log of each start, in `System/logs` on the stick, says what happened.
 
 # PrettyBigRock 1.x (classic)
 

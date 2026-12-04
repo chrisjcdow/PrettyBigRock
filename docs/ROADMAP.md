@@ -192,6 +192,11 @@ wired lines) and stage 5 (USB keyboards, mice and tablets: `lib/hid`, `usb-hid`,
 desktop on USB input only) done 30 November (Stress passed but for QEMU's own crash); stage 6
 (USB storage, disks that come and go, the system volume from the boot disk, the live
 `/Volumes`, the Roxy-like configuration starting from its stick) done 30 November (CI and Stress passed).
+Roxy's visit 2 (1 to 4 December): **the "done when" is met**: the desktop runs on Roxy from
+the stick, with its files on the stick and a USB keyboard and mouse, through UEFI and through
+the BIOS (the BIOS restart loop fixed: the loader now maps 4 GiB). Stage 7 (the review, the
+log kept on disk with kernel interface 1.5 (note 0032), being told instead of polling (note
+0034), the bounds review, then the docs, the release and Stress) under way from 4 December.
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
