@@ -184,6 +184,10 @@ None.
 
 ## Changes
 
+- 4 December 2026 (Chris's choice): on a stick, the log is also copied to the FAT32 partition
+  `PBR LOGS` (note 0031, Changes), which Windows shows as a drive: the system volume is RockFS,
+  which Windows can't read. The users service finds it when the log starts being kept and when
+  the volumes change; a failure to write there gives up only the copy.
 - 4 December 2026: the users service is told of new records (`log_watch`, note 0034) rather than
   waking every second.
 - 4 December 2026: before anything was built, on Chris's question of what logging will need in

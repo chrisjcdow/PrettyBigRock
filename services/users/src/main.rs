@@ -167,6 +167,8 @@ const WATCHED: u64 = INPUT_GONE | FRONT_GONE | VOLUME_GONE | POWER_BUTTON | STOR
 /// The kernel signals this bit when records are added to the log (`log_watch`, note 0034):
 /// they are saved a moment later, gathered (note 0032).
 const LOG_NEW: u64 = 1 << 58;
+/// The label of a stick's FAT32 partition that gets a copy of the log (note 0031, Changes).
+const LOG_DRIVE: &str = "PBR LOGS";
 /// Sessions' bits are below every bit above: at most this many sessions at once.
 const SESSION_BITS: u32 = 58;
 /// How long to wait for the storage service to find the disk the machine started from: it
@@ -338,6 +340,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             k.save();
             k.watch(&s.ended, LOG_NEW);
         }
+        s.find_log_drive();
     }
     s.watch_storage();
     s.volumes.refresh(&s.storage);
@@ -1087,6 +1090,34 @@ impl Service {
         }
         self.volumes.refresh(&self.storage);
         self.system_disk_gone();
+        self.find_log_drive();
+    }
+
+    /// On a stick, the FAT32 partition `PBR LOGS` gets a copy of the log, for Windows (note
+    /// 0031, Changes): looked for when the log starts being kept and whenever the volumes
+    /// change, since its server may be ready a moment after the system volume's.
+    fn find_log_drive(&mut self) {
+        let Some(k) = &mut self.keeper else { return };
+        if k.copying() {
+            return;
+        }
+        let Ok(list) = self.storage.list() else { return };
+        let found = list.iter().find(|v| {
+            v.boot_disk
+                && v.filesystem == storage::Filesystem::Fat32
+                && v.label == LOG_DRIVE
+                && v.state == VolumeState::Ready
+                && v.access == storage::Access::Writable
+        });
+        let Some(v) = found else { return };
+        match self.storage.open(v.id) {
+            Ok(h) => {
+                let mut root = file::Client::new(Endpoint(h));
+                root.set_timeout_ms(CALL_MS);
+                k.copy_to(&root);
+            }
+            Err(e) => granite::warn!("users: {LOG_DRIVE} can't be opened: {e}"),
+        }
     }
 
     /// Asks the kernel to signal `bit` once nobody can receive on `ep` any more. The watch

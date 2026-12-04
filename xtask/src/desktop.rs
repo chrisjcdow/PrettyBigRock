@@ -1107,6 +1107,14 @@ impl Run<'_> {
             self.terminal_line(line)?;
             self.line(shows)?;
         }
+        // On a stick, a copy for Windows on the FAT32 partition `PBR LOGS` (note 0031,
+        // Changes).
+        if self.cfg.usb_desktop() {
+            let listed = "terminal: [console] start-0001.jsonl";
+            let before = self.count(listed);
+            self.terminal_line("ls \"/Volumes/PBR LOGS\"")?;
+            self.lines(listed, before + 1)?;
+        }
         // A new time zone shows on the taskbar's clock at once: the desktop is told the
         // setting changed (note 0034), rather than reading it again on a timer. Then back.
         for (zone, minutes) in [("+02:00", 120), ("+00:00", 0)] {

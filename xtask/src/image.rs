@@ -4,7 +4,9 @@
 //! Writes the boot disk images (docs/design/0004-loaders-and-boot-disk.md): a GPT disk with a
 //! BIOS boot partition and a FAT32 EFI system partition. The USB stick image
 //! (docs/design/0031-stick-tests-and-stages.md, section 1) has a third partition, the system
-//! volume. Everything here is our own code, so building the images needs nothing but Rust.
+//! volume, and a fourth, `PBR LOGS`, FAT32, where each start's log is copied for Windows to read
+//! (note 0032, Changes). Everything here is our own code, so building the images needs nothing
+//! but Rust.
 
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -21,6 +23,16 @@ const ESP_SECTORS: u64 = 96 * 2048; // 96 MiB (64 until M6 stage 10b; note 0004)
 pub const SYSTEM_START: u64 = ESP_START + ESP_SECTORS;
 /// Its size: 256 MiB, as `prettybigrock-data.img`'s (note 0031, section 1).
 pub const SYSTEM_SECTORS: u64 = 256 * 2048;
+/// Where a stick image's log partition starts, straight after the system volume.
+pub const LOGS_START: u64 = SYSTEM_START + SYSTEM_SECTORS;
+/// Its size: 64 MiB. FAT32 needs at least 65,525 clusters (Windows decides between FAT16 and
+/// FAT32 by counting them), and the writer makes one-sector clusters, so 32 MiB would be too
+/// close to the line.
+pub const LOGS_SECTORS: u64 = 64 * 2048;
+/// The log partition's label, as Windows shows its drive.
+pub const LOGS_LABEL: &[u8; 11] = b"PBR LOGS   ";
+/// The GPT type Windows gives a drive letter: "basic data".
+const BASIC_DATA_TYPE: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
 /// RockFS's GPT partition type (ROCKFS.md, "Where a volume lives").
 const ROCKFS_TYPE: &str = "03971446-6A02-47DC-BB5F-6A7572E5247C";
 /// The disk GUID of the test disks, which don't take theirs from a version.
@@ -51,9 +63,10 @@ pub fn stick_from(boot: &[u8], version: &str) -> Result<Vec<u8>, String> {
     if boot.len() < head {
         return Err("the boot image is smaller than a stick's first two partitions".into());
     }
-    let total = SYSTEM_START + SYSTEM_SECTORS + 2048;
+    let total = LOGS_START + LOGS_SECTORS + 2048;
     let mut disk = vec![0u8; total as usize * SECTOR];
     disk[..head].copy_from_slice(&boot[..head]);
+    logs_partition(&mut disk)?;
     // The boot image's own GPT (two partitions) is replaced by the stick's.
     disk[SECTOR..BIOS_START as usize * SECTOR].fill(0);
     protective_mbr(&mut disk[..SECTOR], total);
@@ -61,12 +74,20 @@ pub fn stick_from(boot: &[u8], version: &str) -> Result<Vec<u8>, String> {
     Ok(disk)
 }
 
+/// Writes the empty FAT32 log partition, `PBR LOGS`, into a stick image.
+fn logs_partition(disk: &mut [u8]) -> Result<(), String> {
+    let fat = fat32_labelled(&[], LOGS_START, LOGS_SECTORS, LOGS_LABEL)?;
+    let l = LOGS_START as usize * SECTOR;
+    disk[l..l + fat.len()].copy_from_slice(&fat);
+    Ok(())
+}
+
 /// Where the BIOS boot partition starts, in sectors (the first stage needs it).
 pub const BIOS_PARTITION_LBA: u64 = BIOS_START;
 
 /// Builds the whole disk image.
 pub fn build(c: &Contents<'_>) -> Result<Vec<u8>, String> {
-    let end = if c.system_volume.is_some() { SYSTEM_START + SYSTEM_SECTORS } else { SYSTEM_START };
+    let end = if c.system_volume.is_some() { LOGS_START + LOGS_SECTORS } else { SYSTEM_START };
     let total = end + 2048; // room for the backup GPT, rounded to a MiB
     let mut disk = vec![0u8; total as usize * SECTOR];
 
@@ -92,6 +113,7 @@ pub fn build(c: &Contents<'_>) -> Result<Vec<u8>, String> {
         }
         let v = SYSTEM_START as usize * SECTOR;
         disk[v..v + volume.len()].copy_from_slice(volume);
+        logs_partition(&mut disk)?;
     }
 
     gpt(&mut disk, total, c.version, c.system_volume.is_some());
@@ -218,6 +240,13 @@ fn gpt(disk: &mut [u8], total: u64, version: &str, system: bool) {
             SYSTEM_START,
             SYSTEM_SECTORS,
             "Files",
+        ));
+        parts.push((
+            guid(BASIC_DATA_TYPE),
+            version_guid(version, 4),
+            LOGS_START,
+            LOGS_SECTORS,
+            "PBR LOGS",
         ));
     }
     gpt_table_raw(disk, total, version_guid(version, 0), &parts);
@@ -613,13 +642,13 @@ mod tests {
         disk[1024 + i * 128 + 16..][..16].try_into().unwrap()
     }
 
-    /// The stick image (note 0031, section 1): 418 MiB, three partitions where the note says,
+    /// The stick image (note 0031, section 1): 482 MiB, four partitions where the note says,
     /// the protective MBR not marked active, found by `lib/partition` as the storage service
     /// will find it, with the system volume a clean RockFS volume labelled `Files`.
     #[test]
     fn the_stick_image() {
         let disk = stick("2.0.0-alpha.2");
-        assert_eq!(disk.len(), 418 << 20);
+        assert_eq!(disk.len(), 482 << 20);
         assert_eq!(disk[446], 0x00, "the protective MBR's entry must not be active");
         assert_eq!(disk[450], 0xEE);
         let scan = pbr_partition::scan(&mut Bytes(&disk)).unwrap();
@@ -637,6 +666,7 @@ mod tests {
                 (1, 2048, 64 * 2048, Unknown, ""),
                 (2, 65 * 2048, 96 * 2048, Fat32, "PBR BOOT"),
                 (3, 161 * 2048, 256 * 2048, RockFs, "Files"),
+                (4, 417 * 2048, 64 * 2048, Fat32, "PBR LOGS"),
             ]
         );
         // Both copies of the GPT agree: the backup's entries are the main copy's.
@@ -685,8 +715,9 @@ mod tests {
         disk.resize(image * 2, 0);
         let scan = pbr_partition::scan(&mut Bytes(&disk)).unwrap();
         assert!(scan.problems.is_empty(), "{:?}", scan.problems);
-        assert_eq!(scan.volumes.len(), 3);
+        assert_eq!(scan.volumes.len(), 4);
         assert_eq!(scan.volumes[2].label, "Files");
+        assert_eq!(scan.volumes[3].label, "PBR LOGS");
     }
 
     /// The GUIDs come from the version: the same for the same version, different for another,
@@ -696,7 +727,7 @@ mod tests {
         let a = stick("2.0.0-alpha.2");
         let b = stick("2.0.0-alpha.2");
         let c = stick("2.0.0-alpha.3");
-        for i in 0..3 {
+        for i in 0..4 {
             assert_eq!(part_guid(&a, i), part_guid(&b, i));
             assert_ne!(part_guid(&a, i), part_guid(&c, i));
             assert_eq!(part_guid(&a, i), version_guid("2.0.0-alpha.2", i as u8 + 1));
@@ -706,6 +737,7 @@ mod tests {
             version_guid("v", 1),
             version_guid("v", 2),
             version_guid("v", 3),
+            version_guid("v", 4),
         ];
         for (i, x) in all.iter().enumerate() {
             assert_eq!(x[7] >> 4, 4);

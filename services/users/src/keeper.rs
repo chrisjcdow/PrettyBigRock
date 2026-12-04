@@ -8,7 +8,11 @@
 //! them to this start's file, `System/logs/start-NNNN.jsonl`, in JSON Lines (one JSON object a
 //! line, section 6). The kernel signals when records are added (note 0034); they are gathered
 //! for a second and then written, and once more just before the computer is turned off or
-//! restarted. Nothing logged, nothing written, and no waking up. Keeping the log must never be what breaks a start, so a
+//! restarted. Nothing logged, nothing written, and no waking up.
+//!
+//! On a stick, everything is also copied to the FAT32 partition `PBR LOGS`, which Windows shows
+//! as a drive (note 0031, Changes): Windows can't read RockFS. That copy is a convenience; if
+//! writing it fails it is dropped, and the system volume's copy carries on. Keeping the log must never be what breaks a start, so a
 //! failure is logged once and keeping stops.
 
 use alloc::format;
@@ -45,6 +49,10 @@ pub struct Keeper {
     wall: u64,
     /// Set once keeping has stopped: the file is full, a write failed, or the disk went.
     stopped: bool,
+    /// This start's number.
+    number: u32,
+    /// The copy on `PBR LOGS`, once found: its file, and where its next line goes.
+    mirror: Option<(file::Client, u64)>,
 }
 
 /// The file for start `n`.
@@ -105,7 +113,16 @@ impl Keeper {
         header.push('\n');
         file.write(0, header.as_bytes()).map_err(fail("writing its first line"))?;
         granite::println!("users: keeping this start's log in {path}.");
-        Ok(Keeper { log, next: 0, file, at: header.len() as u64, wall, stopped: false })
+        Ok(Keeper {
+            log,
+            next: 0,
+            file,
+            at: header.len() as u64,
+            wall,
+            stopped: false,
+            number,
+            mirror: None,
+        })
     }
 
     /// Asks the kernel to signal `bits` on `note` when records are added (note 0034).
@@ -158,7 +175,8 @@ impl Keeper {
         }
     }
 
-    /// Adds `data` at the end of the file, in pieces `pbr.file`'s `write` takes (64 KiB).
+    /// Adds `data` at the end of the file, in pieces `pbr.file`'s `write` takes (64 KiB), and
+    /// to the copy on `PBR LOGS` if there is one.
     fn append(&mut self, data: &[u8]) -> Result<(), String> {
         for piece in data.chunks(MAX_WRITE) {
             let written = self.file.write(self.at, piece).map_err(fail("writing the log"))?;
@@ -167,7 +185,74 @@ impl Keeper {
             }
             self.at += piece.len() as u64;
         }
+        if let Some((f, at)) = &mut self.mirror {
+            let mut copied = Ok(());
+            for piece in data.chunks(MAX_WRITE) {
+                match f.write(*at, piece) {
+                    Ok(n) if n as usize == piece.len() => *at += piece.len() as u64,
+                    Ok(n) => copied = Err(format!("{n} of {} bytes taken", piece.len())),
+                    Err(e) => copied = Err(format!("{e}")),
+                }
+                if copied.is_err() {
+                    break;
+                }
+            }
+            if let Err(e) = copied {
+                self.mirror = None;
+                granite::warn!("users: the log is no longer copied to PBR LOGS ({e}).");
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the log is already being copied to `PBR LOGS`.
+    pub fn copying(&self) -> bool {
+        self.mirror.is_some()
+    }
+
+    /// Copies this start's log, so far and from now on, to the FAT32 volume `PBR LOGS` at
+    /// `root` (note 0031, Changes): Windows can read it. The files of all but the newest
+    /// [`KEEP`] starts there are removed. A failure is logged, and only the copy is given up.
+    pub fn copy_to(&mut self, root: &file::Client) {
+        if self.mirror.is_some() || self.stopped {
+            return;
+        }
+        match self.start_copy(root) {
+            Ok(m) => {
+                self.mirror = Some(m);
+                granite::println!("users: copying this start's log to PBR LOGS as well.");
+            }
+            Err(e) => granite::warn!("users: the log can't be copied to PBR LOGS ({e})."),
+        }
+    }
+
+    fn start_copy(&self, root: &file::Client) -> Result<(file::Client, u64), String> {
+        for old in self.number.saturating_sub(KEEP + 20)..=self.number.saturating_sub(KEEP) {
+            if old > 0 {
+                let _ = root.remove(&format!("start-{old:04}.jsonl"));
+            }
+        }
+        let path = format!("start-{:04}.jsonl", self.number);
+        let mut f = match root.create(&path, NodeKind::File, READ_WRITE) {
+            Ok(r) => r.node,
+            Err(CallError::Service(FileError::AlreadyExists)) => {
+                crate::open(root, &path, READ_WRITE).map_err(fail("opening it"))?
+            }
+            Err(e) => return Err(format!("making {path}: {e}")),
+        };
+        f.set_timeout_ms(10_000);
+        f.set_size(0).map_err(fail("emptying it"))?;
+        // What has been written so far, read back from the system volume's copy.
+        let mut at = 0;
+        while at < self.at {
+            let piece = self.file.read(at, MAX_WRITE as u32).map_err(fail("reading the log"))?;
+            if piece.is_empty() {
+                break;
+            }
+            f.write(at, &piece).map_err(fail("copying the log"))?;
+            at += piece.len() as u64;
+        }
+        Ok((f, at))
     }
 
     /// The file has reached its size: a last line says so, and keeping stops.

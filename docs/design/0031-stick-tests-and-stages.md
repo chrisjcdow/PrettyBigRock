@@ -35,14 +35,15 @@ image is the boot disk with the ready-made system volume added as a third partit
 | 1, BIOS boot | 64 MiB (note 0027 grows it from 32) | The BIOS loader's later stages, the payload, the microcode files |
 | 2, EFI system | 96 MiB, FAT32 | The UEFI loader, the kernel, the start-up archive, `cmdline.txt`, microcode |
 | 3, `Files` | 256 MiB, RockFS (GPT type `03971446-…`, ROCKFS.md) | The system volume, as in `prettybigrock-data.img`: one administrator, `owner`, and the Welcome window on first start |
+| 4, `PBR LOGS` | 64 MiB, FAT32 (GPT type "basic data", so Windows gives it a drive letter) | A copy of each start's log (note 0032), to read in Windows after a visit (Changes, 4 December) |
 
-With 1 MiB at the start and the backup GPT at the end, that is **418 MiB**, so it fits a
-512 MB stick or larger. It is written by the same code as today's two images (`xtask/src/image.rs`
+With 1 MiB at the start and the backup GPT at the end, that is **482 MiB** (418 before the log
+partition), so it fits a 512 MB stick or larger. It is written by the same code as today's two images (`xtask/src/image.rs`
 and `datadisk.rs`), as `prettybigrock-stick.img`, beside the existing images, which stay for QEMU
 and the Windows launcher.
 
 **A stick larger than the image.** Written with `dd` or Rufus onto a 16 GB stick, the GPT still
-says the disk is 418 MiB and its backup copy is in the middle of the stick, not at its end.
+says the disk is 482 MiB and its backup copy is in the middle of the stick, not at its end.
 That is allowed: everything that reads a GPT here (both loaders, `lib/partition`) uses the main
 copy and looks at the last sector only when the main copy is damaged, and nothing in
 PrettyBigRock writes a partition table. Linux and Windows notice and offer to "fix" it; that is
@@ -371,3 +372,9 @@ Chris tries is the one the release will be.
   GPT disk's own `Home`. The plugged-in FAT32 stick (`PLUGGED`) is on both USB configurations'
   self-tests, pulled out during a write. The system stick is pulled at the end of the Dana
   boot, the last graphical one, and its notice's Restart pressed.
+- 4 December 2026 (stage 7, Chris's choice): the stick gains a fourth partition, `PBR LOGS`, 64
+  MiB of FAT32 with the "basic data" type, so that Windows shows it as a drive; the users
+  service copies each start's log there as well as onto the system volume (note 0032,
+  Changes). Windows can't read RockFS and hides the EFI system partition, so without it the
+  logs could only be read on Impala or copied off from PrettyBigRock itself. 64 MiB rather than
+  32: FAT32 needs 65,525 clusters, and Windows tells FAT16 from FAT32 by counting them.
