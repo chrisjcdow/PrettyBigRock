@@ -188,6 +188,14 @@ The rules are in note 0022, section 5; what they mean in the apps:
 - Previews of pictures in the picker.
 
 ## Changes
+- 4 December 2026 (M7 stage 7, after Chris tried Roxy): **a file already open comes forward.**
+  Opening a file in an app that already has it open (Files' Open, Open with…, a double click)
+  started a second copy. Now the sandbox manager's `start` looks first: if an app of the same
+  name is running with the same arguments and holds the launch's one chosen file as its own
+  choice, at the same path and with at least the rights asked for, it asks the display server
+  to bring that app's window forward (`pbr.display.session`'s new `bring_forward`, note 0022),
+  drops the launch, and answers with the running app as if it had just started. If the app has
+  no window that can have the focus, a second copy starts as before.
 - 21 November 2026 (M6 stage 10b, part 1, after the review): Chris agreed that a chosen file's
   capability should come from the session's tree, not the chooser's. Section 1, step 2 now
   says so. For `grant` (the picker) and for `choose` from a trusted caller, the capability

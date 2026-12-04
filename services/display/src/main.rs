@@ -406,6 +406,15 @@ impl session_if::Server for SessionCalls<'_> {
         }
         answered(r);
     }
+
+    fn bring_forward(&mut self, app: u32, reply: session_if::bring_forward::Reply) {
+        // Only this session's apps: `self.1` is the session the capability was minted for.
+        answered(if self.0.desk.bring_forward(self.1, app, time::now()) {
+            reply.ok()
+        } else {
+            reply.err(SessionError::NoWindow)
+        });
+    }
 }
 
 // ---- pbr.window -----------------------------------------------------------------------

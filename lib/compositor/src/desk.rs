@@ -2006,6 +2006,24 @@ impl Desk {
         self.changed();
     }
 
+    /// `bring_forward`: the topmost ordinary window of app `app` in `session`, minimised or
+    /// not, gets the focus and is raised with its dialogs, as if the user had clicked it (a
+    /// modal dialog of it gets the focus instead, as then). False if the app has none.
+    pub fn bring_forward(&mut self, session: u32, app: u32, now: u64) -> bool {
+        let found = self.session(session).and_then(|s| {
+            s.stack.iter().rev().copied().find(|id| {
+                self.clients.get(&id.client).is_some_and(|c| c.session == session && c.app == app)
+                    && self
+                        .windows
+                        .get(id)
+                        .is_some_and(|w| w.kind == WindowKind::Normal && !w.dismissed)
+            })
+        });
+        let Some(id) = found else { return false };
+        self.focus(id, now);
+        true
+    }
+
     /// Gives the focus to the topmost window that can have it, after the focused one went.
     pub(crate) fn focus_next(&mut self, session: u32, now: u64) {
         let next =

@@ -24,9 +24,16 @@ bits ClientFlags: u32 {
 @1 fn client(app: u32, title: string<64>, flags: ClientFlags, launched: u64)
         -> (client: handle<pbr.window>) error SessionError;
 
+/// Brings app `app`'s topmost window forward and gives it the focus, as a click on it would
+/// (un-minimising it): for an app asked to open a file it already has open (note 0025,
+/// Changes). `NoWindow` if the app has no window that can have the focus.
+@2 fn bring_forward(app: u32) -> () error SessionError;
+
 /// What can go wrong.
 flexible enum SessionError {
     /// Too many clients in the session at once (64).
     TooMany @1,
     BadArgument @2,
+    /// The app has no window that can have the focus.
+    NoWindow @3,
 }

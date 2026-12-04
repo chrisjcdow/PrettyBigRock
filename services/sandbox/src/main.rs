@@ -274,6 +274,16 @@ struct Extras {
     data: Option<GrantReason>,
 }
 
+/// Something the user chose for an app (`choose`): its path in the app's tree, whether it is a
+/// folder, and the rights the app reaches it with. Kept whether it became a grant of its own or
+/// was already covered by one, so that opening the same file again can be recognised.
+#[derive(Clone, PartialEq, Eq)]
+struct Chosen {
+    path: String,
+    folder: bool,
+    rights: u32,
+}
+
 /// A launch being prepared.
 struct Launch {
     id: u32,
@@ -286,6 +296,8 @@ struct Launch {
     extras: Extras,
     /// Everything it will hold, in order.
     grants: Vec<Held>,
+    /// What the user chose for it.
+    chosen: Vec<Chosen>,
 }
 
 /// A running app.
@@ -293,6 +305,10 @@ struct Running {
     id: u32,
     name: String,
     title: String,
+    /// The arguments it was launched with (besides its manifest's).
+    args: String,
+    /// What the user chose for it when it was launched.
+    chosen: Vec<Chosen>,
     extras: Extras,
     services: AppServices,
     /// When it was started (monotonic nanoseconds).
@@ -790,6 +806,7 @@ impl Sandbox {
                 data: d.data.map(|(_, why)| reason(why)),
             },
             grants,
+            chosen: Vec::new(),
         });
         Ok(id)
     }
@@ -1067,10 +1084,12 @@ impl Sandbox {
     ) -> Result<(), SandboxError> {
         // (The launch may have been started or cancelled meanwhile.)
         let launch = self.launch(caller, id)?;
+        let noted = Chosen { path: String::from(path), folder, rights };
         for g in &launch.grants {
             if g.path == path || (g.folder && inside(&g.path, path)) {
                 // Already reached through something it gets: fine if that gives these rights.
                 return if g.rights & rights == rights {
+                    launch.chosen.push(noted);
                     Ok(())
                 } else {
                     Err(SandboxError::Overlaps)
@@ -1090,6 +1109,7 @@ impl Sandbox {
             reason: GrantReason::Chosen,
             cap: Some(own),
         });
+        launch.chosen.push(noted);
         Ok(())
     }
 
@@ -1156,6 +1176,56 @@ impl Sandbox {
         }
     }
 
+    /// The user asked again for a file an app already has open (note 0025, Changes): launch
+    /// `at` is of an app running with the same arguments, choosing one file, which the running
+    /// app was launched with too, at the same path with at least these rights (whether as a
+    /// grant of its own or reached through one of its folders).
+    /// Then that app's window is brought forward instead of starting a second copy, the launch
+    /// goes (its capabilities closed), and the caller is answered with the running app, as if
+    /// just started. `None`, and nothing changed, if it isn't so or the app has no window.
+    fn open_already(&mut self, at: usize) -> Option<(u32, Process)> {
+        let launch = &self.launches[at];
+        let [file] = launch.chosen.as_slice() else { return None };
+        if file.folder {
+            return None;
+        }
+        let app = self.apps.iter().find(|a| {
+            a.name == launch.name
+                && a.args == launch.args
+                && a.windows.is_some()
+                && a.chosen.iter().any(|c| {
+                    !c.folder && c.path == file.path && c.rights & file.rights == file.rights
+                })
+        })?;
+        let session = self.display.as_ref()?.duplicate(rights::SEND).ok()?;
+        let mut client = display::Client::new(Endpoint(session));
+        client.set_timeout_ms(DISPLAY_MS);
+        if let Err(e) = client.bring_forward(app.id) {
+            granite::println!(
+                "sandbox ({}): {} has {} open but can't be brought forward ({e}): another copy.",
+                self.user,
+                app.name,
+                file.path
+            );
+            return None;
+        }
+        let theirs = app
+            .process
+            .0
+            .duplicate(rights::INSPECT | rights::WATCH | rights::TRANSFER | rights::DUPLICATE)
+            .ok()?;
+        granite::println!(
+            "sandbox ({}): {} has {} open already (app {}): brought forward.",
+            self.user,
+            app.name,
+            file.path,
+            app.id
+        );
+        let id = app.id;
+        self.launches.remove(at);
+        Some((id, Process(theirs)))
+    }
+
     /// Starts a prepared launch: steps 3 to 6.
     fn start(&mut self, caller: u64, id: u32) -> Result<(u32, Process), SandboxError> {
         let at = self
@@ -1163,6 +1233,9 @@ impl Sandbox {
             .iter()
             .position(|l| l.id == id && l.caller == caller)
             .ok_or(SandboxError::NotFound)?;
+        if let Some(open) = self.open_already(at) {
+            return Ok(open);
+        }
         // Its bit in `signals`, chosen before anything is started: with fewer than
         // `MAX_APPS` running, one is free.
         let bit = (0..MAX_APPS as u32)
@@ -1385,6 +1458,8 @@ impl Sandbox {
             id: app_id,
             name: launch.name,
             title: launch.title,
+            args: launch.args,
+            chosen: launch.chosen,
             extras,
             services,
             started: time::now(),

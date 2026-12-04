@@ -457,11 +457,17 @@ descriptors (the front end turns them into capabilities).
   app's own.
 - Drag and drop, with the clipboard's rules.
 - Fractional scales (with outline fonts, M12); colour management.
-- A trusted screenshot and screen recording tool (a flag of its own).
+- A trusted screenshot and screen recording tool (a flag of its own): screenshots in M8
+  (ROADMAP.md), recording with them if it fits, else later.
 - Switching between several logged-in users (DESIGN.md "Beyond").
 - Accessibility: a screen reader needs a way to read windows' contents that the sandbox allows.
 
 ## Changes
+- 4 December 2026 (M7 stage 7): `pbr.display.session` gains `@2 bring_forward(app)`, and
+  `SessionError` gains `NoWindow @3`: the sandbox manager asks it when the user opens a file an
+  app already has open (note 0025, Changes). The app's topmost ordinary window in the session,
+  minimised or not, is focused and raised with its dialogs, as a click on it would be (a modal
+  dialog of it gets the focus, as then).
 - 21 November 2026 (M6 stage 10b, the capability review): checked the client side of sections 1, 4, 5 and 9. Badges are
   told apart by kind; session and client capabilities are derived and watched, a client's
   rings and buffers go with its gone notice (also after its session has ended first), and its

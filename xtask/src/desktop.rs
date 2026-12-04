@@ -2916,8 +2916,25 @@ impl Run<'_> {
         self.click_program_widget("files", "Files", "Open with\u{2026}")?;
         self.program_view("files", "the Open with… list", |g| g.widget("apps").is_some())?;
         self.click_program_widget("files", "Files", "withopen")?;
-        self.line(&format!("files: opened {docs}/{saved} with notepad as app "))?;
+        let as_app = format!("files: opened {docs}/{saved} with notepad as app ");
+        let text = self.line(&as_app)?;
         self.lines(&opened, before + 1)?;
+        // Opened again while Notepad has it (Alt+Tab back to Files, where it is still
+        // selected, and Enter): Notepad's window comes forward instead of a second Notepad
+        // starting (note 0025, Changes). Files is answered with the same app.
+        let app = app_after(&text, &as_app)?;
+        let launches = self.count(&as_app);
+        self.chord(&["alt", "tab"])?;
+        self.chord(&["ret"])?;
+        self.lines(&as_app, launches + 1)?;
+        let again = app_after(&self.text(), &as_app)?;
+        if again != app {
+            return Err(format!("opened again as app {again}, not brought forward to app {app}"));
+        }
+        self.line(&format!("has {docs}/{saved} open already (app {app}): brought forward."))?;
+        if self.count(&opened) != before + 1 {
+            return Err("a second Notepad opened the file".into());
+        }
         self.close_app("Notepad", "notepad")?;
         // 1.3's letter, from 1.3's disk: Notepad is given that one file to open.
         let g = self.program_view("files", "the places", |g| g.other("places ").is_some())?;
@@ -3105,6 +3122,13 @@ impl Run<'_> {
         self.chord(&["ctrl", "w"])?;
         self.line("about: closing").map(|_| ())
     }
+}
+
+/// The app number written after the last `prefix` in `text` (`… as app 12`).
+fn app_after(text: &str, prefix: &str) -> Result<u32, String> {
+    let rest = text.rsplit(prefix).next().filter(|_| text.contains(prefix));
+    let digits: String = rest.unwrap_or("").chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().map_err(|_| format!("no app number after \"{prefix}\""))
 }
 
 #[cfg(test)]

@@ -487,6 +487,26 @@ fn minimising_moves_the_focus_and_alt_tab_cycles() {
 }
 
 #[test]
+fn bringing_an_app_forward_focuses_its_top_window_even_minimised() {
+    let mut h = H::one();
+    let a = h.client(7, "Notepad", 0, true);
+    let older = h.window(a, (200, 200));
+    let wa = h.window(a, (200, 200));
+    let b = h.client(8, "Files", 0, true);
+    let wb = h.window(b, (200, 200));
+    assert!(h.focused(8, wb));
+    h.d.minimise(a, wa, h.now).unwrap();
+    // Notepad's topmost window (the minimised one, restored), not its older one.
+    assert!(h.d.bring_forward(h.session, 7, h.now));
+    assert!(h.focused(7, wa) && !h.line(7, wa).contains("minimised"));
+    assert!(!h.focused(7, older));
+    // An app with no window, or another session's number, has nothing to bring forward.
+    assert!(!h.d.bring_forward(h.session, 99, h.now));
+    assert!(!h.d.bring_forward(h.session + 1, 7, h.now));
+    assert!(h.focused(7, wa));
+}
+
+#[test]
 fn layers_backgrounds_panels_popups_and_system_windows() {
     let mut h = H::one();
     let desk = h.client(1, "Desktop", flags::DESKTOP, false);
