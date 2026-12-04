@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 3 December 2026 (M7, Roxy visit 2). Earlier, 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 4 December 2026 (M7 stage 7 under way). Earlier, 3 December 2026 (M7, Roxy visit 2). Earlier, 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -210,9 +210,35 @@ gives administrators every volume's root; recommended: remove an unused `owner`)
 at 1024x768 (the firmware's largest mode); the BIOS's `BadBar` lines for `00:02.0` and
 `00:1f.2`; Welcome's position under UEFI wasn't checked.
 
-**Next**: the visits waiting for the serial cable and adapter (the microcode update, KPTI's cost, COM2's log, the ACPI summary
-against Linux's, PS/2 through AML, the power button, the AHCI ports, the EHCI hand-over and the
-rate-matching hubs). Then stage 7.
+**Stage 7, from 4 December** (note 0031, section 5; Chris: carry on without the serial cable,
+whose visits wait until it comes). Done so far, each pushed to `m7`:
+- **The review** of what M7 added that hands out, checks or revokes capabilities (note 0030's
+  Changes, 4 December): `b597d66` `/Volumes` node numbers never reused while in use;
+  `29c935b` a driver may list children only of the class its manifest's new `children` line
+  names (any parentless driver could have listed an input child and typed into the desktop).
+  The `/Volumes` gap from stage 6 accepted again for M7.
+- **Chris's decisions from visit 2**: `f6e3ab9` a file already open in an app brings that app's
+  window forward (`pbr.display.session`'s `bring_forward`); `46a655a` the ready-made `owner`
+  is removed at the next start once Welcome has made someone else first, if `owner` saved
+  nothing.
+- **Note 0032, the log kept on disk** (`08b12c0`, `ead17dc`, kernel interface 1.5): records with
+  time, writer and level; `log_read` with `READ`, given to the users service alone; lines can't
+  be forged; `System/logs/start-NNNN.jsonl` (JSON Lines), ten starts, 4 MiB each.
+- **Notes 0033 (built to last) and rules 11 to 16** in note 0002: foundations over quick fixes;
+  nothing polls what can tell it; logs hold no secrets; everything has a bound; the kernel's
+  state can be listed and is versioned; programs never hold kernel addresses. The roadmap
+  places fuzzing, soak tests, reproducible builds and signed updates (M8), live updates of
+  services (M9) and of the kernel, core by core (M11), and proofs (Beyond). Screenshots in M8.
+- **Note 0034, being told** (in progress): `pbr.file`'s `watch` (folders; `/Volumes` too),
+  `pbr.users`' `watch_settings`, the kernel's `log_watch`: the desktop's clock, Files and the
+  log keeper no longer poll.
+
+**Next in stage 7**: the bounds review (rule 14) over the existing code; README, ROADMAP,
+DESIGN.md and every M7 note marked built; `lib/manifest`'s `VERSION` to `2.0.0-alpha.2`; the
+release (note 0031, section 6); Stress with 120 boots of each kind. The serial-cable visits
+(the microcode update, KPTI's cost, COM2's log, the ACPI summary against Linux's, PS/2 through
+AML, the power button, the AHCI ports, the EHCI hand-over, the rate-matching hubs) when the
+cable comes; a log copied off the stick (`System/logs`) can stand in for some of them.
 
 **Roxy, visit 2, as planned** (Roxy's own drives disconnected; images in
 `build/release/roxy-stick-visit2.zip` on Impala, release builds of `37cbb9c` with Intel's
