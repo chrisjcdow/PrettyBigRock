@@ -1700,3 +1700,11 @@ driver's memory, and every device on the controller with it; class requests past
 now `Busy`. The input service's and the console's lists of failed devices are capped too, and
 the users service's sessions' bits are bounded below its own. The version is now
 `2.0.0-alpha.2`; Terminal's reference pictures follow it.
+Chris was away for the weekend before trying visit 3's stick, and asked for Stress to go ahead:
+120 boots of each kind (five runs of 6 jobs × 4, since one run takes about an hour a job and a
+GitHub job stops at six). Every self-test passed; of the desktop boots, 22 failed at the clock
+check added with note 0034 and one at QEMU's own SIGSEGV. The clock check waited for "one more
+clock line" and compared it; on GitHub's slow runners the minute ticking over just before the
+new time zone was drawn gave that line in the old zone about one check in twenty. It now waits
+for a line in the expected zone. CI had caught the same once on ARM64 at EL2, where only the
+job's console showed it: CI's artifact now keeps the desktop boots' logs too.

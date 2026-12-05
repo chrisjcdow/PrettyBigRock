@@ -247,6 +247,14 @@ on Impala, a release build of `67dca1c` with Intel's microcode; `roxy-stick-visi
 5. Turn off from the start menu. In Windows, open the **PBR LOGS** drive and copy the
    `start-….jsonl` files for me.
 
+**Stress, 4 to 5 December** (Chris asked for it before visit 3): five runs of 6 jobs × 4 runs
+on `d35564d` (47436316777, 47436330619, 47436344239, 47436356981, 47436368201), 120 boots of
+each kind on every configuration. Every self-test passed. 23 desktop boots failed: 22 at the
+new clock check after `set timezone` (the runner took the next clock line, which on a slow
+machine was sometimes the minute ticking over in the old zone; fixed in `86e3549`, which waits
+for the line in the new zone) and 1 QEMU 8.2.2 SIGSEGV (GitHub's QEMU, as since M6). A
+confirmation run (47476160766, 24 boots of each kind) on `86e3549`.
+
 **Next in stage 7**: the bounds review (rule 14) over the existing code; README, ROADMAP,
 DESIGN.md and every M7 note marked built; `lib/manifest`'s `VERSION` to `2.0.0-alpha.2`; the
 release (note 0031, section 6); Stress with 120 boots of each kind. The serial-cable visits
