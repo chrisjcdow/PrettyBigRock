@@ -1707,4 +1707,5 @@ check added with note 0034 and one at QEMU's own SIGSEGV. The clock check waited
 clock line" and compared it; on GitHub's slow runners the minute ticking over just before the
 new time zone was drawn gave that line in the old zone about one check in twenty. It now waits
 for a line in the expected zone. CI had caught the same once on ARM64 at EL2, where only the
-job's console showed it: CI's artifact now keeps the desktop boots' logs too.
+job's console showed it: CI's artifact now keeps the desktop boots' logs too. The confirmation run on `86e3549`
+(47476160766, 24 boots of each kind) passed. Left open: visit 3 on Roxy, then the release.

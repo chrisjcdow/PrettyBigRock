@@ -252,12 +252,13 @@ on `d35564d` (47436316777, 47436330619, 47436344239, 47436356981, 47436368201), 
 each kind on every configuration. Every self-test passed. 23 desktop boots failed: 22 at the
 new clock check after `set timezone` (the runner took the next clock line, which on a slow
 machine was sometimes the minute ticking over in the old zone; fixed in `86e3549`, which waits
-for the line in the new zone) and 1 QEMU 8.2.2 SIGSEGV (GitHub's QEMU, as since M6). A
-confirmation run (47476160766, 24 boots of each kind) on `86e3549`.
+for the line in the new zone) and 1 QEMU 8.2.2 SIGSEGV (GitHub's QEMU, as since M6). The
+confirmation run (47476160766, 24 boots of each kind) on `86e3549` **passed**. Stress for
+stage 7 is done.
 
 **Next in stage 7**: the bounds review (rule 14) over the existing code; README, ROADMAP,
 DESIGN.md and every M7 note marked built; `lib/manifest`'s `VERSION` to `2.0.0-alpha.2`; the
-release (note 0031, section 6); Stress with 120 boots of each kind. The serial-cable visits
+release (note 0031, section 6), after visit 3 and on Chris's go-ahead. The serial-cable visits
 (the microcode update, KPTI's cost, COM2's log, the ACPI summary against Linux's, PS/2 through
 AML, the power button, the AHCI ports, the EHCI hand-over, the rate-matching hubs) when the
 cable comes; a log copied off the stick (`System/logs`) can stand in for some of them.
