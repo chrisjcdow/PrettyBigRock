@@ -422,7 +422,11 @@ pub(crate) fn command_on(
     let mut cmd;
     if cfg.arch == "x86_64" {
         cmd = Command::new("qemu-system-x86_64");
-        cmd.args(["-machine", "q35", "-m", MEMORY_MIB_X86]);
+        // `dump-guest-core=off`: if QEMU itself crashes, its core dump (a file holding the
+        // crashed program's memory, for a debugger to read afterwards) leaves out the guest's
+        // memory. The dump is then QEMU's own state, megabytes instead of gigabytes, which
+        // the Stress workflow can keep and get a backtrace from.
+        cmd.args(["-machine", "q35,dump-guest-core=off", "-m", MEMORY_MIB_X86]);
         // PBR_QEMU_KVM=1 runs the x86-64 machines on the processor itself, through Linux's
         // KVM, instead of emulating every instruction: much faster where /dev/kvm can be
         // opened. It is opt-in because the boot tests' timings were all measured emulated,
@@ -469,7 +473,11 @@ pub(crate) fn command_on(
         }
     } else {
         cmd = Command::new("qemu-system-aarch64");
-        let machine = if cfg.el2 { "virt,virtualization=on" } else { "virt" };
+        let machine = if cfg.el2 {
+            "virt,virtualization=on,dump-guest-core=off"
+        } else {
+            "virt,dump-guest-core=off"
+        };
         cmd.args(["-machine", machine, "-cpu", cfg.cpu.unwrap_or("cortex-a72"), "-m", MEMORY_MIB]);
         cmd.arg("-smp").arg(cfg.cores.to_string());
         let fw = first_existing(&[
