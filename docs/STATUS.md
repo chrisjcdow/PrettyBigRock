@@ -519,8 +519,10 @@ Note 0025's and 0026's Changes list everything settled.
   File and Edit menus (note 0026's Changes). A window dragged by hand to a smaller screen keeps
   its size.
 - Left open: QEMU 8.2.2 SIGSEGV now seen on GitHub too (early kernel, x86-64 UEFI); no
-  backtrace yet (16 early boots in a loop here didn't crash): keeping the Stress workflow's
-  core files as artifacts would give one. Why a long relative pointer move overshot to the
+  backtrace yet (16 early boots in a loop here didn't crash). Since 6 December the Stress
+  workflow keeps QEMU's core dumps with a backtrace (`.github/scripts/qemu-backtraces.sh`;
+  the machines have `dump-guest-core=off`, so a core is megabytes), and its `qemu` input
+  runs a release built from source (11.1.4) instead of Ubuntu's. Impala's own QEMU is 10.2.1. Why a long relative pointer move overshot to the
   screen's corner (twice in Stress, after the probe's picker was cancelled). The users service
   couldn't restart chris's session beside alice's on ARM64 in a self-test variant (budget never
   came back within a minute).
@@ -605,7 +607,9 @@ Note 0025's and 0026's Changes list everything settled.
   unix:/tmp/qmp.sock,server,nowait` and send `input-send-event` (`rel`, `btn`, `key`) over QMP;
   `screendump` for pictures. Values must be whole numbers.
 - GitHub: `git fetch origin m6`, then `git -c push.negotiate=true push origin m6`. Stress:
-  `gh workflow run stress.yml --repo chrisjcdow/PrettyBigRock --ref m6 -f runs=5`.
+  `gh workflow run stress.yml --repo chrisjcdow/PrettyBigRock --ref m6 -f runs=5` (add
+  `-f qemu=11.1.4` for QEMU built from source). A QEMU crash's backtrace is in the job's log
+  under "Backtraces from QEMU's core dumps", and with the core in its `stress-logs-N` artifact.
 - Harriet (from the cloud workspace): the Software Development folder connected; ask for
   deletion before the first fetch (git leaves lock and `tmp_obj_*` files otherwise). Harriet now
   has `m6` checked out, so update it with `git -c core.autocrlf=true pull --ff-only origin m6`,

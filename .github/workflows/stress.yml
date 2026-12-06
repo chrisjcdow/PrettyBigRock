@@ -4,6 +4,10 @@
 # each of the parallel jobs runs `cargo xtask qemu-test` the number of times asked for, so the
 # total is jobs × runs boots of each kind (the self-test and the desktop boot) of each of the
 # four configurations.
+#
+# If QEMU itself crashes, its core dump is kept with a backtrace (.github/scripts/
+# qemu-backtraces.sh). `qemu` picks Ubuntu's QEMU (8.2.2) or a newer release built from
+# source, to tell a QEMU bug that has since been fixed from something PrettyBigRock does.
 name: Stress
 
 on:
@@ -13,10 +17,56 @@ on:
         description: "Boot test runs in each job"
         default: "5"
         required: true
+      qemu:
+        description: "QEMU: Ubuntu's own, or a release built from source"
+        type: choice
+        options: [ubuntu, "11.1.4"]
+        default: ubuntu
 
 jobs:
+  # Builds the QEMU release asked for, once, for every Stress job. Only the two machines the
+  # boot tests use, with debug information so that a crash's backtrace has names and lines.
+  # The build is cached by version, so a second Stress run with the same release skips it.
+  qemu:
+    name: Build QEMU ${{ inputs.qemu }}
+    if: inputs.qemu != 'ubuntu'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Look for this release in the cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: qemu.tar
+          key: qemu-${{ inputs.qemu }}-ubuntu-24.04-v1
+      - name: Build it
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ inputs.qemu }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libglib2.0-dev libpixman-1-dev libslirp-dev \
+            python3-venv flex bison
+          curl -sSfLO "https://download.qemu.org/qemu-$VERSION.tar.xz"
+          tar xf "qemu-$VERSION.tar.xz"
+          cd "qemu-$VERSION"
+          ./configure --prefix=/opt/qemu --target-list=x86_64-softmmu,aarch64-softmmu \
+            --enable-debug-info --disable-docs --disable-gtk --disable-sdl --disable-werror
+          make -j"$(nproc)"
+          sudo make install
+          # A tar keeps the programs' execute bits, which an artifact on its own loses.
+          tar cf "$GITHUB_WORKSPACE/qemu.tar" -C / opt/qemu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qemu
+          path: qemu.tar
+          retention-days: 7
+
   stress:
     name: Stress (job ${{ matrix.job }})
+    needs: qemu
+    # Runs after the QEMU build, or straight away when Ubuntu's QEMU was asked for and the
+    # build job was skipped.
+    if: ${{ !cancelled() && (needs.qemu.result == 'success' || needs.qemu.result == 'skipped') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -27,7 +77,25 @@ jobs:
       - name: Install QEMU and its UEFI firmware, and the FAT32 tools the tests check with
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 dosfstools mtools
+          sudo apt-get install -y qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 dosfstools mtools \
+            gdb zstd
+      - name: Fetch the QEMU release built above
+        if: inputs.qemu != 'ubuntu'
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu
+      - name: Put it ahead of Ubuntu's
+        if: inputs.qemu != 'ubuntu'
+        run: |
+          sudo apt-get install -y libslirp0
+          sudo tar xf qemu.tar -C /
+          echo /opt/qemu/bin >> "$GITHUB_PATH"
+      - name: Keep core dumps from crashed programs, in one folder
+        run: |
+          sudo mkdir -p /var/tmp/cores
+          sudo chmod 1777 /var/tmp/cores
+          # %E: the program's path, with '/' as '!'; %p: its process number.
+          sudo sysctl -w kernel.core_pattern='/var/tmp/cores/core.%E.%p'
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - name: Build once
@@ -36,11 +104,17 @@ jobs:
         env:
           RUNS: ${{ inputs.runs }}
         run: |
+          qemu-system-x86_64 --version | head -1
+          # No limit on a core dump's size, for QEMU and everything else this shell starts.
+          ulimit -c unlimited
           for i in $(seq 1 "$RUNS"); do
             echo "::group::Run $i of $RUNS"
             cargo xtask qemu-test || { echo "::endgroup::"; echo "Run $i failed"; exit 1; }
             echo "::endgroup::"
           done
+      - name: Backtraces from QEMU's core dumps
+        if: failure()
+        run: .github/scripts/qemu-backtraces.sh /var/tmp/cores
       - name: Keep the boot test logs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -49,3 +123,5 @@ jobs:
           path: |
             build/qemu/serial-*.txt
             build/qemu/desktop-*.txt
+            build/qemu/*.registers.txt
+            /var/tmp/cores/
