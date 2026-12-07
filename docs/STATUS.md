@@ -265,6 +265,12 @@ Open… could open a file another Notepad showed (`6da1e60`, the picker asks fir
 a resize took a scrolled-back Terminal to the prompt (it now keeps its place). Note 0035 (files
 that change) accepted for M8.
 
+**Roxy, visit 5, as planned** (`build/release/roxy-visit5.zip` on Impala, a release build of
+`eac3eef` with Intel's microcode; the image's SHA-256 starts `edd747be`): Notepad from the
+start menu, Save as… a file; a second Notepad from Files with another file; its Open… choosing
+the first file: the first Notepad comes forward, the second keeps its file and says so.
+Terminal: scroll back, resize: the same text stays at the top. Then the release.
+
 **Roxy, visit 4, as planned** (Roxy's own drives disconnected; `build/release/roxy-visit4.zip`
 on Impala, a release build of `3d45809` with Intel's microcode; the image's SHA-256 starts
 `80d57a9d`, 482 MiB, a fresh stick so Welcome asks again):
