@@ -247,6 +247,29 @@ on Impala, a release build of `67dca1c` with Intel's microcode; `roxy-stick-visi
 5. Turn off from the start menu. In Windows, open the **PBR LOGS** drive and copy the
    `start-….jsonl` files for me.
 
+**Roxy, visit 3, 7 December** (Chris): BIOS and UEFI both reach the desktop; `owner` is gone;
+the clock, Places and Files change at once; Terminal keeps its text on a resize; the PBR LOGS
+files copied off in Windows read well (BIOS starts at 1920x1080, UEFI at 1024x768, the
+firmware's largest UEFI mode; the microcode update 0x28 to 0x2f). Found and fixed since, each
+pushed to `m7`: a file made by Save as… opened a second Notepad (`b524cf6`, windows now say
+which file they show, note 0025, Changes); the wheel didn't scroll Notepad, and a list in a
+row stopped short of its end (`3d45809`, scrolling settled after layout); Terminal's text
+didn't unwrap when the window grew (`2777485`, reflow, note 0026, Changes); the firmware
+offered PBR LOGS as a second UEFI entry (`36e1e10`, GPT attribute bit 1). Table Mountain at
+dusk is kept for good (`c13cc30`, note 0024, Changes); photo wallpapers go to M8.
+
+**Roxy, visit 4, as planned** (Roxy's own drives disconnected; `build/release/roxy-visit4.zip`
+on Impala, a release build of `3d45809` with Intel's microcode; the image's SHA-256 starts
+`80d57a9d`, 482 MiB, a fresh stick so Welcome asks again):
+1. Write it with Rufus. Roxy's boot menu: **one** UEFI entry for the stick now. Start
+   through the BIOS, make a user, restart.
+2. Notepad from the start menu: type, Save as… a new file into Documents; open that file from
+   Files: the same Notepad comes forward. Open… another file in that Notepad, then open the
+   first file from Files: a new Notepad (the first one no longer shows it).
+3. Open a long log from PBR LOGS in Notepad: the wheel and the scroll bar scroll it.
+4. Terminal: run `ls` a few times in a narrow window, widen it: the lines join up again.
+5. Through UEFI too: the desktop, then turn off.
+
 **Stress, 4 to 5 December** (Chris asked for it before visit 3): five runs of 6 jobs × 4 runs
 on `d35564d` (47436316777, 47436330619, 47436344239, 47436356981, 47436368201), 120 boots of
 each kind on every configuration. Every self-test passed. 23 desktop boots failed: 22 at the

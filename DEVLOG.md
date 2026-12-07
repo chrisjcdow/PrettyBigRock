@@ -1728,5 +1728,19 @@ window showing another file). Proposed to Chris: the app tells the sandbox manag
 it shows, accepted only for a file it holds (a change to note 0025, awaiting his answer).
 And Terminal's text wrapped on a narrower window but never unwrapped: Chris asked for it to,
 and it now reflows (note 0026, Changes), with the line editor marking the rows a long typed
-line covers. Left open: the PBR LOGS files from Roxy; the open-file question; the release.
+line covers.
 
+Then, from more of visit 3: Chris agreed to windows saying which file they show
+(`pbr.window.set_document`, `pbr.display.session.bring_document_forward`; the sandbox manager
+believes a claim only for a file the app holds, whatever its launch arguments, which the old
+check also required, so a Notepad from the start menu could never match). Roxy's firmware
+listed PBR LOGS as a second UEFI entry: its GPT entry now has bit 1, "no block I/O protocol".
+The wheel didn't scroll Notepad: a column lays out a child that fills its width twice, and the
+editor took the measuring pass for a resize and scrolled back to the cursor every picture; a
+list in a row had the same fault (it stopped four rows short of its end). Layout now only
+records geometry; scrolling is settled at draw and event time. The PBR LOGS files read well
+in Windows; every record is still "info", even a failure, so a pass giving problems their
+level is worth doing. Chris's photo of Table Mountain from Bloubergstrand becomes M8's
+wallpaper, with screenshots; the drawn "Table Mountain at dusk" is kept for good, drawn and as
+1920x1080 and 1024x768 pictures its test compares with. Visit 4's stick is built. Left open:
+visit 4, then the release.
