@@ -218,8 +218,8 @@ log kept on disk with kernel interface 1.5 (note 0032), being told instead of po
   alone, and recording waits for M15's media work.
 - Photo wallpapers (Chris, 7 December 2026), with screenshots, since both need a compressed
   picture format (screenshots to save one, the wallpaper to read one): Chris's photo of Table
-  Mountain from Bloubergstrand as the release's wallpaper (his original file, licensed in
-  writing, for example CC BY-SA 4.0 with his name), filling any screen's shape by cropping.
+  Mountain from Bloubergstrand as the release's wallpaper (`art/wallpapers/`, CC BY-SA 4.0,
+  taken on 7 December 2026), filling any screen's shape by cropping.
   A choice of wallpaper, in which **"Table Mountain at dusk" stays, drawn by code as it is
   now**, in every release (note 0024, Changes).
 

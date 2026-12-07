@@ -1744,3 +1744,14 @@ level is worth doing. Chris's photo of Table Mountain from Bloubergstrand become
 wallpaper, with screenshots; the drawn "Table Mountain at dusk" is kept for good, drawn and as
 1920x1080 and 1024x768 pictures its test compares with. Visit 4's stick is built. Left open:
 visit 4, then the release.
+
+### 7 December: the wallpaper
+
+At 08:52 on Monday 7 December 2026, out for a run on the beach at Bloubergstrand, Chris took
+the photo of Table Mountain across Table Bay that becomes PrettyBigRock's wallpaper from M8:
+a pretty big rock, a few kilometres from where PrettyBigRock is made. It is in
+`art/wallpapers/table-mountain-from-bloubergstrand.jpg`, as it came from his phone with its
+place and time kept (his choice), under CC BY-SA 4.0, credited to Christopher Cameron-Dow;
+`art/wallpapers/README.md` records the moment. The same day he decided that the drawn "Table
+Mountain at dusk", from 1.3, stays in every release, drawn by code (note 0024, Changes).
+

@@ -245,6 +245,7 @@ inside them use more permissive licences (DESIGN.md section 9.1, decision D16):
 | [MPL-2.0](LICENSES/MPL-2.0.txt) | `lib/granite` (the native library), `lib/window`, `lib/sandstone` (the widget toolkit), `lib/draw`, `lib/font`, `lib/browse`, `lib/bmp`, `lib/elf`, `lib/archive`, `lib/filetree`, `lib/files`, `targets/` |
 | [MIT](LICENSES/MIT.txt) | `interfaces/` (interface files), `lib/interfaces` and all code generated from interfaces |
 | [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt) | everything else: the kernel, loaders, services, tools and PrettyBigRock 1.x |
+| [CC-BY-SA-4.0](LICENSES/CC-BY-SA-4.0.txt) | photographs in `art/` (each says so in the `.license` file beside it): Table Mountain from Bloubergstrand, by Christopher Cameron-Dow |
 
 Every source file says which applies on its first lines, and `cargo xtask check` checks it.
 
