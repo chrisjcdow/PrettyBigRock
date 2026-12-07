@@ -206,6 +206,12 @@ log kept on disk with kernel interface 1.5 (note 0032), being told instead of po
 - Built to last (note 0033): fuzzing every parser, in CI, from the first stage; soak tests of
   days; reproducible builds; signed releases and updates that fall back by themselves if the
   new version doesn't start, with UEFI Secure Boot signing for the loaders.
+- Our own image writer for Windows and Linux (Chris, 7 December 2026), in `tools/`: one Rust
+  program that offers only removable drives (never the computer's own disk), checks the
+  image's SHA-256 and its release signature before writing, holds the drive (on Windows,
+  every volume locked and dismounted), writes the partition table **last** so the system
+  never mounts old data through a new table (Rufus 3.1 failed so on visit 4's stick), and
+  reads the stick back to compare.
 - Standards (Chris, 7 December 2026): the **IANA time zone database**, so a time zone is a
   place ("Africa/Johannesburg") with its daylight saving, not a fixed offset; and **MIME
   types** (IANA media types) for kinds of file, beside extensions: manifests' `opens`, Files'
@@ -303,6 +309,9 @@ noticeable delay.
 - a Linux compatibility layer for desktop programs;
 - more filesystems (ISO 9660, NTFS);
 - installing apps;
+- installing PrettyBigRock onto a computer's own disk, and the image writer as a PrettyBigRock
+  app (a design note first: writing to a whole disk needs a permission of its own, given by
+  choosing the disk in a system window, as the file picker does for files);
 - logins for several users;
 - disk encryption, with the keys held by the TPM 2.0 chip;
 - Wi-Fi;
