@@ -22,6 +22,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::any::{Any, TypeId};
+use core::cell::Cell;
 use pbr_draw::Canvas;
 use pbr_interfaces::pbr_input as input;
 use pbr_window::Cursor;
@@ -781,14 +782,20 @@ impl<'a, M: 'a> From<List<'a, M>> for Element<'a, M> {
 }
 
 /// What a list remembers between views.
+///
+/// Its scrolling is settled where its real size is known, when it is drawn or handles an
+/// event ([`List::settled`]), not in layout: a list can be laid out more than once for one
+/// picture (a row measures a child that fills its height with no limit first), and clamping
+/// to the measuring pass's taller view kept a list in a row from scrolling to its end. The
+/// two are [`Cell`]s, values that can be replaced through the shared reference `draw` has.
 #[derive(Default)]
 struct ListState {
-    /// How far the rows are scrolled, in pixels.
-    offset: i32,
-    /// The selection as of the last layout: when the app's differs, the selected row is
+    /// How far the rows are scrolled, in pixels, as last settled.
+    offset: Cell<i32>,
+    /// The selection as of the last settling: when the app's differs, the selected row is
     /// brought into view (and not otherwise, so that scrolling away from the selection with
     /// the wheel isn't undone by the next view).
-    seen: Option<usize>,
+    seen: Cell<Option<usize>>,
     /// A thumb is being dragged, grabbed this far into the thumb.
     drag: Option<i32>,
     /// Where each column starts and how wide it is, as laid out last (what a click on a
@@ -812,6 +819,29 @@ struct ListGeo {
 }
 
 impl<'a, M: 'a> List<'a, M> {
+    /// How far the rows are scrolled, settled for the list's real rectangle `r`: a selection
+    /// the app changed since the last settling is brought into view, then the offset is kept
+    /// within range (the rows got fewer, or the window bigger). See [`ListState`].
+    fn settled(&self, s: &ListState, r: Rect) -> i32 {
+        let view = (r.height - 2 - HEAD).max(0);
+        let content = rows_height(self.rows.len());
+        let mut offset = s.offset.get();
+        if self.selected != s.seen.get() {
+            if let Some(row) = self.selected.filter(|r| *r < self.rows.len()) {
+                let top = rows_height(row);
+                if top < offset {
+                    offset = top;
+                } else if top + ROW > offset + view {
+                    offset = top + ROW - view;
+                }
+            }
+            s.seen.set(self.selected);
+        }
+        let offset = scrollbar::clamp(offset, content, view);
+        s.offset.set(offset);
+        offset
+    }
+
     fn geo(&self, rect: Rect, offset: i32) -> ListGeo {
         let inner = rect.inset(1);
         let below = Rect::new(inner.x, inner.y + HEAD, inner.width, (inner.height - HEAD).max(0));
@@ -926,24 +956,10 @@ impl<'a, M: 'a> Widget<'a, M> for List<'a, M> {
         let limits = limits.width(self.width).height(self.height);
         let wanted_rows = self.rows.len().clamp(1, WANTED_ROWS);
         let size = limits.resolve(Size::new(200, 2 + HEAD + rows_height(wanted_rows)));
-        let view = (size.height - 2 - HEAD).max(0);
-        let content = rows_height(self.rows.len());
         let s = tree.state_mut::<ListState>();
-        // A selection the app changed is brought into view; the offset is then brought within
-        // range (the rows got fewer, or the window bigger).
-        if self.selected != s.seen {
-            if let Some(row) = self.selected.filter(|r| *r < self.rows.len()) {
-                let top = rows_height(row);
-                if top < s.offset {
-                    s.offset = top;
-                } else if top + ROW > s.offset + view {
-                    s.offset = top + ROW - view;
-                }
-            }
-            s.seen = self.selected;
-        }
-        s.offset = scrollbar::clamp(s.offset, content, view);
-        let rows_width = self.geo(Rect::new(0, 0, size.width, size.height), s.offset).rows.width;
+        // (Only the scroll bar's presence matters here, not where it is scrolled to.)
+        let rows_width =
+            self.geo(Rect::new(0, 0, size.width, size.height), s.offset.get()).rows.width;
         s.spans = self.spans(rows_width, cx.theme);
         Node::new(size)
     }
@@ -953,7 +969,8 @@ impl<'a, M: 'a> Widget<'a, M> for List<'a, M> {
         let t = cx.theme;
         let keyboard = cx.has_keyboard(tree);
         let r = node.rect;
-        let g = self.geo(r, s.offset);
+        let offset = self.settled(s, r);
+        let g = self.geo(r, offset);
         canvas.fill_rect(r, if keyboard { t.accent } else { t.field_edge });
         canvas.fill_rect(g.inner, t.field);
 
@@ -986,13 +1003,13 @@ impl<'a, M: 'a> Widget<'a, M> for List<'a, M> {
         let shown = g.rows.intersect(&cx.clip);
         if !shown.is_empty() {
             let mut c = canvas.clipped(shown);
-            let first_y = i64::from(shown.y - g.rows.y) + i64::from(s.offset);
+            let first_y = i64::from(shown.y - g.rows.y) + i64::from(offset);
             let range = self.visible(i32::try_from(first_y).unwrap_or(0), shown.height);
             let icons = self.has_icons();
             let selection = if keyboard { t.selection } else { t.selection_inactive };
             for i in range {
                 let row = &self.rows[i];
-                let y = g.rows.y + rows_height(i) - s.offset;
+                let y = g.rows.y + rows_height(i) - offset;
                 let band = Rect::new(g.rows.x, y, g.rows.width, ROW);
                 if self.selected == Some(i) {
                     c.fill_rect(band, selection);
@@ -1041,12 +1058,13 @@ impl<'a, M: 'a> Widget<'a, M> for List<'a, M> {
 
     fn look(&self, tree: &Tree, node: &Node, cx: &DrawCx<'_>) -> Option<u64> {
         let s = tree.state::<ListState>();
-        let g = self.geo(node.rect, s.offset);
+        let offset = self.settled(s, node.rect);
+        let g = self.geo(node.rect, offset);
         let mut look = Look::new()
             .bool(cx.has_keyboard(tree))
             .bool(cx.window_focused)
             .bool(cx.is_focused(tree))
-            .i32(s.offset)
+            .i32(offset)
             .u64(self.rows.len() as u64)
             .u64(self.selected.map_or(0, |n| n as u64 + 1))
             .bool(s.drag.is_some())
@@ -1066,7 +1084,7 @@ impl<'a, M: 'a> Widget<'a, M> for List<'a, M> {
             look = look.str(&self.empty);
         }
         // Only the rows in view: a list of ten thousand hashes what a list of twenty does.
-        for i in self.visible(s.offset, g.rows.height) {
+        for i in self.visible(offset, g.rows.height) {
             let row = &self.rows[i];
             look = look.bool(row.icon.is_some());
             if let Some(icon) = &row.icon {
@@ -1108,7 +1126,7 @@ impl<'a, M: 'a> Widget<'a, M> for List<'a, M> {
                         _ => Status::Ignored,
                     };
                 }
-                let offset = tree.state::<ListState>().offset;
+                let offset = self.settled(tree.state::<ListState>(), node.rect);
                 let view = self.geo(node.rect, offset).rows.height;
                 let page = ((view / ROW) as usize).saturating_sub(1).max(1);
                 let Some(target) = self.key_target(k.key, page) else {
@@ -1156,7 +1174,8 @@ impl<'a, M: 'a> List<'a, M> {
     ) -> Status {
         let id = tree.id;
         let at = p.at;
-        let g = self.geo(node.rect, tree.state::<ListState>().offset);
+        let offset = self.settled(tree.state::<ListState>(), node.rect);
+        let g = self.geo(node.rect, offset);
         let content = rows_height(self.rows.len());
         let view = g.rows.height;
 
@@ -1166,7 +1185,7 @@ impl<'a, M: 'a> List<'a, M> {
                 PointerKind::Moved if p.buttons & LEFT_HELD != 0 => {
                     if let Some(bar) = g.bar {
                         let target = bar.offset_at(at.y.saturating_sub(grab), content, view);
-                        tree.state_mut::<ListState>().offset = target;
+                        tree.state::<ListState>().offset.set(target);
                         shell.redraw();
                     }
                     return Status::Captured;
@@ -1200,7 +1219,7 @@ impl<'a, M: 'a> List<'a, M> {
                     } else {
                         let page = page_of(view);
                         let by = if at.y < bar.thumb.y { -page } else { page };
-                        s.offset = scrollbar::clamp(s.offset.saturating_add(by), content, view);
+                        s.offset.set(scrollbar::clamp(offset.saturating_add(by), content, view));
                     }
                     shell.redraw();
                     return Status::Captured;
@@ -1220,7 +1239,6 @@ impl<'a, M: 'a> List<'a, M> {
                     return Status::Captured;
                 }
                 if g.rows.contains(at.x, at.y) {
-                    let offset = tree.state::<ListState>().offset;
                     let row = (i64::from(at.y - g.rows.y) + i64::from(offset)) / i64::from(ROW);
                     if let Some(row) = usize::try_from(row).ok().filter(|r| *r < self.rows.len()) {
                         // The second press of a double click opens the row; the first
@@ -1240,14 +1258,13 @@ impl<'a, M: 'a> List<'a, M> {
                 if !node.rect.contains(at.x, at.y) || content <= view {
                     return Status::Ignored;
                 }
-                let s = tree.state_mut::<ListState>();
                 let to = scrollbar::clamp(
-                    s.offset.saturating_add(dy.saturating_mul(WHEEL_STEP)),
+                    offset.saturating_add(dy.saturating_mul(WHEEL_STEP)),
                     content,
                     view,
                 );
-                if to != s.offset {
-                    s.offset = to;
+                if to != offset {
+                    tree.state::<ListState>().offset.set(to);
                     shell.redraw();
                 }
                 Status::Captured

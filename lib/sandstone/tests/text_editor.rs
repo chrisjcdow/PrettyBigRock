@@ -1541,3 +1541,37 @@ fn the_look_while_a_thumb_is_dragged() {
     h.check_picture("text_editor-thumb-1x");
     h.release(1);
 }
+
+/// In a column (Notepad's menu bar, editor and status bar), the editor is laid out twice for
+/// each picture: measured with no limit across, then at its width. The wheel must still
+/// scroll, across as well as down (Roxy, visit 3: it didn't, in Notepad).
+#[test]
+fn the_wheel_scrolls_in_a_column_too() {
+    let text: Vec<String> = (0..60).map(|n| format!("line {n} {}", "x".repeat(200))).collect();
+    let mut ed = Ed::new(&text.join("\n"));
+    ed.button = true;
+    let mut h = Harness::new(ed, settings());
+    h.scroll(100, 50, 1);
+    assert_eq!(line_at_top(&mut h), 3);
+    h.scroll(100, 50, 2);
+    assert_eq!(line_at_top(&mut h), 8);
+    // Sideways: the left edge shows a later column (the measuring pass, with no limit
+    // across, would have taken it back to the first).
+    h.move_to(100, 50);
+    h.send(pbr_window::Event::Pointer(pbr_window::PointerEvent {
+        window: pbr_window::Win(1),
+        what: pbr_window::PointerKind::Scroll {
+            axis: pbr_interfaces::pbr_input::AXIS_HWHEEL as u16,
+            steps: 2,
+        },
+        x: 100,
+        y: 50,
+        raw_x: 0,
+        raw_y: 0,
+        buttons: 0,
+        serial: 0,
+        time: 0,
+    }));
+    tap(&mut h, 46, 10);
+    assert_eq!(h.app().content.cursor().1, 11);
+}

@@ -422,6 +422,8 @@ struct Files {
     icons: bool,
     folder: Vec<u32>,
     file: Vec<u32>,
+    /// Inside a row that fills the window, as Files has it.
+    in_row: bool,
 }
 
 impl Files {
@@ -441,6 +443,7 @@ impl Files {
             icons: true,
             folder: folder_icon(),
             file: file_icon(),
+            in_row: false,
         }
     }
 }
@@ -474,6 +477,13 @@ impl App for Files {
             .empty("This folder is empty.");
         if let Some((c, asc)) = self.sorted {
             list = list.sorted(c, asc);
+        }
+        if self.in_row {
+            return Row::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .push(list.id("files"))
+                .into();
         }
         list.id("files")
     }
@@ -1007,4 +1017,25 @@ fn a_press_below_the_last_row_is_heard_only_by_a_list_that_asks() {
         h.click(50, 10);
         assert_eq!(h.app().cleared, if hear { 2 } else { 0 });
     }
+}
+
+/// In a row (Files' places beside its folder), a list is laid out twice for each picture:
+/// measured with no limit down, then at its height. It still scrolls to its last row (it
+/// stopped four short, clamped to the measuring pass's taller view).
+#[test]
+fn a_list_in_a_row_scrolls_to_its_end() {
+    let mut f = Files::new(100);
+    f.in_row = true;
+    let mut h = Harness::new(f, list_settings());
+    h.scroll(50, 60, 1000);
+    click_later(&mut h, 50, 129);
+    assert_eq!(h.take_messages().last(), Some(&Msg::Select(99)));
+    // And the selection, moved by the keyboard, is kept in view at the end too.
+    h.scroll(50, 60, -1000);
+    click_later(&mut h, 50, 32);
+    assert_eq!(h.take_messages().last(), Some(&Msg::Select(0)));
+    h.key(Key::End);
+    assert_eq!(h.take_messages().last(), Some(&Msg::Select(99)));
+    click_later(&mut h, 50, 129);
+    assert_eq!(h.take_messages().last(), Some(&Msg::Select(99)));
 }

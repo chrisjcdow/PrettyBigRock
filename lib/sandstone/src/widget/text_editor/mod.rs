@@ -46,6 +46,7 @@ use crate::widget::scrollbar::{self, WHEEL_STEP};
 use alloc::boxed::Box;
 use alloc::format;
 use core::any::{Any, TypeId};
+use core::cell::Cell;
 use pbr_draw::Canvas;
 use pbr_interfaces::pbr_input as input;
 use pbr_window::Cursor;
@@ -149,14 +150,24 @@ enum Drag {
 }
 
 /// What an editor remembers between views.
+///
+/// A widget can be laid out more than once for one picture: a column measures a child that
+/// fills its width with no limit first, then lays it out at the width it gets. So layout only
+/// records where things are, and the scrolling is settled where the last layout is known to
+/// be the real one: when the editor is drawn or handles an event ([`State::scroll`]). (Settling
+/// it during layout took the measuring pass for a change of size, and scrolled back to the
+/// cursor at every picture, undoing the wheel: Roxy, visit 3.) Settling happens in `draw`,
+/// which only sees the state, not changes it, so the scrolling is kept in [`Cell`]s: a `Cell`
+/// is a value that can be replaced through a shared reference (Rust otherwise allows changes
+/// only through an exclusive one).
 pub(crate) struct State {
     /// Where things are, as of the last layout.
     geo: Geo,
-    /// How far it is scrolled across and down, in pixels.
-    scroll: (i32, i32),
+    /// How far it is scrolled across and down, in pixels, as last settled.
+    scrolled: Cell<(i32, i32)>,
     /// The cursor and the size of the room for text the last time the cursor was scrolled
     /// to: when either differs, it is scrolled to again.
-    seen: Option<(Pos, i32, i32)>,
+    seen: Cell<Option<(Pos, i32, i32)>>,
     drag: Drag,
     /// The place the pointer last selected up to, during a drag.
     target: Pos,
@@ -164,7 +175,28 @@ pub(crate) struct State {
 
 impl State {
     fn new() -> State {
-        State { geo: Geo::default(), scroll: (0, 0), seen: None, drag: Drag::None, target: (0, 0) }
+        State {
+            geo: Geo::default(),
+            scrolled: Cell::new((0, 0)),
+            seen: Cell::new(None),
+            drag: Drag::None,
+            target: (0, 0),
+        }
+    }
+
+    /// How far it is scrolled, settled for the last layout: kept within the text, and moved
+    /// the least that shows the cursor again if the cursor has moved or the room has changed
+    /// since it was last settled (and not otherwise, so that the wheel can look elsewhere).
+    fn scroll(&self, c: &Content) -> (i32, i32) {
+        let g = self.geo;
+        let mut scroll = g.clamp(self.scrolled.get());
+        let now = (c.cursor(), g.view_w, g.view_h);
+        if self.seen.get() != Some(now) && g.view_w > 0 && g.view_h > 0 {
+            self.seen.set(Some(now));
+            scroll = g.reveal(c, c.cursor(), scroll);
+        }
+        self.scrolled.set(scroll);
+        scroll
     }
 }
 
@@ -187,18 +219,9 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
         let c = self.content;
         let geo =
             Geo::new(size, self.line_numbers, c.line_count(), c.widest(), cx.theme.font.advance());
-        let s = tree.state_mut::<State>();
-        s.geo = geo;
-        s.scroll = geo.clamp(s.scroll);
-        // The cursor is scrolled to when it has moved (or the room has changed), and not
-        // otherwise, so that the wheel can look elsewhere.
-        let now = (c.cursor(), geo.view_w, geo.view_h);
-        if s.seen != Some(now) {
-            s.seen = Some(now);
-            if geo.view_w > 0 && geo.view_h > 0 {
-                s.scroll = geo.reveal(c, c.cursor(), s.scroll);
-            }
-        }
+        // Only where things are: the scrolling is settled once this is known to be the last
+        // layout (see [`State`]).
+        tree.state_mut::<State>().geo = geo;
         Node::new(size)
     }
 
@@ -206,12 +229,13 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
         let (t, c) = (cx.theme, self.content);
         let s = tree.state::<State>();
         let g = s.geo;
+        let scroll = s.scroll(c);
         let r = node.rect;
         let origin = Point::new(r.x, r.y);
         let mut canvas = canvas.clipped(r);
         let canvas = &mut canvas;
         canvas.fill_rect(r, t.field);
-        let rows = g.rows(s.scroll.1, c.line_count());
+        let rows = g.rows(scroll.1, c.line_count());
 
         if g.gutter > 0 {
             let margin = Rect::new(r.x, r.y, g.gutter, g.view_h);
@@ -222,7 +246,7 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
             let mut numbers = canvas.clipped(margin);
             for n in rows.clone() {
                 let label = format!("{:>room$}", n + 1);
-                let y = r.y + g.line_y(n, s.scroll.1);
+                let y = r.y + g.line_y(n, scroll.1);
                 numbers.text(r.x + PAD, y, &label, t.line_number, t.font);
             }
         }
@@ -231,13 +255,13 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
         let mut text = canvas.clipped(area);
         let adv = g.adv;
         // Where the text's first column is, in the window.
-        let x0 = area.x + PAD - s.scroll.0;
+        let x0 = area.x + PAD - scroll.0;
         let keyboard = cx.has_keyboard(tree);
         let selection = c.selection();
-        let (first_cell, cells) = visible_cells(&g, s.scroll.0);
+        let (first_cell, cells) = visible_cells(&g, scroll.0);
         for n in rows {
             let line = c.line(n);
-            let top = r.y + g.line_y(n, s.scroll.1);
+            let top = r.y + g.line_y(n, scroll.1);
             if let Some((a, b)) = selection
                 && n >= a.0
                 && n <= b.0
@@ -257,7 +281,7 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
         }
         if keyboard {
             let (l, col) = c.cursor();
-            let top = r.y + g.line_y(l, s.scroll.1);
+            let top = r.y + g.line_y(l, scroll.1);
             let x = x0 + view::times(content::display_column(c.line(l), col), adv) - 1;
             text.fill_rect(Rect::new(x, top - 1, 2, LINE_H), t.accent);
         }
@@ -265,7 +289,7 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
         // The scroll bars, and the corners they leave.
         if g.vbar
             && let Some(bar) =
-                scrollbar::bar(g.vtrack(origin), true, g.content_h, g.view_h, s.scroll.1)
+                scrollbar::bar(g.vtrack(origin), true, g.content_h, g.view_h, scroll.1)
         {
             bar.draw(canvas, t, matches!(s.drag, Drag::Vertical(_)));
         }
@@ -275,7 +299,7 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
                 canvas.fill_rect(under, t.scroll_track);
             }
             if let Some(bar) =
-                scrollbar::bar(g.htrack(origin), false, g.content_w, g.view_w, s.scroll.0)
+                scrollbar::bar(g.htrack(origin), false, g.content_w, g.view_w, scroll.0)
             {
                 bar.draw(canvas, t, matches!(s.drag, Drag::Horizontal(_)));
             }
@@ -295,11 +319,12 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
         let c = self.content;
         let s = tree.state::<State>();
         let g = s.geo;
+        let scroll = s.scroll(c);
         let mut look = Look::new()
             .bool(self.line_numbers)
             .bool(cx.has_keyboard(tree))
-            .i32(s.scroll.0)
-            .i32(s.scroll.1)
+            .i32(scroll.0)
+            .i32(scroll.1)
             .i32(g.content_w)
             .i32(g.content_h)
             .u64(c.line_count() as u64)
@@ -311,8 +336,8 @@ impl<'a, M: 'a> Widget<'a, M> for TextEditor<'a, M> {
             look = look.u64(a.0 as u64).u64(a.1 as u64).u64(b.0 as u64).u64(b.1 as u64);
         }
         // What shows of the lines in view, and nothing else of the text.
-        let (first_cell, cells) = visible_cells(&g, s.scroll.0);
-        for n in g.rows(s.scroll.1, c.line_count()) {
+        let (first_cell, cells) = visible_cells(&g, scroll.0);
+        for n in g.rows(scroll.1, c.line_count()) {
             look = look.u64(n as u64).str(&visible_text(c.line(n), first_cell, cells));
             // Where the line ends decides how far a selected line break reaches.
             look = look.u64(c.line_len(n) as u64);
@@ -460,6 +485,7 @@ impl<'a, M: 'a> TextEditor<'a, M> {
         let c = self.content;
         let s = tree.state_mut::<State>();
         let g = s.geo;
+        let scroll = s.scroll(c);
         let r = node.rect;
         let origin = Point::new(r.x, r.y);
         let inside = r.contains(p.at.x, p.at.y);
@@ -470,7 +496,7 @@ impl<'a, M: 'a> TextEditor<'a, M> {
                     return status;
                 }
                 shell.focus(id);
-                let at = g.position_at(c, origin, s.scroll, p.at);
+                let at = g.position_at(c, origin, scroll, p.at);
                 let select = p.modifiers.shift();
                 let action = match clicks {
                     0 | 1 => Action::Move { motion: Motion::To(at), select },
@@ -491,7 +517,7 @@ impl<'a, M: 'a> TextEditor<'a, M> {
                 match s.drag {
                     Drag::None => Status::Ignored,
                     Drag::Text => {
-                        let at = g.position_at(c, origin, s.scroll, p.at);
+                        let at = g.position_at(c, origin, scroll, p.at);
                         if at != s.target {
                             s.target = at;
                             self.send(shell, Action::Move { motion: Motion::To(at), select: true });
@@ -501,20 +527,20 @@ impl<'a, M: 'a> TextEditor<'a, M> {
                     Drag::Vertical(grab) => {
                         let track = g.vtrack(origin);
                         if let Some(bar) =
-                            scrollbar::bar(track, true, g.content_h, g.view_h, s.scroll.1)
+                            scrollbar::bar(track, true, g.content_h, g.view_h, scroll.1)
                         {
                             let to = bar.offset_at(p.at.y - grab, g.content_h, g.view_h);
-                            self.scroll_to(s, (s.scroll.0, to), shell);
+                            self.scroll_to(s, (scroll.0, to), shell);
                         }
                         Status::Captured
                     }
                     Drag::Horizontal(grab) => {
                         let track = g.htrack(origin);
                         if let Some(bar) =
-                            scrollbar::bar(track, false, g.content_w, g.view_w, s.scroll.0)
+                            scrollbar::bar(track, false, g.content_w, g.view_w, scroll.0)
                         {
                             let to = bar.offset_at(p.at.x - grab, g.content_w, g.view_w);
-                            self.scroll_to(s, (to, s.scroll.1), shell);
+                            self.scroll_to(s, (to, scroll.1), shell);
                         }
                         Status::Captured
                     }
@@ -533,8 +559,8 @@ impl<'a, M: 'a> TextEditor<'a, M> {
                     return Status::Ignored;
                 }
                 let to = (
-                    s.scroll.0.saturating_add(dx.saturating_mul(WHEEL_STEP)),
-                    s.scroll.1.saturating_add(dy.saturating_mul(WHEEL_STEP)),
+                    scroll.0.saturating_add(dx.saturating_mul(WHEEL_STEP)),
+                    scroll.1.saturating_add(dy.saturating_mul(WHEEL_STEP)),
                 );
                 self.scroll_to(s, to, shell);
                 Status::Captured
@@ -553,29 +579,30 @@ impl<'a, M: 'a> TextEditor<'a, M> {
         shell: &mut Shell<'_, M>,
     ) -> Option<Status> {
         let g = s.geo;
+        let scroll = s.scroll(self.content);
         if g.vbar && g.vtrack(origin).contains(at.x, at.y) {
-            let bar = scrollbar::bar(g.vtrack(origin), true, g.content_h, g.view_h, s.scroll.1)?;
+            let bar = scrollbar::bar(g.vtrack(origin), true, g.content_h, g.view_h, scroll.1)?;
             if bar.thumb.contains(at.x, at.y) {
                 s.drag = Drag::Vertical(at.y - bar.thumb_start());
                 shell.redraw();
             } else {
                 let page = (g.view_h - LINE_H).max(LINE_H);
                 let down = at.y > bar.thumb.y;
-                let to = s.scroll.1.saturating_add(if down { page } else { -page });
-                self.scroll_to(s, (s.scroll.0, to), shell);
+                let to = scroll.1.saturating_add(if down { page } else { -page });
+                self.scroll_to(s, (scroll.0, to), shell);
             }
             return Some(Status::Captured);
         }
         if g.hbar && g.htrack(origin).contains(at.x, at.y) {
-            let bar = scrollbar::bar(g.htrack(origin), false, g.content_w, g.view_w, s.scroll.0)?;
+            let bar = scrollbar::bar(g.htrack(origin), false, g.content_w, g.view_w, scroll.0)?;
             if bar.thumb.contains(at.x, at.y) {
                 s.drag = Drag::Horizontal(at.x - bar.thumb_start());
                 shell.redraw();
             } else {
                 let page = (g.view_w - 2 * g.adv).max(g.adv);
                 let right = at.x > bar.thumb.x;
-                let to = s.scroll.0.saturating_add(if right { page } else { -page });
-                self.scroll_to(s, (to, s.scroll.1), shell);
+                let to = scroll.0.saturating_add(if right { page } else { -page });
+                self.scroll_to(s, (to, scroll.1), shell);
             }
             return Some(Status::Captured);
         }
@@ -588,8 +615,8 @@ impl<'a, M: 'a> TextEditor<'a, M> {
     /// Scrolls to `to` (kept within the text), drawing again if that moved it.
     fn scroll_to(&self, s: &mut State, to: (i32, i32), shell: &mut Shell<'_, M>) {
         let to = s.geo.clamp(to);
-        if to != s.scroll {
-            s.scroll = to;
+        if to != s.scroll(self.content) {
+            s.scrolled.set(to);
             shell.redraw();
         }
     }

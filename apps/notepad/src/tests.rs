@@ -1174,3 +1174,23 @@ fn how_it_looks() {
     let dialog = h.dialog().expect("the question");
     h.check_window_picture_in(dialog, &dir(), "notepad-question-1x");
 }
+
+/// The wheel scrolls the text (Roxy, visit 3: it didn't, in the log files), whether the file
+/// was given at the start or opened, and the cursor stays where it was.
+#[test]
+fn the_wheel_scrolls_the_text() {
+    let lines: Vec<String> =
+        (0..3000).map(|n| format!("{{\"n\":{n},\"text\":\"{}\"}}", "x".repeat(150))).collect();
+    let body = lines.join("\n");
+    let path = "/Home/Documents/start-0001.jsonl";
+    let mut h = harness_with_file(Fake::with(path, body.as_bytes()), path);
+    let editor = h.describe(WindowId::MAIN).into_iter().find(|d| d.what.role == "text editor");
+    let r = editor.expect("an editor").rect;
+    h.scroll(r.x + r.width / 2, r.y + r.height / 2, 5);
+    assert_eq!(h.app().content().cursor(), (0, 0), "the wheel doesn't move the cursor");
+    // A click on the top line shows which line that is: 5 steps of 33 pixels, on lines 12
+    // apart, is 13¾ lines down, so line 14 is at the top.
+    h.advance(1000);
+    h.click(r.x + 80, r.y + 10);
+    assert_eq!(h.app().content().cursor().0, 14);
+}
