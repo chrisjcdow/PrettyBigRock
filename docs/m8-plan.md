@@ -24,6 +24,9 @@ tested and fuzzed, before anything is connected.
 versions, told apart by bits of the transmit configuration register, and several want a small
 "firmware" patch for their PHY (the part that talks to the cable) that Linux loads from
 `rtl_nic/*.fw`. Which version Roxy's is decides how much work the driver is (Q1).
+Roxy's Ubuntu (7 December, `ethtool -i enp2s0`) runs it with **Realtek's own driver, `r8168`
+8.055.00-NAPI**, not Linux's `r8169`, and loads no firmware file (Realtek's driver keeps its
+PHY settings in its code instead). The chip version is still to be read (Q1).
 
 **QEMU**: virtio-net on both architectures, and user-mode networking ("slirp"), which gives a
 guest a private network with a DHCP server, a DNS server and the host at `10.0.2.2`. No
