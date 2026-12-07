@@ -266,10 +266,12 @@ a resize took a scrolled-back Terminal to the prompt (it now keeps its place). N
 that change) accepted for M8.
 
 **Roxy, visit 5, as planned** (`build/release/roxy-visit5.zip` on Impala, a release build of
-`eac3eef` with Intel's microcode; the image's SHA-256 starts `edd747be`): Notepad from the
+`9dba351` with Intel's microcode; the image's SHA-256 starts `06f79a6a`): Notepad from the
 start menu, Save as… a file; a second Notepad from Files with another file; its Open… choosing
 the first file: the first Notepad comes forward, the second keeps its file and says so.
-Terminal: scroll back, resize: the same text stays at the top. Then the release.
+Terminal: scroll back, resize: the same text stays at the top. Files showing PBR LOGS for a
+minute: the log gains no line a second (visit 4's log had 1,911 from a loop, fixed in
+`9dba351`). Then the release.
 
 **Roxy, visit 4, as planned** (Roxy's own drives disconnected; `build/release/roxy-visit4.zip`
 on Impala, a release build of `3d45809` with Intel's microcode; the image's SHA-256 starts
