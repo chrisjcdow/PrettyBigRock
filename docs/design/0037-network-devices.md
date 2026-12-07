@@ -1,0 +1,261 @@
+# 0037: Network devices: `pbr.net`, virtio-net and the RTL8168
+
+Status: Draft · 7 December 2026 · Related: DESIGN.md sections 7.1 and 11, notes 0008 (rings,
+section 6), 0010 (device access and DMA), 0011 (the device manager and drivers), 0012
+(restarting drivers), 0027 (shared interrupt lines), 0034 (being told), 0036 (random numbers),
+0038 (the network stack); `docs/m8-plan.md` (Q1); milestone M8
+
+## The problem
+
+A network card sends and receives **frames**: Ethernet's unit, up to 1514 bytes, each starting
+with the hardware addresses of where it is going and where it came from. Everything else in
+networking (addresses, connections, names) is built from frames by the network stack (note
+0038). This note decides what a network driver offers the stack, and the first two drivers:
+
+- **virtio-net**, the network card QEMU offers, on both architectures, which every automatic
+  test uses;
+- **the RTL8168E** in Roxy (`docs/m8-plan.md`, section 1: XID `0x2c2`, Linux's
+  `RTL_GIGA_MAC_VER_33`), the first real network card, whose link Linux's own driver often
+  failed to bring up at start.
+
+Frames arrive whenever someone sends them, at up to about 80,000 a second on a gigabit link,
+and their contents come from anyone. The interface has to move them quickly, and neither side
+may be able to hurt the other through the memory they share.
+
+## Key decisions
+
+1. **One interface, `pbr.net`, for every network card**, with a new device class, `Network`.
+   Its only client is the network service (note 0038); a second `open` is refused.
+2. **Frames move through a shared packet area and four rings** (note 0008's ring format): frames
+   to send, frames sent, empty buffers for receiving, frames received. The packet area is
+   the driver's own DMA memory, mapped by the network service too.
+3. **Sending copies nothing; receiving copies once.** The service writes a frame straight into a
+   buffer the card reads. A received frame is copied out by the service before it looks at it
+   (note 0008's rule: never parse what the other side can still change), which is the one copy.
+4. **Neither side trusts the other.** The driver checks every slot number and length the service
+   sends before giving it to the card; the service checks every slot and length the driver
+   reports. A broken ring is reported and reopened, never a crash. Both halves are one host-
+   tested, fuzzed library, `lib/netdev`.
+5. **The link going up or down is told, not polled** (note 0034): a doorbell bit, then the
+   service asks `link`. A link that never comes up is the driver's problem to retry (section 6).
+6. **A driver that crashes is restarted** (note 0012) and the service opens it again; frames in
+   flight are lost, which networks expect and every protocol above recovers from. Nothing else
+   notices.
+7. **Help from the card (checksums, splitting large sends) is optional and off at first.** The
+   stack computes and checks every checksum itself until it passes all its tests; then the
+   help is switched on where the card offers it, and the hostile-network tests run both ways.
+8. **The RTL8168 driver is written from documented behaviour, never from Linux's or Realtek's
+   code** (GPL-2.0 only, which can't be mixed into our GPL-3.0 code). It supports the RTL8168E
+   first and declines the other versions until each is tested.
+9. **Its PHY patch is optional firmware** (DESIGN.md section 14): `rtl8168e-2.fw`, taken from a
+   path given to the build tool, carried in the start-up archive, given to the driver by the
+   device manager when its manifest names it, checked as untrusted data. The driver works
+   without it, and Roxy's visits compare the two.
+
+## The design
+
+### 1. The packet area
+
+The driver's DMA memory holds the packet area (2 MiB: the manifest's `dma 2M`):
+
+| Offset | Size | What |
+|--------|------|------|
+| 0 | 4 × 64 KiB | the four rings (note 0008's layout; 16-byte entries) |
+| 256 KiB | 1024 × 2 KiB | **slots**: buffers of 2048 bytes, numbered from 0 |
+| | | the rest: the driver's own (the card's descriptor rings) |
+
+The packet area is the one memory object the driver gives the service; the descriptors the card
+reads stay in a separate DMA memory object the service never sees, so the service can't point
+the card at anything.
+
+**A slot** holds one frame, which starts **64 bytes in** (the headroom), so a driver can put its
+card's own header in front without moving the frame (virtio-net's 12-byte header, section 5),
+and can be at most **1984 bytes** after it. Ethernet's usual largest frame is 1514 bytes (1518
+with a VLAN tag); larger "jumbo" frames are an open question.
+
+**Who owns a slot.** Every slot belongs to exactly one side at a time. At `open` the service owns
+them all. It gives slots to the driver by putting them in the *send* ring (with a frame) or the
+*empty* ring (to be filled); the driver gives them back through *sent* and *received*. A side
+that gets back a slot it doesn't think it lent, or one twice, treats the ring as broken
+(decision 4).
+
+### 2. The rings
+
+Four rings, each a fixed-size ring of 16-byte entries, little-endian:
+
+| Ring | Producer | Entry |
+|------|----------|-------|
+| `send` | service | `slot` u16, `length` u16, `flags` u32 (help asked of the card, section 4), 8 bytes reserved (0) |
+| `sent` | driver | `slot` u16, `status` u16 (0 sent; 1 the card refused it), 12 bytes reserved |
+| `empty` | service | `slot` u16, 14 bytes reserved |
+| `received` | driver | `slot` u16, `length` u16, `flags` u32 (what the card checked, section 4), `time` u64 (nanoseconds since start, when the driver saw it) |
+
+Each ring has 1024 entries (more than the slots, so a ring is never full while its side holds a
+slot it could put in it). Doorbells are one notification each way, with bits: from the service,
+`SEND` (bit 0) and `EMPTY` (bit 1); from the driver, `SENT` (bit 0), `RECEIVED` (bit 1) and
+`LINK` (bit 2). Each side waits only when its rings are empty, and asks for a doorbell
+(`consumer_waiting`) only then, so under load nobody is woken for every frame.
+
+A driver that runs out of empty slots drops what arrives (the card counts it) rather than
+waiting: a network must never be able to make a driver block.
+
+### 3. `pbr.net`
+
+```
+/// A network card (docs/design/0037-network-devices.md). Served by network drivers; its only
+/// client is the network service.
+interface pbr.net version 1;
+
+struct NetInfo {
+    /// The card's hardware (MAC) address.
+    address: array<u8, 6>,
+    /// The largest frame it sends and receives, without the 4-byte checksum Ethernet adds.
+    max_frame: u32,
+    /// What it can do for the stack (section 4): bit 0 checks IPv4 header checksums, bit 1
+    /// checks TCP and UDP checksums, bit 2 fills them in when sending.
+    help: u32,
+}
+
+@1 fn info() -> (info: NetInfo, model: string<64>) error NetError;
+/// The packet area (section 1), the doorbell the driver rings, and the one the service rings.
+/// `Busy` if another client has it open.
+@2 fn open() -> (area: handle<memory>, to_service: handle<notification>,
+    to_driver: handle<notification>) error NetError;
+/// Whether the cable is connected and working, and at what speed.
+@3 fn link() -> (up: bool, megabits: u32, full_duplex: bool) error NetError;
+/// Which multicast addresses to receive, beyond the card's own address and broadcast (IPv6
+/// needs some: note 0038). More than 32, or `all`, receives every multicast frame.
+@4 fn set_multicast(addresses: list<array<u8, 6>, 32>, all: bool) -> () error NetError;
+/// Turns the card's help (section 4) on or off; off when opened.
+@5 fn set_help(help: u32) -> () error NetError;
+/// Counters since the driver started, for `pbr.sysinfo` and for finding faults.
+@6 fn counters() -> (sent: u64, received: u64, dropped: u64, errors: u64) error NetError;
+
+flexible enum NetError {
+    Busy @1,
+    /// The card failed or answered nonsense.
+    DeviceError @2,
+    BadArgument @3,
+    /// The card has been taken away (a USB adapter, later).
+    Gone @4,
+}
+```
+
+`pbr.devices` gains `Network @9` in `DeviceClass`, and the device manager's manifest language
+gains `class network`. There is no "promiscuous" mode (receiving every frame on the wire): no
+part of M8 needs it, and a packet-capture tool would need a capability of its own.
+
+### 4. Help from the card
+
+When `set_help` has turned it on, `received` entries say in `flags` what the card checked
+(bit 0 the IPv4 header checksum was right; bit 1 the TCP or UDP checksum was right), and the
+service may then skip checking them; a `send` entry's flags can ask the card to fill in the
+checksum (bit 0, with the offsets in the reserved bytes). Until note 0038's tests pass with help
+off, the service never turns it on. Splitting large sends into frames (TSO) and joining received
+ones (LRO) wait until measured to matter.
+
+### 5. virtio-net
+
+`drivers/virtio-net` (`match pci 1af4:1041`, and the older `1af4:1000`), built on `lib/virtio`
+as `drivers/virtio-blk` is:
+
+- Features accepted: `VERSION_1`, `MAC` (the address in the configuration space) and `STATUS`
+  (the link state, with a configuration-change interrupt for `LINK`). Checksum help (`CSUM`,
+  `GUEST_CSUM`) only for section 4. Nothing else; no merged buffers.
+- One receive and one transmit queue. Each queue entry points into a slot, 12 bytes before the
+  frame, for virtio-net's header (all zero when sending without help).
+- QEMU gives the boot configurations a virtio-net card on user-mode networking (`-netdev user`),
+  with a DHCP and a DNS server and the host at `10.0.2.2`; note 0043 adds a second card for the
+  hostile-network tests.
+
+### 6. The RTL8168E
+
+`drivers/rtl8168` (`match pci 10ec:8168`), with its chip logic in `lib/rtl8168` so it is host-
+tested against a fake chip, as `lib/ahci` is.
+
+- **Which chip.** The driver reads the transmit configuration register's XID (`(TxConfig >>
+  20) & 0xfcf`) and serves only those it knows: `0x2c0` to `0x2c7` (the RTL8168E) at first. Any
+  other is declined (note 0030's `decline`) with its XID in the log, so a newer card is reported,
+  not driven wrongly. Each further version is added when there is a machine to test it on.
+- **Registers.** The usual RTL8168 set, in its memory-mapped registers (BAR 2): the address
+  (`IDR0`), command, interrupt mask and status, transmit and receive configuration, the C+
+  command register, the descriptor ring addresses, and the PHY's registers through `PHYAR`.
+  Descriptors are 16 bytes: an ownership bit, end-of-ring, first and last segment, length, and
+  the buffer's bus address (a slot's).
+- **Starting.** Reset the chip and wait for the reset bit to clear (bounded, note 0033's rule 13);
+  read the address; switch off PCIe power saving (ASPM) for the device, which the open drivers
+  do for this family because its links drop with it on; set up the descriptor rings; apply the
+  RTL8168E's PHY settings, and the patch if it was given (below); reset the PHY and start
+  auto-negotiation (agreeing a speed with the other end).
+- **The link at start** (Roxy's trouble under Linux). The PHY tells of a change through an
+  interrupt (`LinkChg`); the driver then reads the PHY status register and rings `LINK`. If no
+  link has come up 5 seconds after starting auto-negotiation, the driver resets the PHY and
+  tries again, up to five times, then reports the link down and keeps trying every 30 seconds.
+  Every step is logged at `debug` (note 0032), so a Roxy visit with `log=debug` shows exactly
+  where a link stopped.
+- **Interrupts**: MSI where the device has it (Roxy's does), a shared line otherwise (note 0027).
+  On an interrupt the driver masks the card's interrupts, handles every finished descriptor,
+  then unmasks them, so a flood of frames costs one wake-up per batch, not one per frame.
+
+**The PHY patch** (`rtl8168e-2.fw`). Its format, as linux-firmware ships it, is a short header
+(a name and a version) followed by a list of 32-bit instructions in a small language for writing
+and reading PHY registers (write, read, OR or AND into a value, skip if equal, a few more). The
+driver's `lib/rtl8168` checks it whole before using any of it, as Linux's does: every instruction
+known, every jump inside the list, no loops, the list's length within bounds, and then runs it.
+It is fuzzed (note 0033), since it comes from outside. The device manager gives it to the driver
+as a read-only memory object when the manifest says `firmware rtl_nic/rtl8168e-2.fw` and the
+start-up archive holds it. The build tool puts it there only when `PBR_FIRMWARE` names a folder
+containing it (Impala's `/lib/firmware`); otherwise the driver runs without it and logs that it
+did. It is never in the repository. Its licence is in linux-firmware's `WHENCE` file, which lets
+it be redistributed unchanged; it is listed in DESIGN.md section 14 under firmware. Whether
+release images carry it is decided on Roxy (the open question below).
+
+### 7. In the device manager
+
+- `class network` in manifests; `firmware PATH` (a file in the start-up archive's `firmware/`
+  folder, given read-only at start; a missing one is not an error, the driver is told it's
+  absent).
+- Starting the network service, which watches for `Network` devices (note 0034's `watch` on
+  `pbr.devices`) and opens each, is note 0038's.
+
+## Testing
+
+- **`lib/netdev`**, host tests: both sides of the rings against a hostile other side (slots out of
+  range, given back twice, lengths too long, rings broken mid-way), and fuzzed.
+- **`lib/rtl8168`**, host tests against a fake chip: start-up, sending and receiving, descriptors
+  the "card" hands back wrong, a link that comes up late, never, or flaps; the PHY patch's checks
+  against every malformed list, and fuzzed.
+- **The self-test boot** (before the stack exists, stage 6): the root program's network test opens
+  `pbr.net` on virtio-net, sends an ARP request ("who has 10.0.2.2?") as a raw frame and checks
+  QEMU's answer; then the driver is crashed four ways and the test opens it again and repeats.
+  The service's side is tested by the same test with slots and lengths a hostile client would
+  send, which the driver must refuse.
+- **Roxy** (stage 6's visit): the link comes up, at 1000 Mbit/s full duplex to Chris's router, on
+  20 starts in a row, through UEFI and the BIOS; frames are received (broadcasts are always on a
+  home network) and counted. With the PHY patch and without.
+
+## Alternatives considered
+
+- **Copying in the driver both ways**: simpler, since the service would never see DMA memory, but a
+  second copy of every frame sent, for no safety gained: a frame being sent can't hurt anyone if
+  the service changes it while the card reads it.
+- **The service's own memory as the card's buffers** (receiving with no copy): the card would then
+  write into memory the service owns, which goes away if the service crashes while the card is
+  still writing. With no IOMMU (Roxy) that is a write into freed memory. Kept in the driver's DMA
+  memory, which outlives either process safely (note 0010).
+- **One ring each way** with mixed entries: fewer doorbells, but every entry would need a kind,
+  and the slot ownership checks become harder to state.
+- **Linux's driver as a guide to copy**: excluded by licence and by D13.
+
+## Open questions
+
+- Whether release images carry the RTL8168E's PHY patch, decided when Roxy has run with it and
+  without.
+- Jumbo frames (up to 9000 bytes), for home servers (M14): slots of 2 KiB won't hold them; a
+  chained form or larger slots.
+- A random hardware address per network, for privacy (for Wi-Fi especially, Beyond).
+- Several queues and cores for one card, at speeds beyond a gigabit (M14).
+
+## Changes
+
+- 7 December 2026: first draft.
