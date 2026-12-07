@@ -415,6 +415,17 @@ impl session_if::Server for SessionCalls<'_> {
             reply.err(SessionError::NoWindow)
         });
     }
+
+    fn bring_document_forward(
+        &mut self,
+        app: u32,
+        path: String,
+        reply: session_if::bring_document_forward::Reply,
+    ) {
+        let (declared, brought) =
+            self.0.desk.bring_document_forward(self.1, app, &path, time::now());
+        answered(reply.ok(declared, brought));
+    }
 }
 
 // ---- pbr.window -----------------------------------------------------------------------
@@ -473,6 +484,14 @@ impl window_if::Server for WindowCalls<'_> {
 
     fn set_title(&mut self, window: u32, title: String, reply: window_if::set_title::Reply) {
         let r = self.0.desk.set_title(self.1, window, &title);
+        answered(match r {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.err(e),
+        });
+    }
+
+    fn set_document(&mut self, window: u32, path: String, reply: window_if::set_document::Reply) {
+        let r = self.0.desk.set_document(self.1, window, &path);
         answered(match r {
             Ok(()) => reply.ok(),
             Err(e) => reply.err(e),

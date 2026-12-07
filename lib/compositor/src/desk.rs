@@ -229,6 +229,9 @@ pub(crate) struct Window {
     pub(crate) resized_at: u64,
     /// The order windows were opened in, for the desktop's list.
     pub(crate) opened: u64,
+    /// The file it shows, as the app said (`set_document`), at that path in the app's tree;
+    /// empty for none. Only the sandbox manager acts on it, after checking the app holds it.
+    pub(crate) document: String,
 }
 
 impl Window {
@@ -297,6 +300,9 @@ pub(crate) struct Client {
     pub(crate) last_ping: u64,
     pub(crate) not_responding: bool,
     pub(crate) presses: VecDeque<Press>,
+    /// Whether it has ever said what a window shows (`set_document`): from then on its
+    /// windows' documents, not its launch, say which file it has open.
+    pub(crate) declares_documents: bool,
 }
 
 /// The clipboard: one item in up to two forms (note 0022, section 5).
@@ -810,6 +816,7 @@ impl Desk {
                 last_ping: 0,
                 not_responding: false,
                 presses: VecDeque::new(),
+                declares_documents: false,
             },
         );
         Some(id)
@@ -1035,6 +1042,7 @@ impl Desk {
             wants_frame: false,
             resized_at: 0,
             opened: 0,
+            document: String::new(),
         };
         if window.decorated() {
             window.size.0 = window.size.0.max(decor::MIN_WIDTH);
@@ -1376,6 +1384,27 @@ impl Desk {
                 self.tell_desktop(s, Event::new(kind::WINDOWS, 0, [0; 3], 0));
             }
             self.changed();
+        }
+        Ok(())
+    }
+
+    /// `set_document`: the file a normal window shows, or none (empty). A path must be
+    /// absolute; nothing else about it is checked here, since only the sandbox manager acts on
+    /// it, and only for a file the app holds.
+    pub fn set_document(&mut self, client: ClientId, number: u32, path: &str) -> Answer<()> {
+        let id = self.own(client, number)?.id;
+        if !path.is_empty() && !path.starts_with('/') {
+            return Err(WindowError::BadArgument);
+        }
+        let Some(w) = self.windows.get_mut(&id) else { return Err(WindowError::NoSuchWindow) };
+        if w.kind != WindowKind::Normal {
+            return Err(WindowError::BadKind);
+        }
+        if w.document != path {
+            w.document = String::from(path);
+        }
+        if let Some(c) = self.clients.get_mut(&client) {
+            c.declares_documents = true;
         }
         Ok(())
     }
@@ -2022,6 +2051,34 @@ impl Desk {
         let Some(id) = found else { return false };
         self.focus(id, now);
         true
+    }
+
+    /// `bring_document_forward`: like [`Desk::bring_forward`], for the topmost normal window
+    /// of app `app` in `session` that shows `path`. Answers whether the app declares documents
+    /// at all, and whether a window was brought forward.
+    pub fn bring_document_forward(
+        &mut self,
+        session: u32,
+        app: u32,
+        path: &str,
+        now: u64,
+    ) -> (bool, bool) {
+        let ours = |c: &Client| c.session == session && c.app == app;
+        let declared = self.clients.values().any(|c| ours(c) && c.declares_documents);
+        if !declared || path.is_empty() {
+            return (declared, false);
+        }
+        let found = self.session(session).and_then(|s| {
+            s.stack.iter().rev().copied().find(|id| {
+                self.clients.get(&id.client).is_some_and(ours)
+                    && self.windows.get(id).is_some_and(|w| {
+                        w.kind == WindowKind::Normal && !w.dismissed && w.document == path
+                    })
+            })
+        });
+        let Some(id) = found else { return (true, false) };
+        self.focus(id, now);
+        (true, true)
     }
 
     /// Gives the focus to the topmost window that can have it, after the focused one went.

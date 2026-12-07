@@ -752,6 +752,13 @@ impl<D: Disk> App for Notepad<D> {
         format!("{}{}", if self.content.is_modified() { "• " } else { "" }, self.name())
     }
 
+    /// The file open, so that opening it again (from Files, or `edit`) brings this window
+    /// forward: whether it was opened at the start, through Open…, or made by Save as…; none
+    /// after New.
+    fn document(&self) -> Option<String> {
+        Some(self.path.clone().unwrap_or_default())
+    }
+
     fn start(&mut self, cx: &mut Context<'_, Message>) {
         cx.focus(EDITOR_ID);
         self.paste_ok = cx.clipboard().0;

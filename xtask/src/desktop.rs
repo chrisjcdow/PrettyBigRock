@@ -2973,7 +2973,38 @@ impl Run<'_> {
         if self.count(&opened) != before + 1 {
             return Err("a second Notepad opened the file".into());
         }
+        // Save as… a copy, then open the copy from Files: the same Notepad comes forward,
+        // though it was launched with the other file, since its window says what it shows
+        // now (Roxy, visit 3: a second Notepad started).
+        let copy = "rock copy.txt";
+        self.app_picker("Notepad", &["ctrl", "shift", "s"], "saving a copy")?;
+        self.program_view("picker", "a name to save as", |g| {
+            g.widget("name").is_some_and(|w| w.focused)
+        })?;
+        self.chord(&["ctrl", "a"])?;
+        self.type_typed("rock copy")?;
+        self.chord(&["ret"])?;
+        self.line(&format!("notepad: saved {docs}/{copy} (37 bytes, crc "))?;
+        let copy_as_app = format!("files: opened {docs}/{copy} with notepad as app ");
+        // Back to Files (Notepad's window covers its list), with Alt+Tab as above.
+        self.chord(&["alt", "tab"])?;
+        self.view("Files focused", |v| v.window("Files").is_some_and(|w| w.is("focused")))?;
+        self.files_select(docs, copy)?;
+        self.chord(&["ret"])?;
+        self.line(&copy_as_app)?;
+        let again = app_after(&self.text(), &copy_as_app)?;
+        if again != app {
+            return Err(format!(
+                "the copy opened as app {again}, not brought forward to app {app}"
+            ));
+        }
+        self.line(&format!("has {docs}/{copy} open already (app {app}): brought forward."))?;
         self.close_app("Notepad", "notepad")?;
+        // The copy goes, so the steps after this see Documents as before.
+        self.files_select(docs, copy)?;
+        self.click_program_widget("files", "Files", "Delete")?;
+        self.files_dialog_button("Delete")?;
+        self.line(&format!("files: deleted {docs}/{copy}"))?;
         // 1.3's letter, from 1.3's disk: Notepad is given that one file to open.
         let g = self.program_view("files", "the places", |g| g.other("places ").is_some())?;
         let places = g.names("places ").unwrap_or_default();

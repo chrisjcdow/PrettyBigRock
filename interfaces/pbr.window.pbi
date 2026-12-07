@@ -157,6 +157,13 @@ enum ClipForm { Text @1, Picture @2 }
 /// The smallest and largest the user may make it (0 for no limit).
 @5 fn set_limits(window: u32, min: Size, max: Size) -> () error WindowError;
 @6 fn set_cursor(window: u32, cursor: Cursor) -> () error WindowError;
+/// The file a normal window shows, at `path` in the app's tree (empty: none, as a new,
+/// unsaved document), each time it changes (docs/design/0025-picker-clipboard-permissions.md,
+/// Changes). When the user opens a file this app already shows, that window is brought
+/// forward instead of a second copy starting. Only a claim about a file the app holds counts:
+/// the sandbox manager checks before believing it. From the first call on, the app's launch
+/// arguments no longer count for this.
+@7 fn set_document(window: u32, path: string<1024>) -> () error WindowError;
 
 /// Two frames for the configure event `serial`'s size and scale, one after the other in the
 /// memory (frame 1 starts at `height * stride`), each pixel blue, green, red, then a byte

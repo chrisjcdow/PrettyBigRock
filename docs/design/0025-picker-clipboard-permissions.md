@@ -188,6 +188,18 @@ The rules are in note 0022, section 5; what they mean in the apps:
 - Previews of pictures in the picker.
 
 ## Changes
+- 7 December 2026 (M7 stage 7, Roxy visit 3), Chris's decision: **an app says which file each
+  window shows.** The 4 December change went by what an app was launched with, so a file
+  Notepad made with Save as… opened a second Notepad, and after Open… in the same window the
+  wrong window would have come forward. Now a normal window says what it shows, each time that
+  changes (`pbr.window`'s new `set_document`, a path in the app's tree; sandstone sends it from
+  the app's `document()`, and Notepad's is its file, or none after New). The sandbox manager's
+  `start` asks the display server to bring forward the window of a running copy that shows the
+  chosen file (`pbr.display.session`'s new `bring_document_forward`), but only of a copy that
+  **holds** that file with at least the rights asked for, so an app can't claim files it can't
+  open to catch the user's opens; and however that copy was started (its arguments no longer
+  matter). A copy that has never said what its windows show is judged by its launch, as
+  before. A display server that doesn't answer in time means a second copy starts.
 - 4 December 2026 (M7 stage 7, after Chris tried Roxy): **a file already open comes forward.**
   Opening a file in an app that already has it open (Files' Open, Open with…, a double click)
   started a second copy. Now the sandbox manager's `start` looks first: if an app of the same

@@ -319,6 +319,12 @@ impl Connection {
         Ok(self.client.set_title(w.0, frames::clip_title(title))?)
     }
 
+    /// Says which file a normal window shows, at that path in the app's tree (empty: none), so
+    /// that opening it again brings this window forward (`pbr.window.set_document`).
+    pub fn set_document(&self, w: Win, path: &str) -> Result<(), Error> {
+        Ok(self.client.set_document(w.0, path)?)
+    }
+
     /// The smallest and largest size the user may make the window (0 for no limit).
     pub fn set_limits(&self, w: Win, min: (u32, u32), max: (u32, u32)) -> Result<(), Error> {
         let (min, max) =

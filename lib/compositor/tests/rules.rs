@@ -507,6 +507,36 @@ fn bringing_an_app_forward_focuses_its_top_window_even_minimised() {
 }
 
 #[test]
+fn the_window_showing_a_document_is_the_one_brought_forward() {
+    let mut h = H::one();
+    let a = h.client(7, "Notepad", 0, true);
+    let letter = h.window(a, (200, 200));
+    let list = h.window(a, (200, 200));
+    let b = h.client(8, "Files", 0, true);
+    let wb = h.window(b, (200, 200));
+    // Nothing declared yet: the sandbox manager is told so, and nothing moves.
+    assert_eq!(h.d.bring_document_forward(h.session, 7, "/Home/letter.txt", h.now), (false, false));
+    assert!(h.focused(8, wb));
+    h.d.set_document(a, letter, "/Home/letter.txt").unwrap();
+    h.d.set_document(a, list, "/Home/list.txt").unwrap();
+    // The window showing the letter, though another of Notepad's is above it.
+    assert_eq!(h.d.bring_document_forward(h.session, 7, "/Home/letter.txt", h.now), (true, true));
+    assert!(h.focused(7, letter));
+    // A file no window shows (or no longer does) brings nothing forward.
+    h.d.set_document(a, list, "").unwrap();
+    assert_eq!(h.d.bring_document_forward(h.session, 7, "/Home/list.txt", h.now), (true, false));
+    assert_eq!(h.d.bring_document_forward(h.session, 7, "", h.now), (true, false));
+    // Nor does another session's number.
+    assert_eq!(
+        h.d.bring_document_forward(h.session + 1, 7, "/Home/letter.txt", h.now),
+        (false, false)
+    );
+    // A path must be absolute, and only a normal window shows a document.
+    assert_eq!(h.d.set_document(a, letter, "letter.txt"), Err(WindowError::BadArgument));
+    assert_eq!(h.d.set_document(a, 99, "/Home/x"), Err(WindowError::NoSuchWindow));
+}
+
+#[test]
 fn layers_backgrounds_panels_popups_and_system_windows() {
     let mut h = H::one();
     let desk = h.client(1, "Desktop", flags::DESKTOP, false);

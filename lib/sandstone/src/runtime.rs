@@ -89,6 +89,8 @@ struct Window<M> {
     focus_key: Option<String>,
     /// The title last set.
     title: String,
+    /// The document last said to be shown (`None` until one is).
+    document: Option<String>,
     cursor: Cursor,
     /// The last press: when, where, which button, and its click count.
     last_press: Option<(u64, Point, Button, u32)>,
@@ -115,6 +117,7 @@ impl<M> Window<M> {
             focus: None,
             focus_key: None,
             title: String::new(),
+            document: None,
             cursor: Cursor::Arrow,
             last_press: None,
             popup: None,
@@ -1007,6 +1010,15 @@ impl<A: App> Runtime<A> {
             if title != self.windows[i].title {
                 p.set_title(self.windows[i].win, &title);
                 self.windows[i].title = title;
+            }
+            if matches!(self.windows[i].role, Purpose::Main) {
+                let document = self.app.document();
+                if let Some(path) = &document
+                    && document != self.windows[i].document
+                {
+                    p.set_document(self.windows[i].win, path);
+                    self.windows[i].document = document;
+                }
             }
         }
     }

@@ -59,6 +59,8 @@ pub struct FakeWindow {
     pub parent: Option<Win>,
     /// The app's part of its title.
     pub title: String,
+    /// The file it said it shows (`None` until it says anything; empty: none).
+    pub document: Option<String>,
     /// Logical pixels.
     pub size: (u32, u32),
     /// Where a popup opened in its parent.
@@ -143,6 +145,7 @@ impl Platform for FakeDisplay {
             kind: w.kind,
             parent: w.parent,
             title: w.title.clone(),
+            document: None,
             size: w.size,
             at: w.at,
             flags: w.flags,
@@ -168,6 +171,12 @@ impl Platform for FakeDisplay {
     fn set_title(&mut self, win: Win, title: &str) {
         if let Some(w) = self.window(win) {
             w.title = title.to_string();
+        }
+    }
+
+    fn set_document(&mut self, win: Win, path: &str) {
+        if let Some(w) = self.window(win) {
+            w.document = Some(path.to_string());
         }
     }
 
@@ -274,6 +283,10 @@ impl<A: App> App for Recorder<A> {
 
     fn title(&self) -> String {
         self.app.title()
+    }
+
+    fn document(&self) -> Option<String> {
+        self.app.document()
     }
 
     fn start(&mut self, cx: &mut Context<'_, A::Message>) {

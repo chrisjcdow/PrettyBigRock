@@ -463,6 +463,12 @@ descriptors (the front end turns them into capabilities).
 - Accessibility: a screen reader needs a way to read windows' contents that the sandbox allows.
 
 ## Changes
+- 7 December 2026 (M7 stage 7): `pbr.window` gains `@7 set_document(window, path)`, the file a
+  normal window shows (empty for none), and `pbr.display.session` gains
+  `@3 bring_document_forward(app, path)`, which brings forward that app's topmost normal
+  window showing `path`, and says whether the app has ever said what it shows. The display
+  server only keeps the claim; the sandbox manager decides whether to believe it (note 0025,
+  Changes).
 - 4 December 2026 (M7 stage 7): `pbr.display.session` gains `@2 bring_forward(app)`, and
   `SessionError` gains `NoWindow @3`: the sandbox manager asks it when the user opens a file an
   app already has open (note 0025, Changes). The app's topmost ordinary window in the session,

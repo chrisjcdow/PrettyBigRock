@@ -29,6 +29,15 @@ bits ClientFlags: u32 {
 /// Changes). `NoWindow` if the app has no window that can have the focus.
 @2 fn bring_forward(app: u32) -> () error SessionError;
 
+/// Brings forward app `app`'s topmost normal window that shows the file at `path` in its tree
+/// (`pbr.window.set_document`), as `bring_forward` does: for an app asked to open a file it
+/// already has open (note 0025, Changes). The sandbox manager asks only after checking that
+/// the app holds that file. `declared` is whether the app has ever said what its windows show:
+/// if it hasn't, what it was launched with is all there is to go on. (A compatible addition
+/// to version 1.)
+@3 fn bring_document_forward(app: u32, path: string<1024>)
+        -> (declared: bool, brought: bool) error SessionError;
+
 /// What can go wrong.
 flexible enum SessionError {
     /// Too many clients in the session at once (64).

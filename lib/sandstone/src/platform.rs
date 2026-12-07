@@ -45,6 +45,8 @@ pub trait Platform {
     fn destroy(&mut self, window: Win);
     /// Sets the app's part of a window's title.
     fn set_title(&mut self, window: Win, title: &str);
+    /// Says which file a window shows (empty: none).
+    fn set_document(&mut self, window: Win, path: &str);
     /// Sets how small and large the user may make a window (0 for no limit).
     fn set_limits(&mut self, window: Win, min: (u32, u32), max: (u32, u32));
     /// Sets the pointer's shape over a window.
@@ -95,6 +97,10 @@ impl Platform for Connection {
 
     fn set_title(&mut self, window: Win, title: &str) {
         let _ = Connection::set_title(self, window, title);
+    }
+
+    fn set_document(&mut self, window: Win, path: &str) {
+        let _ = Connection::set_document(self, window, path);
     }
 
     fn set_limits(&mut self, window: Win, min: (u32, u32), max: (u32, u32)) {

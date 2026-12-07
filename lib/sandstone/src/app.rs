@@ -48,6 +48,14 @@ pub trait App {
         String::new()
     }
 
+    /// The file the main window shows, at its path in the app's tree (`Some("")`: none, as
+    /// a new document not yet saved), or `None` for an app that doesn't show files. Sandstone
+    /// tells the display server whenever it changes, and from then on opening that file again
+    /// brings this window forward instead of starting another copy (note 0025, Changes).
+    fn document(&self) -> Option<String> {
+        None
+    }
+
     /// Called once, after the main window opens: the place to move the focus
     /// ([`Context::focus`]) or start a timer.
     fn start(&mut self, _cx: &mut Context<'_, Self::Message>) {}

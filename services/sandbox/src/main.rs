@@ -572,6 +572,15 @@ fn answered(r: granite::Result<()>) {
 }
 
 /// Whether `inner` is inside the folder at `outer` (both tidy absolute paths).
+/// Whether an app holding `grants` reaches the chosen file at its path with at least its
+/// rights: through a grant of that file, or of a folder it is in.
+fn holds(grants: &[Held], file: &Chosen) -> bool {
+    grants.iter().any(|g| {
+        (g.path == file.path || (g.folder && inside(&g.path, &file.path)))
+            && g.rights & file.rights == file.rights
+    })
+}
+
 fn inside(outer: &str, inner: &str) -> bool {
     if outer == "/" {
         return inner != "/";
@@ -1177,38 +1186,73 @@ impl Sandbox {
     }
 
     /// The user asked again for a file an app already has open (note 0025, Changes): launch
-    /// `at` is of an app running with the same arguments, choosing one file, which the running
-    /// app was launched with too, at the same path with at least these rights (whether as a
-    /// grant of its own or reached through one of its folders).
-    /// Then that app's window is brought forward instead of starting a second copy, the launch
-    /// goes (its capabilities closed), and the caller is answered with the running app, as if
-    /// just started. `None`, and nothing changed, if it isn't so or the app has no window.
+    /// `at` is of an app choosing one file, and a running copy of the same app shows it. Then
+    /// that window is brought forward instead of starting a second copy, the launch goes (its
+    /// capabilities closed), and the caller is answered with the running app, as if just
+    /// started. `None`, and nothing changed, if no running copy shows it.
+    ///
+    /// What a copy shows is what its windows say (`pbr.window.set_document`), believed only
+    /// for a file it holds with at least the rights asked for: an app can't claim a file it
+    /// can't open, to catch the user's opens. However it was started (Notepad from the start
+    /// menu, then Save as…). A copy that has never said what it shows is judged by what it was
+    /// launched with, as before: the same arguments, and the same file chosen.
     fn open_already(&mut self, at: usize) -> Option<(u32, Process)> {
         let launch = &self.launches[at];
         let [file] = launch.chosen.as_slice() else { return None };
         if file.folder {
             return None;
         }
-        let app = self.apps.iter().find(|a| {
-            a.name == launch.name
-                && a.args == launch.args
-                && a.windows.is_some()
-                && a.chosen.iter().any(|c| {
-                    !c.folder && c.path == file.path && c.rights & file.rights == file.rights
-                })
-        })?;
         let session = self.display.as_ref()?.duplicate(rights::SEND).ok()?;
         let mut client = display::Client::new(Endpoint(session));
         client.set_timeout_ms(DISPLAY_MS);
-        if let Err(e) = client.bring_forward(app.id) {
-            granite::println!(
-                "sandbox ({}): {} has {} open but can't be brought forward ({e}): another copy.",
-                self.user,
-                app.name,
-                file.path
-            );
-            return None;
+        let mut brought = None;
+        for app in &self.apps {
+            if app.name != launch.name || app.windows.is_none() || !holds(&app.grants, file) {
+                continue;
+            }
+            // (`Results` is the generated type of a call's several answers, by name.)
+            let asked = client.bring_document_forward(app.id, &file.path);
+            match asked.map(|r| (r.declared, r.brought)) {
+                Ok((true, true)) => brought = Some(app),
+                // It says what it shows, and it isn't this.
+                Ok((true, false)) => {}
+                // It has never said: what it was launched with is all there is to go on.
+                Ok((false, _)) => {
+                    let launched_with = app.args == launch.args
+                        && app.chosen.iter().any(|c| {
+                            !c.folder
+                                && c.path == file.path
+                                && c.rights & file.rights == file.rights
+                        });
+                    if launched_with {
+                        match client.bring_forward(app.id) {
+                            Ok(()) => brought = Some(app),
+                            Err(e) => granite::println!(
+                                "sandbox ({}): {} has {} open but can't be brought forward \
+                                 ({e}): another copy.",
+                                self.user,
+                                app.name,
+                                file.path
+                            ),
+                        }
+                    }
+                }
+                // The display server didn't answer in time: asking the other copies would
+                // only hold this program up longer. Another copy starts.
+                Err(e) => {
+                    granite::println!(
+                        "sandbox ({}): asking the display server about {}: {e}",
+                        self.user,
+                        file.path
+                    );
+                    return None;
+                }
+            }
+            if brought.is_some() {
+                break;
+            }
         }
+        let app = brought?;
         let theirs = app
             .process
             .0

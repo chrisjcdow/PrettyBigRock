@@ -867,6 +867,31 @@ fn the_title_says_untitled_or_the_file_and_the_bullet_for_unsaved_changes() {
     assert_eq!(h.app().title(), "letter.txt");
 }
 
+#[test]
+fn the_window_says_which_file_it_shows_as_that_changes() {
+    let document = |h: &Test| h.window(WindowId::MAIN).unwrap().document.clone();
+    let path = "/Volumes/usb/notes/todo.md";
+    let mut h = harness_scaled(Fake::with(path, b"# To do\n"), 1);
+    // A new document: none, said from the start (so what Notepad was launched with no longer
+    // counts).
+    assert_eq!(document(&h).as_deref(), Some(""));
+    // Saved as a new file.
+    h.type_text("a");
+    h.shortcut(ctrl('s'));
+    answer(&mut h, PickAnswer::Chosen(LETTER.into()));
+    assert_eq!(document(&h).as_deref(), Some(LETTER));
+    // Another file opened in the same window.
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen(path.into()));
+    assert_eq!(document(&h).as_deref(), Some(path));
+    // New: none again.
+    menu(&mut h, FILE, "New");
+    assert_eq!(document(&h).as_deref(), Some(""));
+    // And the file given at the start.
+    let h = harness_with_file(Fake::with(LETTER, b"hello"), LETTER);
+    assert_eq!(document(&h).as_deref(), Some(LETTER));
+}
+
 // ---- Asking before work is lost. ----
 
 #[test]
