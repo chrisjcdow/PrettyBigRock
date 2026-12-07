@@ -211,9 +211,16 @@ log kept on disk with kernel interface 1.5 (note 0032), being told instead of po
   with a flag of its own, given by a manifest key only system apps can hold; Print Screen
   saves the screens to `Pictures`. Screen recording too if it fits; otherwise screenshots
   alone, and recording waits for M15's media work.
+- Photo wallpapers (Chris, 7 December 2026), with screenshots, since both need a compressed
+  picture format (screenshots to save one, the wallpaper to read one): Chris's photo of Table
+  Mountain from Bloubergstrand as the release's wallpaper (his original file, licensed in
+  writing, for example CC BY-SA 4.0 with his name), filling any screen's shape by cropping.
+  A choice of wallpaper, in which **"Table Mountain at dusk" stays, drawn by code as it is
+  now**, in every release (note 0024, Changes).
 
 **Done when:** PrettyBigRock gets an address on your network and fetches a page from a web
-server, and a screenshot can be taken from the desktop and opened in Paint.
+server, a screenshot can be taken from the desktop and opened in Paint, and the desktop shows
+the photo wallpaper or, chosen instead, Table Mountain at dusk.
 
 ## M9: POSIX and ported software
 - Our C library, `posix_spawn`, and `fork` emulation.

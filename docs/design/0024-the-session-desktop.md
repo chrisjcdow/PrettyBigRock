@@ -338,6 +338,13 @@ The sandbox manager itself gets the session's display capability at its own role
 - Desktop icons for files and folders, not only apps.
 
 ## Changes
+- 7 December 2026, Chris's decision: **"Table Mountain at dusk" is kept for good.** The
+  wallpaper drawn by code since 1.3 is a piece of PrettyBigRock's history: every release keeps
+  it, drawn by code as it is now (not replaced by a picture of itself), and offers it as a
+  choice once there are others (M8 brings photo wallpapers, the first Chris's photo of Table
+  Mountain from Bloubergstrand). It is also kept as pictures, at 1920x1080 and 1024x768
+  (`tests/pictures/desktop/wallpaper-table-mountain-at-dusk-*.png`), which its test compares
+  the drawing with: a change to how it looks has to be deliberate.
 - 4 December 2026 (M7 stage 7, Chris's decision after Roxy): **the ready-made `owner` goes
   when replaced and unused.** Section 6a said the old user and their folder stay after Make my
   user, so on the ready-made disk the new administrator saw an empty `owner` beside them (an

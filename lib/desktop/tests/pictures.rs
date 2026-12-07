@@ -28,6 +28,17 @@ fn wallpaper_640x400() {
     wall(640, 400, 1).check("wallpaper-640x400");
 }
 
+/// "Table Mountain at dusk", drawn by code since PrettyBigRock 1.3, kept as a picture at the
+/// two screen sizes it is seen at most (Chris, 7 December 2026: a special piece of
+/// PrettyBigRock's history, to be kept both drawn and as a picture, and offered in every
+/// release, drawn as it is now, beside the photo wallpapers M8 brings). These pictures are its
+/// record: a change to the drawing that changes them must be deliberate.
+#[test]
+fn table_mountain_at_dusk_at_full_size() {
+    wall(1920, 1080, 1).check("wallpaper-table-mountain-at-dusk-1920x1080");
+    wall(1024, 768, 1).check("wallpaper-table-mountain-at-dusk-1024x768");
+}
+
 #[test]
 fn wallpaper_at_2x_is_the_same_picture_but_for_the_sea() {
     let big = wall(640, 400, 2);
