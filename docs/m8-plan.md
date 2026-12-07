@@ -174,10 +174,12 @@ Firefox and most Linux systems use: data, not code, refreshed with each release,
 DESIGN.md section 14 with its licence (MPL-2.0). Outside review of `lib/crypto` would be worth
 having before 2.0; any offer welcome.
 
-**Q5. IPv6.** The roadmap has IPv4 and IPv6 together. *Asking Chris:* does your home network
-(Roxy's) have IPv6 from your provider? *Recommend:* both from the start either way (QEMU's
-slirp offers IPv6 too), with SLAAC and router advertisements; DHCPv6 only when a network is
-found that needs it.
+**Q5. IPv6.** *Answered by Chris (7 December):* he has seen IPv6 on the home network but isn't
+sure the provider gives it; `ip -6 addr show enp2s0 scope global` on Roxy shows whether it has
+a global address (beginning `2` or `3`) as well as the local one (`fe80:`). *Recommend:* both
+from the start either way (QEMU's slirp offers IPv6 too), with SLAAC and router advertisements;
+DHCPv6 only when a network is found that needs it. Local IPv6 alone is worth having: it is how
+devices on a home network find each other.
 
 **Q6. The clock from the network.** Plain NTP is unauthenticated: anyone on the path can move
 the clock, and certificates' dates then lie. *Recommend:* NTP to the server DHCP names (or
@@ -212,12 +214,12 @@ back, installed from a file you choose (an update image on a stick); downloading
 GitHub needs TLS, HTTP, redirects and a place to publish, and is better as its own small step at
 M9's start, once the network has run on Roxy for a while.
 
-**Q11. The image writer: window or command line?** It runs on Harriet (Windows) and Impala
-(Linux), with no outside crates, so on Windows every system call is declared by hand. *Asking
-Chris*, recommending: a command-line program first (it lists removable drives, you type the
-number, it shows the drive's size and name and asks you to type `yes`), then a small window on
-Windows using its own controls once that works. Writing it as a PrettyBigRock app stays in
-"Beyond".
+**Q11. The image writer: window or command line?** *Answered by Chris (7 December):* a window
+is wanted, and a command-line program first is fine. It runs on Harriet (Windows) and Impala
+(Linux), with no outside crates, so on Windows every system call is declared by hand. So: the
+command line first (it lists removable drives, you type the number, it shows the drive's size
+and name and asks you to type `yes`), then a window on Windows using its own controls, within
+M8. Writing it as a PrettyBigRock app stays in "Beyond".
 
 **Q12. The release at the end of M8.** *Recommend:* `2.0.0-beta.1`, the first beta, because M8
 is where the system is first signed, can fall back from a bad update, and talks to the world: the
