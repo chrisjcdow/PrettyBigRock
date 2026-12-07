@@ -45,4 +45,7 @@ flexible enum PickerError {
     /// The sandbox manager couldn't record the grant (too many, or the app has gone), or the
     /// file couldn't be opened or made.
     Failed @4,
+    /// The file chosen to open is open already in another copy of this app, whose window was
+    /// brought forward instead: nothing is granted (note 0025, Changes).
+    OpenElsewhere @5,
 }

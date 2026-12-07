@@ -2999,7 +2999,31 @@ impl Run<'_> {
             ));
         }
         self.line(&format!("has {docs}/{copy} open already (app {app}): brought forward."))?;
-        self.close_app("Notepad", "notepad")?;
+        // A second Notepad, with the notes, then its Open… choosing the copy, which the first
+        // shows: the first comes forward, and the second keeps its notes (Roxy, visit 4: the
+        // copy opened twice).
+        self.chord(&["alt", "tab"])?;
+        self.view("Files focused", |v| v.window("Files").is_some_and(|w| w.is("focused")))?;
+        let launches = self.count(&as_app);
+        self.files_select(docs, saved)?;
+        self.chord(&["ret"])?;
+        self.lines(&as_app, launches + 1)?;
+        let second = app_after(&self.text(), &as_app)?;
+        if second == app {
+            return Err(format!("the notes came forward in app {app}, which shows the copy"));
+        }
+        self.app_picker(saved, &["ctrl", "o"], "opening the copy in the second Notepad")?;
+        self.pick_row(docs, copy)?;
+        self.line(&format!(
+            "picker: app {second} (notepad) chose {docs}/{copy}, open in another copy: brought \
+             forward."
+        ))?;
+        self.line("notepad: open elsewhere")?;
+        self.view("the copy's Notepad focused", |v| {
+            v.window(copy).is_some_and(|w| w.is("focused"))
+        })?;
+        self.close_app(saved, "notepad")?;
+        self.close_app(copy, "notepad")?;
         // The copy goes, so the steps after this see Documents as before.
         self.files_select(docs, copy)?;
         self.click_program_widget("files", "Files", "Delete")?;

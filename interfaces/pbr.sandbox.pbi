@@ -7,7 +7,7 @@
 /// (docs/design/0024-the-session-desktop.md, section 9): trusted apps (the shell, Terminal,
 /// Files) may do everything but `grant`; the desktop may launch, `cancel`, `list`, `details`,
 /// `stop` and `apps`; the permissions viewer may `list`, `details`, `grants`, `revoke` and
-/// `stop`; the file picker may `grant` and `details`. Anything else answers `NotAllowed`.
+/// `stop`; the file picker may `grant`, `details` and `bring_forward_open`. Anything else answers `NotAllowed`.
 interface pbr.sandbox version 1;
 
 /// What a capability may do (copied from `pbr.file` until interfaces can import each other;
@@ -143,6 +143,15 @@ struct Opener {
 /// has windows and isn't hidden, with the kinds of file it says it opens. (A compatible
 /// addition to version 1; `Available` couldn't grow without a new version.)
 @12 fn openers() -> (apps: list<Opener, 32>) error SandboxError;
+
+/// The user chose, in the picker, a file to open in app `app` (the picker only; note 0025,
+/// Changes): if another running copy of the same app shows that file (`pbr.window.set_document`)
+/// and holds it with at least `rights`, that copy's window is brought forward and `brought` is
+/// true; the picker then grants nothing, and tells the app the file is open elsewhere, so the
+/// same file isn't open twice. A copy that has never said what it shows counts if it was
+/// launched with that file. (A compatible addition to version 1.)
+@13 fn bring_forward_open(app: u32, path: string<1024>, rights: FileRights)
+        -> (brought: bool) error SandboxError;
 
 /// What can go wrong.
 flexible enum SandboxError {

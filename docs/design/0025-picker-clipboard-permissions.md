@@ -188,6 +188,15 @@ The rules are in note 0022, section 5; what they mean in the apps:
 - Previews of pictures in the picker.
 
 ## Changes
+- 7 December 2026 (M7 stage 7, Roxy visit 4), Chris's decision: **a file chosen to open isn't
+  opened twice.** Open… in one Notepad could choose a file another Notepad showed, and both had
+  it. Now, before granting a file chosen to open (not a folder, not a save), the picker asks the
+  sandbox manager (`pbr.sandbox`'s new `bring_forward_open`, the picker only) whether another
+  running copy of the same app shows it, by the same rules as `start`'s; if one does, that
+  window comes forward, nothing is granted, and the app is told `OpenElsewhere`
+  (`pbr.picker`'s new error): Notepad keeps its own file and says so. Two different apps on one
+  file, and changes made to a file under an app, are for the coming note on files that change
+  (versions, refused overwrites, durability; Chris, 7 December 2026).
 - 7 December 2026 (M7 stage 7, Roxy visit 3), Chris's decision: **an app says which file each
   window shows.** The 4 December change went by what an app was launched with, so a file
   Notepad made with Save as… opened a second Notepad, and after Open… in the same window the

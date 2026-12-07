@@ -131,6 +131,7 @@ mod program {
                     Err(why) => PickAnswer::Failed(why),
                 },
                 Err(PickError::Picker(PickerError::Cancelled)) => PickAnswer::Cancelled,
+                Err(PickError::Picker(PickerError::OpenElsewhere)) => PickAnswer::OpenElsewhere,
                 Err(e) => PickAnswer::Failed(format!("{e:?}")),
             })
         }

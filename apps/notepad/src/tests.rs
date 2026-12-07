@@ -892,6 +892,21 @@ fn the_window_says_which_file_it_shows_as_that_changes() {
     assert_eq!(document(&h).as_deref(), Some(LETTER));
 }
 
+/// Open… chose a file another Notepad shows: that one came forward (the sandbox manager's
+/// doing), and this one keeps its own file and says why nothing opened.
+#[test]
+fn a_file_open_in_another_notepad_is_not_opened_twice() {
+    let path = "/Volumes/PBR LOGS/start-0003.jsonl";
+    let mut h = harness_with_file(Fake::with(path, b"{}\n"), path);
+    h.app_mut().take_log();
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::OpenElsewhere);
+    assert_eq!(h.app().path(), Some(path));
+    assert_eq!(text(&h), "{}\n");
+    assert_eq!(h.app_mut().take_log(), ["open elsewhere"]);
+    assert!(status_bar(&h).contains("open in another Notepad window"));
+}
+
 // ---- Asking before work is lost. ----
 
 #[test]

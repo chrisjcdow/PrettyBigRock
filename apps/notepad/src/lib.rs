@@ -110,6 +110,9 @@ pub enum PickAnswer {
     Chosen(String),
     /// The user cancelled. Nothing to say about it.
     Cancelled,
+    /// The file chosen to open is open in another Notepad, which was brought forward instead
+    /// (note 0025, Changes): this one keeps what it shows.
+    OpenElsewhere,
     /// The picker couldn't answer, in words.
     Failed(String),
 }
@@ -667,6 +670,11 @@ impl<D: Disk> Notepad<D> {
                 }
             }
             (PickAnswer::Cancelled, _) | (PickAnswer::Chosen(_), None) => self.pending = None,
+            (PickAnswer::OpenElsewhere, _) => {
+                self.pending = None;
+                self.log.push(String::from("open elsewhere"));
+                self.set_status("That file is open in another Notepad window.", cx);
+            }
             (PickAnswer::Failed(why), what) => {
                 self.pending = None;
                 self.picker_failed(what.unwrap_or(Asked::Open), &why, cx);

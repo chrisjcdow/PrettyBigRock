@@ -414,8 +414,19 @@ mod program {
         fn finish(&mut self, conn: &mut Connection) {
             let Some(o) = self.open.take() else { return };
             let write = o.rt.app().request().write();
+            let opens_a_file = o.rt.app().request().opens_a_file();
             let (outcome, reply, name, app) = self.close(conn, o);
             match outcome {
+                // A file chosen to open that another copy of this app shows already: that copy
+                // comes forward, and nothing is granted (note 0025, Changes), so the same file
+                // isn't open twice.
+                Some(Outcome::Chosen(c)) if opens_a_file && self.open_elsewhere(app, &c, write) => {
+                    say!(
+                        "app {app} ({name}) chose {}, open in another copy: brought forward.",
+                        c.path
+                    );
+                    reply.err(PickerError::OpenElsewhere);
+                }
                 Some(Outcome::Chosen(c)) => match self.give(app, &c, write) {
                     Ok(node) => {
                         say!("app {app} ({name}) was given {}.", c.path);
@@ -437,6 +448,17 @@ mod program {
                     reply.err(PickerError::Cancelled);
                 }
             }
+        }
+
+        /// Whether another copy of `app`'s app shows the file chosen, and was brought forward
+        /// (`pbr.sandbox.bring_forward_open`). If the sandbox manager can't say, the file is
+        /// granted as usual.
+        fn open_elsewhere(&mut self, app: u32, c: &Choice, write: bool) -> bool {
+            let mut rights = FileRights::READ.0;
+            if write {
+                rights |= FileRights::WRITE.0;
+            }
+            self.sandbox.bring_forward_open(app, &c.path, GrantRights(rights)).unwrap_or(false)
         }
 
         /// Opens (or makes) what was chosen and has the sandbox manager grant it: the app's

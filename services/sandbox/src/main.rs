@@ -169,6 +169,7 @@ mod op {
     pub const GRANT: u32 = 10;
     pub const APPS: u32 = 11;
     pub const OPENERS: u32 = 12;
+    pub const BRING_FORWARD_OPEN: u32 = 13;
 }
 
 /// Whether a holder of `kind` may call operation `op` (note 0024, section 9).
@@ -180,7 +181,7 @@ fn allowed(kind: u64, op: u32) -> bool {
             matches!(op, PREPARE | CHOOSE | START | CANCEL | LIST | DETAILS | STOP | APPS)
         }
         badge::VIEWER => matches!(op, LIST | DETAILS | GRANTS | REVOKE | STOP),
-        badge::PICKER => matches!(op, GRANT | DETAILS),
+        badge::PICKER => matches!(op, GRANT | DETAILS | BRING_FORWARD_OPEN),
         _ => false,
     }
 }
@@ -1202,43 +1203,75 @@ impl Sandbox {
         if file.folder {
             return None;
         }
+        let file = file.clone();
+        let (name, args) = (launch.name.clone(), launch.args.clone());
+        let id = self.bring_forward_showing(&name, &file, None, Some(&args))?;
+        let app = self.apps.iter().find(|a| a.id == id)?;
+        let theirs = app
+            .process
+            .0
+            .duplicate(rights::INSPECT | rights::WATCH | rights::TRANSFER | rights::DUPLICATE)
+            .ok()?;
+        granite::println!(
+            "sandbox ({}): {name} has {} open already (app {id}): brought forward.",
+            self.user,
+            file.path
+        );
+        self.launches.remove(at);
+        Some((id, Process(theirs)))
+    }
+
+    /// Brings forward the window of a running copy of app `name` that shows `file`, other than
+    /// app `except`; its number, or `None` if there is none (see [`Sandbox::open_already`] for
+    /// what counts). A copy that has never said what it shows counts if it was launched with
+    /// the file, and, when `launch_args` is given, with those arguments.
+    fn bring_forward_showing(
+        &self,
+        name: &str,
+        file: &Chosen,
+        except: Option<u32>,
+        launch_args: Option<&str>,
+    ) -> Option<u32> {
         let session = self.display.as_ref()?.duplicate(rights::SEND).ok()?;
         let mut client = display::Client::new(Endpoint(session));
         client.set_timeout_ms(DISPLAY_MS);
-        let mut brought = None;
         for app in &self.apps {
-            if app.name != launch.name || app.windows.is_none() || !holds(&app.grants, file) {
+            if app.name != name
+                || Some(app.id) == except
+                || app.windows.is_none()
+                || !holds(&app.grants, file)
+            {
                 continue;
             }
             // (`Results` is the generated type of a call's several answers, by name.)
             let asked = client.bring_document_forward(app.id, &file.path);
             match asked.map(|r| (r.declared, r.brought)) {
-                Ok((true, true)) => brought = Some(app),
+                Ok((true, true)) => return Some(app.id),
                 // It says what it shows, and it isn't this.
                 Ok((true, false)) => {}
                 // It has never said: what it was launched with is all there is to go on.
                 Ok((false, _)) => {
-                    let launched_with = app.args == launch.args
+                    let launched_with = launch_args.is_none_or(|a| app.args == a)
                         && app.chosen.iter().any(|c| {
                             !c.folder
                                 && c.path == file.path
                                 && c.rights & file.rights == file.rights
                         });
-                    if launched_with {
-                        match client.bring_forward(app.id) {
-                            Ok(()) => brought = Some(app),
-                            Err(e) => granite::println!(
-                                "sandbox ({}): {} has {} open but can't be brought forward \
-                                 ({e}): another copy.",
-                                self.user,
-                                app.name,
-                                file.path
-                            ),
-                        }
+                    if !launched_with {
+                        continue;
+                    }
+                    match client.bring_forward(app.id) {
+                        Ok(()) => return Some(app.id),
+                        Err(e) => granite::println!(
+                            "sandbox ({}): {} has {} open but can't be brought forward ({e}).",
+                            self.user,
+                            app.name,
+                            file.path
+                        ),
                     }
                 }
                 // The display server didn't answer in time: asking the other copies would
-                // only hold this program up longer. Another copy starts.
+                // only hold this program up longer.
                 Err(e) => {
                     granite::println!(
                         "sandbox ({}): asking the display server about {}: {e}",
@@ -1248,26 +1281,24 @@ impl Sandbox {
                     return None;
                 }
             }
-            if brought.is_some() {
-                break;
-            }
         }
-        let app = brought?;
-        let theirs = app
-            .process
-            .0
-            .duplicate(rights::INSPECT | rights::WATCH | rights::TRANSFER | rights::DUPLICATE)
-            .ok()?;
+        None
+    }
+
+    /// `bring_forward_open` (the picker): the user chose `path` to open in app `app`.
+    fn bring_forward_open(&self, app: u32, path: &str, rights: u32) -> Result<bool, SandboxError> {
+        let asking = self.apps.iter().find(|a| a.id == app).ok_or(SandboxError::NotFound)?;
+        let file = Chosen { path: String::from(path), folder: false, rights };
+        let Some(id) = self.bring_forward_showing(&asking.name, &file, Some(app), None) else {
+            return Ok(false);
+        };
         granite::println!(
-            "sandbox ({}): {} has {} open already (app {}): brought forward.",
+            "sandbox ({}): {} chose {path} to open in app {app}, but app {id} has it open: \
+             brought forward.",
             self.user,
-            app.name,
-            file.path,
-            app.id
+            asking.name
         );
-        let id = app.id;
-        self.launches.remove(at);
-        Some((id, Process(theirs)))
+        Ok(true)
     }
 
     /// Starts a prepared launch: steps 3 to 6.
@@ -1844,5 +1875,21 @@ impl sandbox::Server for Sandbox {
             return answered(reply.err(SandboxError::NotAllowed));
         }
         answered(reply.ok(&Sandbox::openers(self)));
+    }
+
+    fn bring_forward_open(
+        &mut self,
+        app: u32,
+        path: String,
+        rights: FileRights,
+        reply: sandbox::bring_forward_open::Reply,
+    ) {
+        if !may(reply.badge(), op::BRING_FORWARD_OPEN) {
+            return answered(reply.err(SandboxError::NotAllowed));
+        }
+        answered(match Sandbox::bring_forward_open(self, app, &path, rights.0) {
+            Ok(brought) => reply.ok(brought),
+            Err(e) => reply.err(e),
+        });
     }
 }

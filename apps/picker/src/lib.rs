@@ -117,6 +117,13 @@ impl Request {
         Some(format!("{} will be able to change {what}.", self.app))
     }
 
+    /// Whether the app asked to open a file (not a folder, and not to save): a choice the
+    /// sandbox manager may answer by bringing forward a copy of the app that shows it already
+    /// (note 0025, Changes).
+    pub fn opens_a_file(&self) -> bool {
+        matches!(self.ask, Ask::Open { folder: false, .. })
+    }
+
     /// The rights the app is to be given (note 0025, section 1): read, and write if it asked
     /// to change what is chosen, or to save.
     pub fn write(&self) -> bool {
