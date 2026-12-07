@@ -4,7 +4,17 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 4 December 2026 (M7 stage 7 under way). Earlier, 3 December 2026 (M7, Roxy visit 2). Earlier, 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
+Updated 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
+GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2
+release for real PCs, tried on Roxy in five visits. **Now**: M8 (networking; docs/ROADMAP.md)
+starts on a branch `m8`, with its notes first: note 0035 (files that change) is accepted and
+comes early in the milestone; the rest (virtio-net and the RTL8168, the network stack,
+screenshots and photo wallpapers, our own image writer, the time zone database and MIME
+types, fuzzing and signed releases from note 0033) need notes drafted and walked through with
+Chris. Small things left from M7, for M8's first stage: give log records their real level
+(every record is "info" now, even a failure); the serial-cable checks when the cable comes;
+a backtrace of GitHub's QEMU SIGSEGV if it happens again (Stress keeps cores now); the logo,
+after Chris's feedback on the sketches. Earlier, 4 December 2026 (M7 stage 7 under way). Earlier, 3 December 2026 (M7, Roxy visit 2). Earlier, 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)
 after Chris's first try on Harriet lost a file kept in memory. CI passed; Stress (5 runs × 6
@@ -300,12 +310,19 @@ for the line in the new zone) and 1 QEMU 8.2.2 SIGSEGV (GitHub's QEMU, as since 
 confirmation run (47476160766, 24 boots of each kind) on `86e3549` **passed**. Stress for
 stage 7 is done.
 
-**Next in stage 7**: the bounds review (rule 14) over the existing code; README, ROADMAP,
-DESIGN.md and every M7 note marked built; `lib/manifest`'s `VERSION` to `2.0.0-alpha.2`; the
-release (note 0031, section 6), after visit 3 and on Chris's go-ahead. The serial-cable visits
-(the microcode update, KPTI's cost, COM2's log, the ACPI summary against Linux's, PS/2 through
-AML, the power button, the AHCI ports, the EHCI hand-over, the rate-matching hubs) when the
-cable comes; a log copied off the stick (`System/logs`) can stand in for some of them.
+**The release, 7 December**: a release build of `ade2cf9` booted every configuration twice
+(the self-test and desktop boots), which found two races fixed first: on ARM64 the storage
+service could look for disks before the AHCI controller had started (`814e274`), and the
+desktop test compared the desktop before the taskbar was drawn (`ade2cf9`). CI passed on
+`ade2cf9` (47835608232). Chris approved the notes and README (SATA tested in QEMU only;
+Rufus 4.16 recommended, with Rufus 3.1's failure noted) and the release was published as a
+pre-release: https://github.com/chrisjcdow/PrettyBigRock/releases/tag/v2.0.0-alpha.2, with
+the launcher zip, the stick zip, both images and `SHA256SUMS` (staged in
+`build/release/v2.0.0-alpha.2/` on Impala). **Stage 7 and M7 are done.**
+Left for when the serial cable comes (note 0031, section 4): the microcode update, KPTI's
+cost, COM2's log, the ACPI summary against Linux's, PS/2 through AML, the power button, the
+AHCI ports, the EHCI hand-over, the rate-matching hubs; a log copied off the stick's PBR LOGS
+partition can stand in for some of them.
 
 **Roxy, visit 2, as planned** (Roxy's own drives disconnected; images in
 `build/release/roxy-stick-visit2.zip` on Impala, release builds of `37cbb9c` with Intel's
@@ -582,9 +599,11 @@ Note 0025's and 0026's Changes list everything settled.
   untested.
 
 ## Published (GitHub)
-- Repo: https://github.com/chrisjcdow/PrettyBigRock. main and `m5` at `9345496`; `m6` ahead
-  (stages 8 and 9a, the PS/2 fix).
-- Releases: `fynbos-1.0`, `v1.1`, `v1.2`, `v1.3`. M6 ends with `2.0.0-alpha.1`.
+- Repo: https://github.com/chrisjcdow/PrettyBigRock. `main` and `m7` at the M7 completion
+  commit (7 December 2026).
+- Releases: `fynbos-1.0`, `v1.1`, `v1.2`, `v1.3`, `v2.0.0-alpha.1` (M6), `v2.0.0-alpha.2`
+  (M7, 7 December 2026). Whether M8 ends with
+  `2.0.0-alpha.3` or the first beta (ROADMAP.md, "Releases") is for Chris to decide.
 
 ## Open questions
 - **App names**: keep the generic names unless Chris strongly approves a change; names must

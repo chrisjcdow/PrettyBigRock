@@ -1755,3 +1755,30 @@ place and time kept (his choice), under CC BY-SA 4.0, credited to Christopher Ca
 `art/wallpapers/README.md` records the moment. The same day he decided that the drawn "Table
 Mountain at dusk", from 1.3, stays in every release, drawn by code (note 0024, Changes).
 
+
+### 7 December: visits 4 and 5, and the release
+
+Visit 4's stick wouldn't write: Rufus 3.1 stopped at 13.5% with a write error, through a USB
+hub. Wiping the stick with diskpart's `clean all`, plugging it in directly and Rufus 4.16 wrote
+it; later, Rufus 4.16 wrote through the adapter too, so the release recommends 4.16 and only notes
+3.1's failure. Our own image writer joins M8. On Roxy: one UEFI entry now, Notepad scrolls,
+Terminal reflows. Two findings. Notepad started from the menu and then Open… could show a file
+another Notepad already showed: the picker now asks the sandbox manager first
+(`pbr.sandbox.bring_forward_open`, note 0025, Changes), and the other window comes forward
+instead ("That file is open in another Notepad window."). And a Terminal scrolled back jumped
+to the prompt on a resize; it now keeps the same text at the top. Chris's questions about two
+people changing one file led to note 0035 (files that change: versions, refused overwrites,
+watching, durability defined, and later snapshots and shared editing), accepted for M8. Visit
+4's log also showed Files logging its folder 1,911 times: PBR LOGS' growing log changed the
+folder, which Files logged, which grew the log. Files now logs names and kinds only (note 0034,
+Changes: a watcher never logs routine refreshes).
+
+Visit 5 (BIOS only) passed every check. The release build's boots then found two races, both
+fixed before the release: ARM64's storage service could look for disks before the AHCI
+controller had started (it now waits for controllers still starting), and the desktop test
+could compare the desktop before the taskbar was drawn. CI passed on `ade2cf9`. Chris asked
+that the notes not claim SATA works on real hardware (it's tested in QEMU only), approved them,
+and `2.0.0-alpha.2`, "real computers", was published as a pre-release: the first
+PrettyBigRock 2 that starts on a real PC from a USB stick, with a USB keyboard and mouse and
+its files on the stick. `m7` was merged into `main`; M7 is done, and M8 (networking) is next,
+starting with its notes.

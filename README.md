@@ -11,9 +11,10 @@ This repository holds two generations:
 - **PrettyBigRock 2** (everything else): a new design, meant to grow into an operating system
   you'd actually use, on real computers. It's a 64-bit microkernel written in Rust, for x86-64
   and ARM64 (including the Raspberry Pi 5), where every app and every driver runs in its own
-  sandbox. Its first alpha, **2.0.0-alpha.1**, does what 1.3 does, with a desktop, files,
-  users and the 1.x apps rewritten, every app sandboxed; it runs in QEMU, and real computers
-  come next. The design is in [docs/DESIGN.md](docs/DESIGN.md), the plan is in
+  sandbox. Its first alpha, **2.0.0-alpha.1**, did what 1.3 does, with a desktop, files,
+  users and the 1.x apps rewritten, every app sandboxed, in QEMU. The second,
+  **2.0.0-alpha.2**, starts on real PCs from a USB stick, with USB keyboards, mice and storage,
+  its own ACPI interpreter, and a log kept on the stick; networking comes next. The design is in [docs/DESIGN.md](docs/DESIGN.md), the plan is in
   [docs/ROADMAP.md](docs/ROADMAP.md), and the detailed design notes are in
   [docs/design/](docs/design/).
 

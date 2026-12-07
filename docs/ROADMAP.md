@@ -181,22 +181,22 @@ it, and without M8's network stack nothing could use or test it. Plan: `docs/m7-
 **Done when:** PrettyBigRock boots on Roxy from a USB stick, without touching Roxy's own disks,
 and runs the desktop with a USB keyboard and mouse.
 
-Progress (stages in note 0031, section 5): stage 1a (the stick image, Roxy's first start)
-done 26 November 2026; stage 1b (kernel interface 1.4: KPTI, MDS and L1TF, microcode, shared
-lines, the boot partition, `console=`, the lock-order checker) done 27 November; stage 2
-(ACPI: our own AML interpreter, the ACPI service, legacy devices and power off through it, the
-power button) done 28 November (CI and Stress passed); stage 3 (AHCI, `pbr.devices` version 2,
-which disks are written, the foreign disk test) done 28 November (CI passed); stage 4 (USB:
-`lib/usb`, the EHCI driver, hubs, `pbr.usb`, class drivers coming and going and `reconnect`,
-wired lines) and stage 5 (USB keyboards, mice and tablets: `lib/hid`, `usb-hid`, the Roxy-like
-desktop on USB input only) done 30 November (Stress passed but for QEMU's own crash); stage 6
-(USB storage, disks that come and go, the system volume from the boot disk, the live
-`/Volumes`, the Roxy-like configuration starting from its stick) done 30 November (CI and Stress passed).
-Roxy's visit 2 (1 to 4 December): **the "done when" is met**: the desktop runs on Roxy from
-the stick, with its files on the stick and a USB keyboard and mouse, through UEFI and through
-the BIOS (the BIOS restart loop fixed: the loader now maps 4 GiB). Stage 7 (the review, the
-log kept on disk with kernel interface 1.5 (note 0032), being told instead of polling (note
-0034), the bounds review, then the docs, the release and Stress) under way from 4 December.
+**Status: done** (7 December 2026), released as `2.0.0-alpha.2`, "real computers", the first
+PrettyBigRock 2 release that starts on a real PC. Built on branch `m7` in the stages of note
+0031, section 5: the stick image; kernel interface 1.4 (KPTI, MDS and L1TF, microcode, shared
+interrupt lines, the boot partition, `console=`, the lock-order checker); ACPI (our own AML
+interpreter, the ACPI service, power off and the power button through it); AHCI and which disks
+are written; USB (EHCI, hubs, `pbr.usb`, devices that come and go); USB keyboards, mice and
+tablets; USB storage, the system volume on the stick and the live `/Volumes`; and stage 7: the
+capability review, the log kept on disk (kernel interface 1.5, note 0032), being told instead of
+polling (note 0034), rules 11 to 16 (note 0033), the bounds review, and the release. Chris tried
+it on Roxy in five visits from 26 November to 7 December: the desktop runs from the stick,
+through UEFI and through the BIOS, with its files on the stick and a USB keyboard and mouse,
+and Roxy's own disks untouched; every finding was fixed and tried again. All four
+configurations pass the self-test and desktop boots, CI passed on the released code
+(`ade2cf9`), and Stress passed in stage 7 (120 boots of each kind on every configuration).
+SATA (AHCI) is so far tested in QEMU only. The serial-cable checks (note 0031, section 4) wait
+for the cable.
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
