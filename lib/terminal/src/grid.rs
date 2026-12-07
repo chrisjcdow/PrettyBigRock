@@ -56,12 +56,26 @@ impl Changes {
     }
 }
 
+/// A row kept above the screen: its characters, and whether it ran on into the next row.
+#[derive(Clone, Debug)]
+struct Kept {
+    /// Without trailing spaces, unless it runs on (then its spaces are part of the line).
+    cells: Vec<char>,
+    runs_on: bool,
+}
+
 /// A screen of text: `columns` by `rows` characters, and where the next character goes.
 #[derive(Clone, Debug)]
 pub struct Grid {
     columns: usize,
     rows: usize,
     cells: Vec<char>,
+    /// For each row, whether it *runs on* into the next: its text reached the right edge and
+    /// carried on below, with no newline between. Together those rows are one line of text,
+    /// so a screen of another size can join them up and wrap them again at its own width
+    /// ([`Grid::carry_from`]), the way most terminals do it ("reflow"). A row ended by a
+    /// newline, or never written past its edge, doesn't run on.
+    runs_on: Vec<bool>,
     /// Where the next character goes. `col` can be `columns`: the row is full, and the next
     /// character starts a new row. (Waiting to wrap until a character arrives, instead of
     /// wrapping at once, means a line of exactly `columns` characters followed by a newline
@@ -71,9 +85,9 @@ pub struct Grid {
     dirty: Vec<bool>,
     scrolled: usize,
     /// Rows that scrolled off the top, oldest first, when scrollback is on (see
-    /// [`Grid::set_scrollback`]). Each is kept without its trailing spaces, so a mostly empty
-    /// screen costs little; a column past a row's end is a space.
-    history: VecDeque<Vec<char>>,
+    /// [`Grid::set_scrollback`]). Each is kept without its trailing spaces (unless it runs
+    /// on), so a mostly empty screen costs little; a column past a row's end is a space.
+    history: VecDeque<Kept>,
     /// How many rows `history` may hold: 0 keeps none (the console's way).
     history_limit: usize,
     /// A number that changes whenever rows move or are wiped: every row that scrolls off the
@@ -95,6 +109,7 @@ impl Grid {
             columns,
             rows,
             cells: vec![' '; cells],
+            runs_on: vec![false; rows],
             col: 0,
             row: 0,
             // Everything is new to a console that has not drawn it yet.
@@ -133,7 +148,7 @@ impl Grid {
         let at = (self.history.len() + row).checked_sub(back);
         match at {
             Some(at) if at < self.history.len() => {
-                self.history[at].get(col).copied().unwrap_or(' ')
+                self.history[at].cells.get(col).copied().unwrap_or(' ')
             }
             Some(at) => self.cell(col, at - self.history.len()),
             None => ' ',
@@ -159,68 +174,110 @@ impl Grid {
             return;
         }
         let cells = &self.cells[row * self.columns..(row + 1) * self.columns];
-        let used = cells.iter().rposition(|c| *c != ' ').map_or(0, |last| last + 1);
-        self.history.push_back(cells[..used].to_vec());
+        let runs_on = self.runs_on[row];
+        let used = if runs_on { cells.len() } else { trimmed_len(cells) };
+        self.history.push_back(Kept { cells: cells[..used].to_vec(), runs_on });
         self.trim_history();
     }
 
-    /// Carries over what `old`, the screen this one replaces, showed and kept: its text goes
-    /// onto this screen from the top, down to the row the cursor is on, and the cursor goes
-    /// where it was in that text, so a window that changes size keeps showing what it showed.
-    /// A row wider than this screen is split over as many rows as it needs. What doesn't fit
-    /// goes into the rows kept above the screen (its oldest rows first), after those `old`
-    /// had kept, which keep their own width; without scrollback it is dropped. Blank rows
-    /// below both the text and the cursor are not carried.
+    /// Carries over what `old`, the screen this one replaces, showed and kept, so a window
+    /// that changes size keeps showing what it showed. Rows that ran on into the next are
+    /// joined up into the lines they were, and every line is wrapped again at this screen's
+    /// width: a line split over two rows on a narrow screen is one row again on a wide one.
+    /// That goes for the rows kept above the screen too. The text goes onto this screen from
+    /// the top, down to the row the cursor is on, and the cursor goes where it was in that
+    /// text; what doesn't fit goes into the rows kept above the screen (without scrollback it
+    /// is dropped). Blank rows below both the text and the cursor are not carried.
     pub fn carry_from(&mut self, mut old: Grid) {
         let width = self.columns;
         let (old_col, old_row) = (old.col, old.row);
+        // `rchunks` counts rows from the bottom, so the last used row is `rows - position`.
         let used = old.cells.rchunks(old.columns).position(|row| row.iter().any(|c| *c != ' '));
-        // `rchunks` counts rows from the bottom, so the last used row is `rows - 1 - position`.
         let used = used.map_or(0, |p| old.rows - p);
-        // The cursor's own row comes too when something is on it before the cursor.
-        let carried = used.max(old_row + usize::from(old_col > 0));
-        let mut lines: Vec<Vec<char>> = Vec::new();
-        // Where the cursor goes, as (column, index into `lines`), when its row is carried.
+        // The cursor's own row comes too when something is on it before the cursor, or the
+        // row above runs on into it (the cursor is then still on that line).
+        let joined_above = old_row > 0 && old.runs_on[old_row - 1];
+        let carried = used.max(old_row + usize::from(old_col > 0 || joined_above));
+
+        // 1. The lines, as they were written: kept rows, then the screen's, each joined to
+        // the row before when that one ran on into it.
+        let mut lines = Lines::default();
+        for kept in core::mem::take(&mut old.history) {
+            lines.add(kept.cells, kept.runs_on);
+        }
+        // Where the cursor is: (which line, how far along it).
         let mut cursor = None;
         for row in 0..carried {
             let cells = old.row(row);
+            let runs_on = old.runs_on[row];
             let mut text =
-                cells[..cells.iter().rposition(|c| *c != ' ').map_or(0, |l| l + 1)].to_vec();
-            if row == old_row && old_col > 0 {
+                if runs_on { cells.to_vec() } else { cells[..trimmed_len(cells)].to_vec() };
+            if row == old_row {
                 // The cursor may be past the text (after spaces written): keep those spaces.
                 if text.len() < old_col {
                     text.resize(old_col, ' ');
                 }
+                cursor = Some(lines.place(old_col));
+            }
+            lines.add(text, runs_on);
+        }
+
+        // 2. Each line wrapped at this screen's width: every piece but its last runs on.
+        let mut rows: Vec<(&[char], bool)> = Vec::new();
+        let mut cursor_at = None;
+        for (i, line) in lines.lines.iter().enumerate() {
+            let first = rows.len();
+            if line.is_empty() {
+                rows.push((&[], false));
+            } else {
+                let pieces = line.len().div_ceil(width);
+                rows.extend(line.chunks(width).enumerate().map(|(n, p)| (p, n + 1 < pieces)));
+            }
+            if let Some((_, along)) = cursor.filter(|(at, _)| *at == i) {
                 // A cursor at the end of a full piece waits there to wrap, as on any row.
-                let (piece, col) = match (old_col / width, old_col % width) {
-                    (piece, 0) => (piece - 1, width),
+                let (piece, col) = match (along / width, along % width) {
+                    (piece, 0) if piece > 0 => (piece - 1, width),
                     at => at,
                 };
-                cursor = Some((col, lines.len() + piece));
+                cursor_at = Some((col, first + piece));
             }
-            if text.is_empty() {
-                lines.push(Vec::new());
-            }
-            lines.extend(text.chunks(width).map(<[char]>::to_vec));
         }
         // Otherwise the cursor starts the row after the carried text.
-        let (cursor_col, cursor_line) = cursor.unwrap_or((0, lines.len()));
-        // Rows that don't fit, from the top, so the cursor's row is on the screen.
-        let over = (cursor_line + 1).saturating_sub(self.rows);
-        self.history = core::mem::take(&mut old.history);
-        for line in &lines[..over] {
-            if self.history_limit > 0 {
-                self.history.push_back(line.clone());
+        let (cursor_col, cursor_row) = cursor_at.unwrap_or((0, rows.len()));
+
+        // 3. Rows that don't fit go above the screen, from the top, so that the cursor's row
+        // is on it.
+        let over = (cursor_row + 1).saturating_sub(self.rows);
+        self.history.clear();
+        if self.history_limit > 0 {
+            // Only the newest `history_limit` of them are kept anyway.
+            let from = over.saturating_sub(self.history_limit);
+            for (cells, runs_on) in &rows[from..over] {
+                let used = if *runs_on { cells.len() } else { trimmed_len(cells) };
+                self.history.push_back(Kept { cells: cells[..used].to_vec(), runs_on: *runs_on });
             }
         }
-        self.trim_history();
-        for (row, line) in lines[over..].iter().take(self.rows).enumerate() {
-            for (col, c) in line.iter().enumerate() {
+        for (row, (cells, runs_on)) in rows[over..].iter().take(self.rows).enumerate() {
+            for (col, c) in cells.iter().enumerate() {
                 self.put_at(col, row, *c);
             }
+            self.runs_on[row] = *runs_on;
         }
-        self.set_cursor(cursor_col, cursor_line - over);
+        self.set_cursor(cursor_col, cursor_row - over);
         self.moves = self.moves.wrapping_add(1);
+    }
+
+    /// Says whether `row` runs on into the next (see the field's note), for text put on the
+    /// grid with [`Grid::put_at`]: the line editor's view paints a long line that way.
+    pub fn set_runs_on(&mut self, row: usize, runs_on: bool) {
+        if let Some(r) = self.runs_on.get_mut(row) {
+            *r = runs_on;
+        }
+    }
+
+    /// Whether `row` runs on into the next (`false` outside the grid).
+    pub fn runs_on(&self, row: usize) -> bool {
+        self.runs_on.get(row).copied().unwrap_or(false)
     }
 
     /// Characters across.
@@ -280,6 +337,8 @@ impl Grid {
     /// (scrolling if that is past the bottom), as writing another character would.
     pub fn wrap_pending(&mut self) {
         if self.col >= self.columns {
+            // The text goes on below without a newline: this row runs on.
+            self.runs_on[self.row] = true;
             self.newline();
         }
     }
@@ -305,7 +364,11 @@ impl Grid {
     pub fn write_str(&mut self, text: &str) {
         for c in text.chars() {
             match c {
-                '\n' => self.newline(),
+                '\n' => {
+                    // The line ends here, whatever this row held before.
+                    self.runs_on[self.row] = false;
+                    self.newline();
+                }
                 '\r' => self.col = 0,
                 '\t' => {
                     let stop = ((self.col / TAB_STOP + 1) * TAB_STOP).min(self.columns);
@@ -338,6 +401,8 @@ impl Grid {
         let keep = (self.rows - n) * self.columns;
         self.cells.copy_within(n * self.columns.., 0);
         self.cells[keep..].fill(' ');
+        self.runs_on.copy_within(n.., 0);
+        self.runs_on[self.rows - n..].fill(false);
         // A row that was waiting to be redrawn still is, in its new place.
         self.dirty.copy_within(n.., 0);
         self.dirty[self.rows - n..].fill(true);
@@ -348,6 +413,7 @@ impl Grid {
     /// left.
     pub fn clear(&mut self) {
         self.cells.fill(' ');
+        self.runs_on.fill(false);
         // Clearing is asked for, so what had scrolled away goes too.
         self.history.clear();
         self.moves = self.moves.wrapping_add(1);
@@ -368,6 +434,39 @@ impl Grid {
     pub fn take_changes(&mut self) -> Changes {
         let dirty = core::mem::replace(&mut self.dirty, vec![false; self.rows]);
         Changes { scrolled: core::mem::take(&mut self.scrolled), dirty }
+    }
+}
+
+/// How many of `cells` there are up to the last that isn't a space.
+fn trimmed_len(cells: &[char]) -> usize {
+    cells.iter().rposition(|c| *c != ' ').map_or(0, |last| last + 1)
+}
+
+/// Lines of text being put back together from rows, for [`Grid::carry_from`]. (`Default`
+/// makes an empty one: `#[derive]` asks the compiler to write that for us.)
+#[derive(Default)]
+struct Lines {
+    lines: Vec<Vec<char>>,
+    /// Whether the last row added runs on, so that the next one belongs to the same line.
+    open: bool,
+}
+
+impl Lines {
+    /// Adds a row's text: to the last line if the row before ran on into it, or as a new line.
+    fn add(&mut self, text: Vec<char>, runs_on: bool) {
+        match self.lines.last_mut() {
+            Some(last) if self.open => last.extend(text),
+            _ => self.lines.push(text),
+        }
+        self.open = runs_on;
+    }
+
+    /// Where column `col` of the row to be added next will be: (which line, how far along).
+    fn place(&self, col: usize) -> (usize, usize) {
+        match self.lines.last() {
+            Some(last) if self.open => (self.lines.len() - 1, last.len() + col),
+            _ => (self.lines.len(), col),
+        }
     }
 }
 
@@ -680,8 +779,9 @@ mod tests {
         old.write_str("abcdefgh\nxy");
         let mut new = grid(4, 5);
         new.carry_from(old);
-        assert_eq!(shown(&new), ["abcd", "ef  ", "gh  ", "xy  ", "    "]);
-        assert_eq!(new.cursor(), (2, 3));
+        // "abcdefgh" was one line, wrapped at 6: at 4 it is wrapped at 4.
+        assert_eq!(shown(&new), ["abcd", "efgh", "xy  ", "    ", "    "]);
+        assert_eq!(new.cursor(), (2, 2));
         // A cursor waiting at the end of a full row still waits there on the new one.
         let mut old = grid(4, 2);
         old.write_str("abcd");
@@ -698,6 +798,110 @@ mod tests {
         let mut new = grid(8, 2);
         new.carry_from(old);
         assert_eq!(new.cursor(), (4, 0));
+    }
+
+    #[test]
+    fn a_wrapped_line_is_one_row_again_on_a_wider_screen() {
+        let mut old = grid(10, 4);
+        old.set_scrollback(10);
+        old.write_str("hello wide world\nnext\n> ");
+        assert!(old.runs_on(0) && !old.runs_on(1) && !old.runs_on(2));
+        let mut narrow = grid(5, 4);
+        narrow.set_scrollback(10);
+        narrow.carry_from(old);
+        // Six rows now, and the cursor's (the last) must be on the screen: two go above.
+        assert_eq!(kept(&narrow, 5), ["hello", " wide"]);
+        assert_eq!(shown(&narrow), [" worl", "d    ", "next ", ">    "]);
+        assert_eq!(narrow.cursor(), (2, 3));
+        let mut wide = grid(20, 4);
+        wide.set_scrollback(10);
+        wide.carry_from(narrow);
+        assert_eq!(wide.scrollback_len(), 0);
+        assert_eq!(
+            shown(&wide),
+            [
+                "hello wide world    ",
+                "next                ",
+                ">                   ",
+                "                    "
+            ]
+        );
+        assert_eq!(wide.cursor(), (2, 2));
+        // Spaces at the edge of a row that runs on are part of the line.
+        let mut old = grid(4, 3);
+        old.write_str("ab  cd");
+        let mut wide = grid(8, 2);
+        wide.carry_from(old);
+        assert_eq!(shown(&wide), ["ab  cd  ", "        "]);
+    }
+
+    #[test]
+    fn newlines_are_never_joined_and_a_waiting_cursor_stays_on_its_line() {
+        // A row exactly full, then a newline: two lines, not one.
+        let mut old = grid(4, 3);
+        old.write_str("abcd\nef");
+        assert!(!old.runs_on(0));
+        let mut wide = grid(8, 3);
+        wide.carry_from(old);
+        assert_eq!(shown(&wide), ["abcd    ", "ef      ", "        "]);
+        // Text that filled a row and then had the line editor start at the next row's first
+        // column (`wrap_pending`): the editor's prompt is on the same line, so a wider screen
+        // puts the cursor straight after the text.
+        let mut old = grid(4, 3);
+        old.write_str("abcd");
+        old.wrap_pending();
+        assert_eq!(old.cursor(), (0, 1));
+        let mut wide = grid(8, 3);
+        wide.carry_from(old);
+        assert_eq!(wide.cursor(), (4, 0));
+        // And narrower again: it waits at the end of the full row.
+        let mut narrow = grid(2, 3);
+        narrow.carry_from(wide);
+        assert_eq!(shown(&narrow), ["ab", "cd", "  "]);
+        assert_eq!(narrow.cursor(), (2, 1));
+    }
+
+    /// Narrower and back again gives back exactly what there was, scrollback included: the
+    /// joining loses nothing and adds nothing. (Except spaces at the end of a line, before a
+    /// newline, which aren't kept even without a resize: a row that held nothing else would
+    /// go. So the text here has none.)
+    #[test]
+    fn narrower_and_back_again_is_where_it_started() {
+        let mut rng = Rng(7);
+        let alphabet: Vec<char> = "ab cd\n\t".chars().collect();
+        for round in 0..300 {
+            let (columns, rows) = (2 + (rng.next() % 12) as usize, 1 + (rng.next() % 6) as usize);
+            let mut g = grid(columns, rows);
+            g.set_scrollback(1000);
+            let n = rng.next() % 80;
+            let text: String =
+                (0..n).map(|_| alphabet[(rng.next() % alphabet.len() as u64) as usize]).collect();
+            let text = text.split('\n').map(|l| l.trim_end()).collect::<Vec<_>>().join("\n");
+            g.write_str(&text);
+            let before = (all_text(&g), g.cursor());
+            let mut narrow = grid(1 + (rng.next() % columns as u64) as usize, rows);
+            narrow.set_scrollback(1000);
+            narrow.carry_from(g.clone());
+            let mut back = grid(columns, rows);
+            back.set_scrollback(1000);
+            back.carry_from(narrow);
+            assert_eq!((all_text(&back), back.cursor()), before, "round {round}: {text:?}");
+        }
+    }
+
+    /// Every row kept and shown, trailing spaces taken off, and the blank rows at the end.
+    fn all_text(g: &Grid) -> Vec<String> {
+        let kept = g.scrollback_len();
+        let mut all: Vec<String> = (0..kept + g.rows())
+            .map(|i| {
+                let s: String = (0..g.columns()).map(|c| g.cell_back(kept, c, i)).collect();
+                String::from(s.trim_end())
+            })
+            .collect();
+        while all.last().is_some_and(String::is_empty) {
+            all.pop();
+        }
+        all
     }
 
     /// The console's way of keeping the screen up to date, run against a random mess of text

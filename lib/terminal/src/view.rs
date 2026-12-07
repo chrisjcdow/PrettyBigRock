@@ -99,11 +99,26 @@ impl EditView {
         for (i, c) in self.prompt.iter().chain(line).enumerate() {
             put_linear(grid, self.start + i as isize, *c);
         }
-        self.painted = length;
+        let before = core::mem::replace(&mut self.painted, length);
+        self.mark_runs_on(grid, before);
 
         let caret_at = (self.start + caret).clamp(0, total - 1);
         self.caret = ((caret_at % columns) as usize, (caret_at / columns) as usize);
         self.move_grid_cursor_to_end(grid);
+    }
+
+    /// Tells the grid which rows the prompt and line run on over (all but the last of the rows
+    /// they cover), and that rows they covered before, `before` cells, no longer do: a
+    /// resize then joins a long line up again (see [`Grid::carry_from`]). Rows already
+    /// scrolled off the top were marked when they were on the screen.
+    fn mark_runs_on(&self, grid: &mut Grid, before: usize) {
+        let columns = grid.columns() as isize;
+        let row_of = |linear: isize| (linear.max(0) / columns) as usize;
+        let last_row = |cells: usize| row_of(self.start + cells.max(1) as isize - 1);
+        let last = last_row(self.painted);
+        for row in row_of(self.start)..=last.max(last_row(before)) {
+            grid.set_runs_on(row, row < last);
+        }
     }
 
     /// Puts the grid's cursor after the last painted cell, where text written next goes.
@@ -125,7 +140,8 @@ impl EditView {
         for linear in self.start..self.start + self.painted as isize {
             put_linear(grid, linear, ' ');
         }
-        self.painted = 0;
+        let before = core::mem::take(&mut self.painted);
+        self.mark_runs_on(grid, before);
         let columns = grid.columns() as isize;
         let at = self.start.clamp(0, columns * grid.rows() as isize - 1);
         grid.set_cursor((at % columns) as usize, (at / columns) as usize);

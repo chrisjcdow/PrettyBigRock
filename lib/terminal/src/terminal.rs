@@ -372,14 +372,15 @@ mod tests {
         assert_eq!(kept, 2, "'one' and 'two' scrolled off");
         assert!(t.resize(5, 4));
         // The text stays on the new screen, and the line being read is shown again after
-        // it, not kept as old text.
-        assert_eq!(rows(&t), ["three", "four ", "> ab ", "     "]);
-        assert_eq!(t.caret(), Some((4, 2)));
+        // it, not kept as old text. The screen is a row taller, so a kept row comes back
+        // down onto it.
+        assert_eq!(rows(&t), ["two  ", "three", "four ", "> ab "]);
+        assert_eq!(t.caret(), Some((4, 3)));
         let kept = t.grid().scrollback_len();
         let lines: Vec<String> = (0..kept)
-            .map(|i| (0..8).map(|c| t.grid().cell_back(kept - i, c, 0)).collect::<String>())
+            .map(|i| (0..5).map(|c| t.grid().cell_back(kept - i, c, 0)).collect::<String>())
             .collect();
-        assert_eq!(lines, ["one     ", "two     "]);
+        assert_eq!(lines, ["one  "]);
         // Smaller: the rows that no longer fit go above the screen, oldest first.
         assert!(t.resize(5, 2));
         assert_eq!(rows(&t), ["four ", "> ab "]);
@@ -387,6 +388,37 @@ mod tests {
         // And the setting survives, so scrolling goes on being kept.
         t.write("a\nb\nc\nd\ne\n");
         assert!(t.grid().scrollback_len() > kept);
+    }
+
+    #[test]
+    fn a_long_command_typed_on_a_narrow_screen_is_one_row_on_a_wide_one() {
+        let mut t = terminal(6, 6);
+        t.set_scrollback(50);
+        t.begin_read("> ").unwrap();
+        type_in(&mut t, "write a.txt hi");
+        assert_eq!(t.key(Key::Enter), Some(String::from("write a.txt hi")));
+        t.write("done\n");
+        t.begin_read("> ").unwrap();
+        // A line typed and then mostly taken back runs on over no more rows than it covers.
+        type_in(&mut t, "abcdefgh");
+        for _ in 0..7 {
+            t.key(Key::Backspace);
+        }
+        assert_eq!(rows(&t), ["> writ", "e a.tx", "t hi  ", "done  ", "> a   ", "      "]);
+        assert!(t.resize(20, 4));
+        assert_eq!(
+            rows(&t),
+            [
+                "> write a.txt hi    ",
+                "done                ",
+                "> a                 ",
+                "                    "
+            ]
+        );
+        assert_eq!(t.caret(), Some((3, 2)));
+        // And narrow again: the same rows as before.
+        assert!(t.resize(6, 6));
+        assert_eq!(rows(&t), ["> writ", "e a.tx", "t hi  ", "done  ", "> a   ", "      "]);
     }
 
     #[test]

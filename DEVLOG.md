@@ -1709,3 +1709,24 @@ new time zone was drawn gave that line in the old zone about one check in twenty
 for a line in the expected zone. CI had caught the same once on ARM64 at EL2, where only the
 job's console showed it: CI's artifact now keeps the desktop boots' logs too. The confirmation run on `86e3549`
 (47476160766, 24 boots of each kind) passed. Left open: visit 3 on Roxy, then the release.
+
+### 6 to 7 December: the QEMU crash, Roxy visit 3, Terminal's reflow
+
+Chris asked whether the QEMU crash on GitHub might be PrettyBigRock's. It can't be ruled out:
+there has never been a backtrace, and the last one was the first on BIOS (in a fresh boot,
+just after the display service started). The Stress workflow now keeps QEMU's core dumps
+with a backtrace (`.github/scripts/qemu-backtraces.sh`; `dump-guest-core=off` keeps a core to
+megabytes), and can build a newer QEMU (11.1.4) from source. Ten runs, five on each QEMU
+(120 boots of each kind on each): every one passed, no crash on either, so no backtrace yet;
+any later crash brings its own. PrettyBigRock passes everything on QEMU 11.1.4.
+
+Visit 3 (Chris, on Roxy): the stick starts through BIOS and UEFI; `owner` is gone; the clock,
+Places and Files change at once. Two findings. Opening a file Notepad had saved through Save
+as… started a second Notepad: the sandbox manager only knows what an app was launched with
+(and the reverse is worse: after Open… in the same Notepad, Files would bring forward a
+window showing another file). Proposed to Chris: the app tells the sandbox manager which file
+it shows, accepted only for a file it holds (a change to note 0025, awaiting his answer).
+And Terminal's text wrapped on a narrower window but never unwrapped: Chris asked for it to,
+and it now reflows (note 0026, Changes), with the line editor marking the rows a long typed
+line covers. Left open: the PBR LOGS files from Roxy; the open-file question; the release.
+
