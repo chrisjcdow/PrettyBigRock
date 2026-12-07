@@ -224,6 +224,7 @@ fn gpt(disk: &mut [u8], total: u64, version: &str, system: bool) {
             BIOS_START,
             BIOS_SECTORS,
             "BIOS boot",
+            0,
         ),
         (
             guid("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"),
@@ -231,6 +232,7 @@ fn gpt(disk: &mut [u8], total: u64, version: &str, system: bool) {
             ESP_START,
             ESP_SECTORS,
             "EFI system",
+            0,
         ),
     ];
     if system {
@@ -240,6 +242,7 @@ fn gpt(disk: &mut [u8], total: u64, version: &str, system: bool) {
             SYSTEM_START,
             SYSTEM_SECTORS,
             "Files",
+            0,
         ));
         parts.push((
             guid(BASIC_DATA_TYPE),
@@ -247,6 +250,9 @@ fn gpt(disk: &mut [u8], total: u64, version: &str, system: bool) {
             LOGS_START,
             LOGS_SECTORS,
             "PBR LOGS",
+            // A FAT32 partition on a stick is something Roxy's firmware offers to start from,
+            // as a second "UEFI" entry beside the real one (visit 3). This keeps it out.
+            NO_BLOCK_IO,
         ));
     }
     gpt_table_raw(disk, total, version_guid(version, 0), &parts);
@@ -255,15 +261,21 @@ fn gpt(disk: &mut [u8], total: u64, version: &str, system: bool) {
 /// A GPT partition: (type GUID, partition GUID, first sector, sectors, name).
 pub type GptPart<'a> = (&'a str, &'a str, u64, u64, &'a str);
 
-/// The same, with the GUIDs as GPT stores them.
-type RawPart<'a> = ([u8; 16], [u8; 16], u64, u64, &'a str);
+/// The same, with the GUIDs as GPT stores them, and the partition's attribute bits.
+type RawPart<'a> = ([u8; 16], [u8; 16], u64, u64, &'a str, u64);
+
+/// GPT attribute bit 1, "no block I/O protocol" (UEFI specification, section 5.3.3): firmware
+/// must not make a disk device of the partition, so it doesn't read its filesystem or offer it
+/// as something to start from. Operating systems don't look at it: Windows still shows the
+/// partition as a drive.
+const NO_BLOCK_IO: u64 = 1 << 1;
 
 /// Writes a GPT (both copies) describing `parts` onto `disk` of `total` sectors, with fixed
 /// GUIDs (for the test disks). The protective MBR is the caller's.
 pub fn gpt_table(disk: &mut [u8], total: u64, parts: &[GptPart<'_>]) {
     let raw: Vec<RawPart<'_>> = parts
         .iter()
-        .map(|&(ty, id, start, len, name)| (guid(ty), guid(id), start, len, name))
+        .map(|&(ty, id, start, len, name)| (guid(ty), guid(id), start, len, name, 0))
         .collect();
     gpt_table_raw(disk, total, guid(FIXED_DISK_GUID), &raw);
 }
@@ -272,12 +284,13 @@ pub fn gpt_table(disk: &mut [u8], total: u64, parts: &[GptPart<'_>]) {
 fn gpt_table_raw(disk: &mut [u8], total: u64, disk_guid: [u8; 16], parts: &[RawPart<'_>]) {
     let last = total - 1;
     let mut entries = vec![0u8; 128 * 128];
-    for (i, (ty, id, start, len, name)) in parts.iter().enumerate() {
+    for (i, (ty, id, start, len, name, attributes)) in parts.iter().enumerate() {
         let e = &mut entries[i * 128..(i + 1) * 128];
         e[..16].copy_from_slice(ty);
         e[16..32].copy_from_slice(id);
         put64(e, 32, *start);
         put64(e, 40, start + len - 1);
+        put64(e, 48, *attributes);
         for (j, u) in name.encode_utf16().enumerate() {
             put16(e, 56 + 2 * j, u);
         }

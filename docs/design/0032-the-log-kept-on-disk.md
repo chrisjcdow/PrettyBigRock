@@ -184,6 +184,10 @@ None.
 
 ## Changes
 
+- 7 December 2026 (Roxy, visit 3): Roxy's firmware offered `PBR LOGS` as a second "UEFI"
+  entry to start from, as firmware does with a FAT partition on a stick. Its GPT entry now has
+  attribute bit 1, "no block I/O protocol", which tells firmware to leave the partition alone;
+  Windows and PrettyBigRock don't look at it, and still read and write it.
 - 4 December 2026 (Chris's choice): on a stick, the log is also copied to the FAT32 partition
   `PBR LOGS` (note 0031, Changes), which Windows shows as a drive: the system volume is RockFS,
   which Windows can't read. The users service finds it when the log starts being kept and when
