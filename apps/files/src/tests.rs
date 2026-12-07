@@ -469,6 +469,27 @@ fn the_folder_shown_is_watched_and_listed_again_when_it_changes() {
     assert_eq!(h.app().notified(1 << 9), None);
 }
 
+/// A file growing in the folder shown is listed again, but writes no log line: a log
+/// line for it made a loop when Files showed the folder the log is copied to (Roxy, visit 4:
+/// a line a second, each one the next second's change).
+#[test]
+fn a_file_growing_is_shown_but_not_logged() {
+    let mut h = harness();
+    log(&mut h);
+    h.app_mut().system_mut().tree.add_file("/Home/start-0002.jsonl", 100, 1);
+    h.send(Event::Notified(FOLDER_CHANGED));
+    assert_eq!(log(&mut h).len(), 1, "a new file is a line");
+    for n in 2..20 {
+        h.app_mut().system_mut().tree.add_file("/Home/start-0002.jsonl", 100 * n, n);
+        h.send(Event::Notified(FOLDER_CHANGED));
+    }
+    assert!(log(&mut h).is_empty(), "growing is not");
+    // A name changing still is.
+    h.app_mut().system_mut().tree.add_file("/Home/start-0003.jsonl", 10, 30);
+    h.send(Event::Notified(FOLDER_CHANGED));
+    assert_eq!(log(&mut h).len(), 1);
+}
+
 // ---- New file and New folder. ----
 
 #[test]
@@ -1121,7 +1142,9 @@ fn a_change_in_a_file_is_noticed_too() {
     log(&mut h);
     h.app_mut().system_mut().tree.add_file("/Home/readme.txt", 9999, 1_700_100_001);
     h.send(Event::Notified(FOLDER_CHANGED));
-    assert_eq!(log(&mut h), ["folder /Home (12 items)"]);
+    assert_eq!(h.app().item("readme.txt").map(|i| i.size), Some(9999));
+    // (Without a log line: see `a_file_growing_is_shown_but_not_logged`.)
+    assert!(log(&mut h).is_empty());
 }
 
 // ---- Time zones. ----

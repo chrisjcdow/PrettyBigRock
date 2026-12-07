@@ -221,8 +221,9 @@ pub struct FileManager<S: System> {
     with: Option<WithWindow>,
     /// Lines for the program's log, without its prefix.
     log: Vec<String>,
-    /// What the last `folder` line said, so that it is written again only when it changes.
-    logged: Option<(String, Vec<Item>)>,
+    /// What the last `folder` line was about (the folder, and the names in it with whether each
+    /// is a folder), so that it is written again only when that changes.
+    logged: Option<(String, Vec<(String, bool)>)>,
     /// The folder last asked to be watched (note 0034), to watch again when it changes.
     watched: Option<String>,
 }
@@ -310,6 +311,11 @@ impl<S: System> FileManager<S> {
         self.items.iter().map(|i| i.name.as_str()).collect()
     }
 
+    /// The item shown by this name, if there is one.
+    pub fn item(&self, name: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.name == name)
+    }
+
     /// The name selected, if any.
     pub fn selected_name(&self) -> Option<&str> {
         self.selected.and_then(|i| self.items.get(i)).map(|i| i.name.as_str())
@@ -385,9 +391,13 @@ impl<S: System> FileManager<S> {
         order::sort(&mut items, self.sort);
         self.selected = keep.and_then(|n| items.iter().position(|i| i.name == n));
         self.items = items;
-        // What is in the folder, whatever order it is shown in.
-        let mut contents = self.items.clone();
-        contents.sort_by(|a, b| a.name.cmp(&b.name));
+        // What is in the folder, whatever order it is shown in: its names, not their sizes or
+        // dates. A file growing isn't worth a line, and logging it made a loop when Files
+        // showed the folder the log itself is copied to: each save of the log changed the
+        // folder, Files was told and logged it, which made the next save (Roxy, visit 4).
+        let mut contents: Vec<(String, bool)> =
+            self.items.iter().map(|i| (i.name.clone(), i.folder)).collect();
+        contents.sort();
         let now = (self.folder.clone(), contents);
         if self.logged.as_ref() != Some(&now) {
             self.log.push(format!("folder {} ({} items)", self.folder, self.items.len()));

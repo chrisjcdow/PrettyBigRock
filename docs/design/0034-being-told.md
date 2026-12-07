@@ -100,5 +100,12 @@ moments. One watch at a time (the users service); a second replaces it.
 
 ## Changes
 
+- 7 December 2026 (Roxy, visit 4): **a watcher that logs can make a loop.** Files, showing the
+  PBR LOGS folder, logged each listing whose files' sizes had changed; the log's own copy there
+  grew with each save, so every save made a line, and the line made the next save: a line and
+  a write to the stick every second. Files now logs a folder only when its names change. The
+  rule for every watcher: what is logged on being told of a change must not depend on the log
+  itself changing (log the user's actions and real changes of state, not routine refreshes).
+
 - 4 December 2026: written and accepted, from the summary Chris accepted the same day (after
   Roxy's visit 2's polling fixes, and rule 12).
