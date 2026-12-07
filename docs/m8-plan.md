@@ -26,7 +26,12 @@ versions, told apart by bits of the transmit configuration register, and several
 `rtl_nic/*.fw`. Which version Roxy's is decides how much work the driver is (Q1).
 Roxy's Ubuntu (7 December, `ethtool -i enp2s0`) runs it with **Realtek's own driver, `r8168`
 8.055.00-NAPI**, not Linux's `r8169`, and loads no firmware file (Realtek's driver keeps its
-PHY settings in its code instead). The chip version is still to be read (Q1).
+PHY settings in its code instead). Its transmit configuration register (offset `0x40`, from
+`ethtool -d`) reads `0x2F200700`: chip ID ("XID") **`0x2c2`**, which Linux's table names
+**RTL8168E/8111E** (its `RTL_GIGA_MAC_VER_33`, whose PHY patch is `rtl8168e-2.fw`). Chris
+installed Realtek's driver because, with Linux's own, **the link often wasn't up after
+start-up**: our driver must bring the link up reliably at start, and test it on Roxy across
+many starts (Q1).
 
 **QEMU**: virtio-net on both architectures, and user-mode networking ("slirp"), which gives a
 guest a private network with a DHCP server, a DNS server and the host at `10.0.2.2`. No
@@ -131,15 +136,15 @@ image writer.** Opus.
 
 ## 3. Questions, with recommendations
 
-**Q1. Which RTL8168 Roxy has.** *Asking Chris:* on Roxy's Linux, the output of
-`sudo dmesg | grep -i r8169` and `ls /lib/firmware/rtl_nic/`. The first line names the chip
-version (for example "RTL8168e/8111e"); the second shows whether Linux loads a PHY patch for it.
-*Recommend:* write the driver for Roxy's version and the few around it, from Realtek's
-published register descriptions and the documented behaviour of the open drivers (read, not
-copied: their licences are GPL and BSD). If Roxy's chip needs a PHY patch, it is firmware under
-DESIGN.md section 14's rule: optional, never in the repository, taken from a path the build tool
-is given, checked as untrusted data, listed with its licence. Most versions link without it, at
-worst at a lower speed.
+**Q1. Roxy's RTL8168E.** *Answered by Chris (7 December):* an RTL8168E (XID `0x2c2`, section
+1), whose link Linux's own driver often failed to bring up at start. *Recommend:* write the
+driver for the RTL8168E first and the versions around it later, from the documented behaviour
+of the open drivers (read, never copied: Linux's is GPL-2.0-only, which can't be mixed into
+GPL-3.0 code anyway). The PHY patch, `rtl8168e-2.fw`, is firmware under DESIGN.md section 14's
+rule, like the microcode: optional, never in the repository, taken from a path the build tool is
+given, checked as untrusted data, listed with its licence (linux-firmware's, which allows
+redistribution). The driver must work without it, and the Roxy visits compare the two. Link-up
+at start gets its own check: Roxy started 20 times in a row, each reaching the network.
 
 **Q2. Fuzzing needs one exception to "no third-party packages".** Note 0033 chose
 `cargo fuzz`, which is libFuzzer through two outside crates and a nightly compiler (for the
