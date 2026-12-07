@@ -257,7 +257,9 @@ while stage 2 is reviewed.
   (its text reached the right edge with no newline), and a resize joins those rows into the
   lines they were and wraps every line at the new width, scrollback included, as most
   terminals do ("reflow"). A window that grows taller takes rows back down from the
-  scrollback. Spaces at the end of a line aren't kept, as before.
+  scrollback. Spaces at the end of a line aren't kept, as before. A window scrolled back keeps
+  the same text at its top through a resize, its line followed through the rewrapping, instead
+  of going back to the prompt (Roxy, visit 4).
 - 22 November 2026 (M6 stage 10b, before the release), with Chris: **files are kept from the
   first start.** The build tool makes `prettybigrock-data.img`, a 256 MiB disk with one RockFS
   partition labelled `Files`, already a system volume with one administrator, `owner`

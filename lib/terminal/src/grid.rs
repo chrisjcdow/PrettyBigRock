@@ -188,7 +188,16 @@ impl Grid {
     /// the top, down to the row the cursor is on, and the cursor goes where it was in that
     /// text; what doesn't fit goes into the rows kept above the screen (without scrollback it
     /// is dropped). Blank rows below both the text and the cursor are not carried.
-    pub fn carry_from(&mut self, mut old: Grid) {
+    pub fn carry_from(&mut self, old: Grid) {
+        self.carry_from_looking_back(old, 0);
+    }
+
+    /// [`Grid::carry_from`], for a window that was looking `back` rows above the screen (see
+    /// [`Grid::cell_back`]): answers how far back this grid must be looked at for the same text
+    /// to be at the top of the view, so that a resize doesn't take the reader away from what
+    /// they scrolled back to. The row at the top follows its line through the rewrapping. 0
+    /// (the live screen) if `back` was 0, or that text is no longer kept.
+    pub fn carry_from_looking_back(&mut self, mut old: Grid, back: usize) -> usize {
         let width = self.columns;
         let (old_col, old_row) = (old.col, old.row);
         // `rchunks` counts rows from the bottom, so the last used row is `rows - position`.
@@ -202,12 +211,23 @@ impl Grid {
         // 1. The lines, as they were written: kept rows, then the screen's, each joined to
         // the row before when that one ran on into it.
         let mut lines = Lines::default();
-        for kept in core::mem::take(&mut old.history) {
+        // The row at the top of the view, counted along the kept rows and then the screen's,
+        // and where it starts in its line: (which line, how far along).
+        let top = (back > 0).then(|| old.history.len().saturating_sub(back));
+        let mut anchor = None;
+        let kept_rows = old.history.len();
+        for (i, kept) in core::mem::take(&mut old.history).into_iter().enumerate() {
+            if Some(i) == top {
+                anchor = Some(lines.place(0));
+            }
             lines.add(kept.cells, kept.runs_on);
         }
         // Where the cursor is: (which line, how far along it).
         let mut cursor = None;
         for row in 0..carried {
+            if Some(kept_rows + row) == top {
+                anchor = Some(lines.place(0));
+            }
             let cells = old.row(row);
             let runs_on = old.runs_on[row];
             let mut text =
@@ -225,8 +245,13 @@ impl Grid {
         // 2. Each line wrapped at this screen's width: every piece but its last runs on.
         let mut rows: Vec<(&[char], bool)> = Vec::new();
         let mut cursor_at = None;
+        // Where the top of the view went, as a row of `rows`.
+        let mut anchor_row = None;
         for (i, line) in lines.lines.iter().enumerate() {
             let first = rows.len();
+            if let Some((_, along)) = anchor.filter(|(at, _)| *at == i) {
+                anchor_row = Some(first + along / width);
+            }
             if line.is_empty() {
                 rows.push((&[], false));
             } else {
@@ -249,9 +274,9 @@ impl Grid {
         // is on it.
         let over = (cursor_row + 1).saturating_sub(self.rows);
         self.history.clear();
+        // Only the newest `history_limit` of them are kept.
+        let from = over.saturating_sub(self.history_limit);
         if self.history_limit > 0 {
-            // Only the newest `history_limit` of them are kept anyway.
-            let from = over.saturating_sub(self.history_limit);
             for (cells, runs_on) in &rows[from..over] {
                 let used = if *runs_on { cells.len() } else { trimmed_len(cells) };
                 self.history.push_back(Kept { cells: cells[..used].to_vec(), runs_on: *runs_on });
@@ -265,6 +290,13 @@ impl Grid {
         }
         self.set_cursor(cursor_col, cursor_row - over);
         self.moves = self.moves.wrapping_add(1);
+        // Rows back from the screen's first row (`over`) to the anchor's; nothing if the
+        // anchor is on the screen, or went with the oldest rows.
+        match anchor_row {
+            Some(r) if r >= from && r < over => over - r,
+            Some(r) if r < from => self.history.len(),
+            _ => 0,
+        }
     }
 
     /// Says whether `row` runs on into the next (see the field's note), for text put on the
@@ -833,6 +865,42 @@ mod tests {
         let mut wide = grid(8, 2);
         wide.carry_from(old);
         assert_eq!(shown(&wide), ["ab  cd  ", "        "]);
+    }
+
+    /// A window scrolled back keeps showing the same text at its top through a resize, the
+    /// line followed through its rewrapping (Roxy, visit 4: it went back to the prompt).
+    #[test]
+    fn the_text_scrolled_back_to_stays_at_the_top() {
+        let mut g = grid(10, 3);
+        g.set_scrollback(100);
+        for n in 0..20 {
+            g.write_str(&format!("line {n:02} and more\n"));
+        }
+        // Each line takes two rows at 10 wide: looking back 20 rows shows line 09 at the top
+        // (the screen's last row is the empty one the cursor is on).
+        let top = |g: &Grid, back: usize| -> String {
+            (0..g.columns()).map(|c| g.cell_back(back, c, 0)).collect::<String>()
+        };
+        assert_eq!(top(&g, 20), "line 09 an");
+        // Wider: each line fits a row, and line 09 is still the first row shown.
+        let mut wide = grid(20, 3);
+        wide.set_scrollback(100);
+        let back = wide.carry_from_looking_back(g.clone(), 20);
+        assert_eq!(top(&wide, back).trim_end(), "line 09 and more");
+        // Narrower again: the same.
+        let mut narrow = grid(10, 3);
+        narrow.set_scrollback(100);
+        let back = narrow.carry_from_looking_back(wide, back);
+        assert_eq!(top(&narrow, back), "line 09 an");
+        // Looking at the live screen stays there; and text that is no longer kept goes to the
+        // oldest row there is.
+        let mut live = grid(20, 3);
+        live.set_scrollback(100);
+        assert_eq!(live.carry_from_looking_back(g.clone(), 0), 0);
+        let mut small = grid(10, 3);
+        small.set_scrollback(4);
+        let back = small.carry_from_looking_back(g, 30);
+        assert_eq!(back, small.scrollback_len());
     }
 
     #[test]

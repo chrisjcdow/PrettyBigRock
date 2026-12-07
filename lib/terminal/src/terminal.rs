@@ -179,7 +179,19 @@ impl Terminal {
     /// that text. All of the new screen is to be drawn. `false`, and nothing changed, if the
     /// size is refused (see [`Grid::new`]).
     pub fn resize(&mut self, columns: usize, rows: usize) -> bool {
-        let Some(mut grid) = Grid::new(columns, rows) else { return false };
+        self.resize_looking_back(columns, rows, 0).is_some()
+    }
+
+    /// [`Terminal::resize`] for a window looking `back` rows above the screen: answers how far
+    /// back to look afterwards for the same text to be at the top (see
+    /// [`Grid::carry_from_looking_back`]), or `None` if the size is refused.
+    pub fn resize_looking_back(
+        &mut self,
+        columns: usize,
+        rows: usize,
+        back: usize,
+    ) -> Option<usize> {
+        let mut grid = Grid::new(columns, rows)?;
         // The line being read is taken off the old screen first, so that it isn't kept twice:
         // once as old text and once as the line shown again on the new screen.
         if let Some(r) = &mut self.reading {
@@ -187,11 +199,15 @@ impl Terminal {
         }
         grid.set_scrollback(self.grid.history_limit());
         let old = core::mem::replace(&mut self.grid, grid);
-        self.grid.carry_from(old);
+        let back = self.grid.carry_from_looking_back(old, back);
         if let Some(r) = &mut self.reading {
             r.view = EditView::start(&mut self.grid, &r.prompt, &self.editor);
         }
-        true
+        // Showing the line being read again can scroll the screen: the text looked at moved
+        // that much further back.
+        let scrolled = self.grid.take_changes().scrolled;
+        self.grid.mark_all_dirty();
+        Some(if back > 0 { (back + scrolled).min(self.grid.scrollback_len()) } else { 0 })
     }
 
     /// The mirror's records made so far, which are forgotten (always none without a mirror).

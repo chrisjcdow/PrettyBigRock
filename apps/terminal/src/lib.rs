@@ -140,9 +140,14 @@ impl Screen {
         self.terminal.take_changes();
     }
 
+    /// Goes on showing the text the window was looking at: the live screen if it was, or the
+    /// same line at the top if it had scrolled back (Roxy, visit 4).
     fn resize(&mut self, columns: usize, rows: usize) {
-        if self.terminal.resize(columns, rows) {
-            self.go_to_bottom();
+        if let Some(back) = self.terminal.resize_looking_back(columns, rows, self.offset) {
+            // Rows moved whatever the offset is now: what the window remembers of the screen
+            // (a selection) is out of date.
+            self.offset = back;
+            self.shifts = self.shifts.wrapping_add(1);
             self.terminal.take_changes();
         }
     }

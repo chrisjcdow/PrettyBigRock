@@ -258,6 +258,13 @@ didn't unwrap when the window grew (`2777485`, reflow, note 0026, Changes); the 
 offered PBR LOGS as a second UEFI entry (`36e1e10`, GPT attribute bit 1). Table Mountain at
 dusk is kept for good (`c13cc30`, note 0024, Changes); photo wallpapers go to M8.
 
+**Roxy, visit 4, 7 December** (Chris; Rufus 3.1 failed at 13.5% until the stick was wiped with
+diskpart's `clean all` and plugged in directly, then Rufus 4.16 wrote it): one UEFI entry now;
+scrolling in Notepad fixed; Terminal reflows; BIOS and UEFI fine. Found and fixed since:
+Open… could open a file another Notepad showed (`6da1e60`, the picker asks first, note 0025);
+a resize took a scrolled-back Terminal to the prompt (it now keeps its place). Note 0035 (files
+that change) accepted for M8.
+
 **Roxy, visit 4, as planned** (Roxy's own drives disconnected; `build/release/roxy-visit4.zip`
 on Impala, a release build of `3d45809` with Intel's microcode; the image's SHA-256 starts
 `80d57a9d`, 482 MiB, a fresh stick so Welcome asks again):
