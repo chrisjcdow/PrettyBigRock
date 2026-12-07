@@ -200,11 +200,16 @@ log kept on disk with kernel interface 1.5 (note 0032), being told instead of po
 
 ## M8: Networking
 - Network drivers: virtio-net (for QEMU) and Roxy's RTL8168.
-- Ethernet, IPv4, IPv6, UDP, TCP, DHCP and DNS, with the network as a capability.
-- Then cryptography and TLS (open question Q5).
+- Ethernet, IPv4, IPv6, UDP, TCP, DHCP and DNS, with the network as a capability, each
+  following its RFCs strictly; NTP for the clock.
+- Then cryptography and TLS 1.3 (open question Q5), and HTTP.
 - Built to last (note 0033): fuzzing every parser, in CI, from the first stage; soak tests of
   days; reproducible builds; signed releases and updates that fall back by themselves if the
-  new version doesn't start.
+  new version doesn't start, with UEFI Secure Boot signing for the loaders.
+- Standards (Chris, 7 December 2026): the **IANA time zone database**, so a time zone is a
+  place ("Africa/Johannesburg") with its daylight saving, not a fixed offset; and **MIME
+  types** (IANA media types) for kinds of file, beside extensions: manifests' `opens`, Files'
+  Open with…, and later the web and ported apps.
 - Screenshots (Chris, 4 December 2026): a trusted tool, with a design note first, since it is
   the one deliberate exception to "no app can see another app's windows" (note 0022's
   security table). The display server captures only for a client the sandbox manager marks
@@ -226,6 +231,11 @@ the photo wallpaper or, chosen instead, Table Mountain at dusk.
 - Our C library, `posix_spawn`, and `fork` emulation.
 - Porting a first set of programs, such as Lua, a small C compiler, and Doom.
 - Rust standard library support.
+- The freedesktop.org specifications ported programs expect (app entries, icon themes,
+  file associations), mapped onto manifests, so ported apps fit in.
+- Accessibility designed in early (Chris, 7 December 2026): a design note, and the interface
+  through which a screen reader can read windows' contents that the sandbox allows (modelled
+  on Linux's AT-SPI), in sandstone from the start; our own apps measured against WCAG.
 - Live updates of services and drivers (note 0033, section 4): the new version takes over the
   old one's state and its clients' capabilities, without a restart.
 
@@ -240,6 +250,8 @@ the photo wallpaper or, chosen instead, Table Mountain at dusk.
 
 ## M11: A modern PC
 - NVMe, USB 3 (xHCI), and the remaining ACPI needs (battery, lid, sleep on a laptop).
+- exFAT (Chris, 7 December 2026), the format of most sticks and SD cards over 32 GB; its
+  specification has been open since 2019.
 - The IOMMU (Intel VT-d, AMD-Vi), so each device can reach only its own driver's memory and a
   hostile driver can't take over the machine (note 0010, section 6; added 25 November 2026).
 - Live kernel updates (note 0033, section 4): the new kernel builds its state from the old one's
@@ -253,7 +265,9 @@ the photo wallpaper or, chosen instead, Table Mountain at dusk.
   terminals).
 - Ports of SDL (games and emulators), then Qt (MuseScore and many desktop apps).
 - A decision on a Wayland-compatible front end (open question Q8).
-- Fonts with text shaping, and printing to PDF.
+- Fonts with text shaping (OpenType fonts), and Unicode beyond Latin letters with CLDR's
+  conventions for each country's dates, numbers and sorting.
+- Printing to PDF, and to most modern printers without drivers through IPP Everywhere.
 
 **Done when:** a Qt app, such as MuseScore, runs on PrettyBigRock.
 
@@ -274,7 +288,8 @@ noticeable delay.
 **Done when:** Roxy's current workload runs on PrettyBigRock.
 
 ## M15: The web and media
-- A port of a browser engine; video decoding; GPU drivers, starting with Intel.
+- A port of a browser engine; video decoding; GPU drivers, starting with Intel, offering
+  Vulkan, the standard interface ported games and browsers expect.
 
 **Done when:** PrettyBigRock browses ordinary websites and plays video smoothly.
 
@@ -286,10 +301,10 @@ noticeable delay.
 - video capture and editing;
 - BOINC;
 - a Linux compatibility layer for desktop programs;
-- more filesystems (exFAT, ISO 9660, NTFS);
+- more filesystems (ISO 9660, NTFS);
 - installing apps;
 - logins for several users;
-- disk encryption;
+- disk encryption, with the keys held by the TPM 2.0 chip;
 - Wi-Fi;
 - RISC-V;
 - GPU compute.
