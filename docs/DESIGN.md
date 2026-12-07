@@ -449,6 +449,16 @@ arrows), at 1× and 2×; outline fonts come with fractional scales.
 - **Porting large software** is a first-class goal of the POSIX layer. Its success is
   measured by what it can port: SDL, then Qt, then a browser engine. C++ support and its
   runtime library are part of the porting work.
+- **A layer, not POSIX compliance** (Chris, 7 December 2026). PrettyBigRock is not meant to
+  be a POSIX-compliant or certified system, and that is deliberate. Compliance would make
+  POSIX the native interface: one shared file tree that every program can try, permissions
+  by user, `fork` and signals in the core. That is the "ambient authority" the capability
+  design exists to avoid, and it would bind every later decision to Unix's. Instead the layer
+  aims at what real programs use (Linux's and macOS's actual behaviour, not only the
+  standard), with POSIX test suites as a measure rather than a goal, and its deliberate
+  differences written down: a program sees only its own file tree, user IDs are for show,
+  there is no setuid. Inside its own tree a program sees a consistent Unix world. A fuller
+  "Unix workbench" for developers, granted knowingly in Terminal, may come later.
 
 ### 9.1 Licences for apps (D16)
 
