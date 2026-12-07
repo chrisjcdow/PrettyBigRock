@@ -1,6 +1,6 @@
 # 0035: Files that change
 
-Status: Draft · 7 December 2026 · Related: DESIGN.md sections 7 and 8, notes 0014 (`pbr.file`,
+Status: Accepted · 7 December 2026, accepted 7 December 2026 (from its key decisions) · Related: DESIGN.md sections 7 and 8, notes 0014 (`pbr.file`,
 section 6's durability), 0016 (RockFS and FAT32), 0025 (Changes: a file isn't opened twice),
 0033 (built to last; updates), 0034 (watching); milestones M8, M9, M14
 
@@ -184,5 +184,6 @@ way open.
 
 ## Changes
 
+- 7 December 2026: accepted by Chris from its key decisions.
 - 7 December 2026: first draft, from Chris's questions after Roxy's visit 4 (two Notepads on one
   file; then two apps; then many people, and servers).

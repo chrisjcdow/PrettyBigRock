@@ -46,7 +46,7 @@ written to be read cold.
 | [0032](0032-the-log-kept-on-disk.md) | The log kept on disk | Accepted |
 | [0033](0033-built-to-last.md) | Built to last: robustness at scale, and updates without restarting | Accepted |
 | [0034](0034-being-told.md) | Being told: watching folders, settings and the log | Accepted |
-| [0035](0035-files-that-change.md) | Files that change: versions, refused overwrites, durability, and beyond one computer | Draft |
+| [0035](0035-files-that-change.md) | Files that change: versions, refused overwrites, durability, and beyond one computer | Accepted |
 
 ## Writing a note
 

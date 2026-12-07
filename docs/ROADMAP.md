@@ -206,6 +206,11 @@ log kept on disk with kernel interface 1.5 (note 0032), being told instead of po
 - Built to last (note 0033): fuzzing every parser, in CI, from the first stage; soak tests of
   days; reproducible builds; signed releases and updates that fall back by themselves if the
   new version doesn't start, with UEFI Secure Boot signing for the loaders.
+- Files that change (note 0035, Chris, 7 December 2026), early in the milestone: every file
+  has a version; saves go through a draft and are refused with `Changed` if the file moved on,
+  and every app asks Overwrite, Reload or Save as copy; files can be watched; durability
+  promised exactly. Byte-range locks follow in M9; snapshots, earlier versions, many files
+  changed at once, the change journal and content checksums in M14.
 - Our own image writer for Windows and Linux (Chris, 7 December 2026), in `tools/`: one Rust
   program that offers only removable drives (never the computer's own disk), checks the
   image's SHA-256 and its release signature before writing, holds the drive (on Windows,
