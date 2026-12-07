@@ -2,7 +2,8 @@
 
 This is the plan for Chris and Claude to agree before M8's design notes are written, as
 `docs/m7-plan.md` was for M7. Once the notes are accepted they settle everything here; where they
-differ, the notes win. **Status: draft.** Branch `m8` started at `bf0d82f` (M7's last commit,
+differ, the notes win. **Status: agreed by Chris on 7 December 2026** (Q1, Q5 and Q11 answered; Q2 to Q4, Q6 to Q8,
+Q10, Q12 and Q13 agreed as recommended; Q9 is settled with note 0040). Branch `m8` started at `bf0d82f` (M7's last commit,
 the same as `main`).
 
 M8's aim (ROADMAP.md): **PrettyBigRock gets an address on your network and fetches a page from
@@ -146,7 +147,7 @@ given, checked as untrusted data, listed with its licence (linux-firmware's, whi
 redistribution). The driver must work without it, and the Roxy visits compare the two. Link-up
 at start gets its own check: Roxy started 20 times in a row, each reaching the network.
 
-**Q2. Fuzzing needs one exception to "no third-party packages".** Note 0033 chose
+**Q2. Fuzzing needs one exception to "no third-party packages".** *Agreed by Chris (7 December).* Note 0033 chose
 `cargo fuzz`, which is libFuzzer through two outside crates and a nightly compiler (for the
 coverage instrumentation that lets a fuzzer learn which inputs reach new code). Note 0002 allows
 only our own crates. *Recommend:* allow it as a **test tool**, like QEMU: a separate `fuzz/`
@@ -156,7 +157,7 @@ DESIGN.md section 14 under tools. The alternative, our own coverage-guided fuzze
 but would be weeks of work to be worse than libFuzzer. Nothing fuzzed ships with fuzzing code in
 it.
 
-**Q3. What "the network as a capability" means for an app.** *Recommend:* three levels a
+**Q3. What "the network as a capability" means for an app.** *Agreed by Chris (7 December).* *Recommend:* three levels a
 manifest can ask for, the user can see in the permissions viewer and can turn off:
 - **`network local`**: only the local network (the router, a printer, a NAS);
 - **`network internet`**: outgoing connections anywhere;
@@ -166,7 +167,7 @@ An app without one can't send a packet or look up a name. Narrower grants ("only
 api.example.com") fit the same capability later. Built-in apps in M8: only the shell's `fetch`
 and the updater need the internet.
 
-**Q4. Cryptography and TLS: how far, and whose roots.** *Recommend:* our own cryptography (the
+**Q4. Cryptography and TLS: how far, and whose roots.** *Agreed by Chris (7 December).* *Recommend:* our own cryptography (the
 DESIGN.md Q5 plan, which this settles), TLS 1.3 only (nearly every web server offers it; TLS 1.2
 doubles the work and the risk), client first, server in M14. For the certificates a web
 server shows, the root store is **Mozilla's** list of trusted certificate authorities, the one
@@ -179,16 +180,17 @@ sure the provider gives it; `ip -6 addr show enp2s0 scope global` on Roxy shows 
 a global address (beginning `2` or `3`) as well as the local one (`fe80:`). *Recommend:* both
 from the start either way (QEMU's slirp offers IPv6 too), with SLAAC and router advertisements;
 DHCPv6 only when a network is found that needs it. Local IPv6 alone is worth having: it is how
-devices on a home network find each other.
+devices on a home network find each other. **Checked (7 December): Roxy has no global IPv6
+address**, so the provider gives none; on Roxy, IPv6 is tested on the local network only.
 
-**Q6. The clock from the network.** Plain NTP is unauthenticated: anyone on the path can move
+**Q6. The clock from the network.** *Agreed by Chris (7 December).* Plain NTP is unauthenticated: anyone on the path can move
 the clock, and certificates' dates then lie. *Recommend:* NTP to the server DHCP names (or
 `pool.ntp.org`) as soon as the stack works, accepting small corrections at once and a large one
 only when several servers agree; **NTS** (NTP with TLS-made keys, RFC 8915; offered by
 Cloudflare and Netnod) once TLS works, preferred over plain NTP. The battery clock stays the
 start-up time.
 
-**Q7. Testing the network without the internet.** *Recommend:* CI and the boot tests never touch
+**Q7. Testing the network without the internet.** *Agreed by Chris (7 December).* *Recommend:* CI and the boot tests never touch
 the internet. The desktop boot gets an address from QEMU's slirp DHCP and fetches a page from a
 small web server the test runner starts on the host (a test certificate authority for HTTPS,
 which the test build trusts). A second QEMU network, a socket to a Python test program, sends
@@ -196,7 +198,7 @@ hostile traffic (bad checksums, overlapping fragments, TCP segments out of windo
 checks the system stays up and answers correctly; the host tests do the same to `lib/net` far
 faster. On Roxy, Chris's router hands the address and a real website is fetched.
 
-**Q8. Who holds the signing keys.** *Recommend:* an Ed25519 release key that **Chris** holds,
+**Q8. Who holds the signing keys.** *Agreed by Chris (7 December).* *Recommend:* an Ed25519 release key that **Chris** holds,
 offline (on Impala, or better a USB stick kept apart), never given to GitHub: CI builds, Chris
 checks the build is reproduced and signs, and only then is the release published. The public
 key is built into the loaders and the updater. For **Secure Boot**, our own key, which the
@@ -209,7 +211,7 @@ placed) as one PNG in `Pictures`, named by date and time ("Screenshot 2026-12-07
 Alt+Print Screen saves only the window in front. A small note slides in saying where it went.
 Screen recording waits for M15's video work.
 
-**Q10. Downloading updates in M8?** *Recommend:* no. M8 builds signing and updates that fall
+**Q10. Downloading updates in M8?** *Agreed by Chris (7 December).* *Recommend:* no. M8 builds signing and updates that fall
 back, installed from a file you choose (an update image on a stick); downloading them from
 GitHub needs TLS, HTTP, redirects and a place to publish, and is better as its own small step at
 M9's start, once the network has run on Roxy for a while.
@@ -221,11 +223,11 @@ command line first (it lists removable drives, you type the number, it shows the
 and name and asks you to type `yes`), then a window on Windows using its own controls, within
 M8. Writing it as a PrettyBigRock app stays in "Beyond".
 
-**Q12. The release at the end of M8.** *Recommend:* `2.0.0-beta.1`, the first beta, because M8
+**Q12. The release at the end of M8.** *Agreed by Chris (7 December).* *Recommend:* `2.0.0-beta.1`, the first beta, because M8
 is where the system is first signed, can fall back from a bad update, and talks to the world: the
 things that make it fit for others to try. If it lands without signed updates, `2.0.0-alpha.3`.
 
-**Q13. Splitting M8.** M8 holds more than M7. *Recommend:* keep it as one milestone (each part
+**Q13. Splitting M8.** *Agreed by Chris (7 December).* M8 holds more than M7. *Recommend:* keep it as one milestone (each part
 is already a roadmap line), but release `2.0.0-alpha.3` midway if Chris would like the files,
 pictures and wallpaper on Roxy before the network is finished; the beta then comes at the end.
 

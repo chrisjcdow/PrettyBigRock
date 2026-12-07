@@ -1782,3 +1782,17 @@ and `2.0.0-alpha.2`, "real computers", was published as a pre-release: the first
 PrettyBigRock 2 that starts on a real PC from a USB stick, with a USB keyboard and mouse and
 its files on the stick. `m7` was merged into `main`; M7 is done, and M8 (networking) is next,
 starting with its notes.
+
+### 7 December: M8 begins
+
+Chris asked for M8 to start. Branch `m8` from `bf0d82f`; `docs/m8-plan.md` drafted as M7's
+was: the notes M8 needs (0036 to 0043), thirteen questions, and an order of building in which
+fuzzing comes before any packet arrives. Chris read Roxy's Ethernet chip from its Ubuntu: it
+runs Realtek's own `r8168` driver, installed because Linux's `r8169` often left the link down
+at start; `ethtool -d` gave the transmit configuration register, `0x2F200700`, XID `0x2c2`, an
+RTL8168E. Roxy has no global IPv6 address. Chris wants the image writer to have a window, after
+a command-line version, and agreed with every other recommendation: `cargo fuzz` as a test-only
+exception to "no third-party packages", our own cryptography with TLS 1.3 only and Mozilla's
+roots, three levels of network capability with DNS in the service, Chris holding the release
+key offline, NTP then NTS, updates from a file in M8, and `2.0.0-beta.1` at the end (an
+`alpha.3` midway if wanted). Next: the notes.

@@ -4,7 +4,18 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
+Updated 7 December 2026 (session after the release): **M8 has started on branch `m8`.**
+`docs/m8-plan.md` is agreed by Chris: notes 0036 (kernel 1.6, random numbers), 0037 (`pbr.net`,
+virtio-net, the RTL8168), 0038 (the stack and the network as a capability), 0039 (cryptography,
+TLS 1.3, HTTP), 0040 (PNG, JPEG, screenshots, wallpapers), 0041 (time zones, MIME types), 0042
+(signing, updates that fall back, reproducible builds, the image writer) and 0043 (tests,
+stages, release) are next, drafted by Opus and accepted from summaries. Roxy's Ethernet is an
+**RTL8168E** (XID `0x2c2`); Linux's own driver often left its link down at start, so Roxy runs
+Realtek's `r8168`. Roxy has no global IPv6. Fuzzing with `cargo fuzz` is allowed as a test tool
+in its own `fuzz/` workspace (plan Q2). **Next**: draft notes 0036 onwards; meanwhile stage 0,
+log levels (note 0032, section 2).
+
+Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2
 release for real PCs, tried on Roxy in five visits. **Now**: M8 (networking; docs/ROADMAP.md)
 starts on a branch `m8`, with its notes first: note 0035 (files that change) is accepted and
