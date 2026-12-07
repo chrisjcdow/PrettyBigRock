@@ -1,6 +1,6 @@
 # 0027: Kernel interface 1.4: real hardware
 
-Status: Accepted · 23 November 2026, accepted 25 November 2026 · Related: DESIGN.md sections 6.1, 6.7 and 7.1; notes 0003,
+Status: Accepted · 23 November 2026, accepted 25 November 2026 · Built 7 December 2026 · Related: DESIGN.md sections 6.1, 6.7 and 7.1; notes 0003,
 0004, 0005, 0007, 0010, 0011, 0019, 0028 to 0031; `docs/m7-plan.md` (Q6, Q7, Q9, Q11, Q13);
 milestone M7
 

@@ -1,7 +1,7 @@
 # 0034: Being told: watching folders, settings and the log
 
 Status: Accepted · 4 December 2026, accepted 4 December 2026 (from its summary, before it was
-written out) · Related: notes 0002 (rule 12), 0014 (`pbr.file`), 0017 and 0024 (`pbr.users`,
+written out) · Built 7 December 2026 · Related: notes 0002 (rule 12), 0014 (`pbr.file`), 0017 and 0024 (`pbr.users`,
 settings), 0030 (`/Volumes`), 0032 (the log); milestone M7
 
 ## The problem

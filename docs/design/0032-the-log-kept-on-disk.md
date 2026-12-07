@@ -1,6 +1,6 @@
 # 0032: The log kept on disk
 
-Status: Accepted · 4 December 2026, accepted 4 December 2026 · Related: notes 0006 (the kernel log object), 0009, 0017
+Status: Accepted · 4 December 2026, accepted 4 December 2026 · Built 7 December 2026 · Related: notes 0006 (the kernel log object), 0009, 0017
 (the system volume), 0027 (kernel interface 1.4), 0031 (seeing what happens on Roxy);
 milestone M7
 

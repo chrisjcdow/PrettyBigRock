@@ -1,6 +1,6 @@
 # 0031: The USB stick image, how M7 is tested, and the order of building
 
-Status: Accepted · 26 November 2026, accepted 26 November 2026 · Related: DESIGN.md section 14; notes 0004, 0017, 0026 to
+Status: Accepted · 26 November 2026, accepted 26 November 2026 · Built 7 December 2026 · Related: DESIGN.md section 14; notes 0004, 0017, 0026 to
 0030; `docs/m7-plan.md` (Q5, Q6, Q8, Q9, Q10, Q11, Q12); milestone M7
 
 ## The problem

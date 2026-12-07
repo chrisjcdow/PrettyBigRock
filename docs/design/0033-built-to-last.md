@@ -1,6 +1,6 @@
 # 0033: Built to last: robustness at scale, and updates without restarting
 
-Status: Accepted · 4 December 2026, accepted 4 December 2026 · Related: DESIGN.md sections 2, 6 and 7; notes 0002 (rules
+Status: Accepted · 4 December 2026, accepted 4 December 2026 · Built 7 December 2026 (rules 11 to 16 of note 0002; the rest is placed in ROADMAP.md's milestones) · Related: DESIGN.md sections 2, 6 and 7; notes 0002 (rules
 11 to 13), 0007 (the system page), 0012 and 0018 (supervision), 0032 (the log); ROADMAP.md
 
 ## The problem
