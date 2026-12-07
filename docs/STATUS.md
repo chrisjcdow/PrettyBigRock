@@ -265,6 +265,12 @@ Open… could open a file another Notepad showed (`6da1e60`, the picker asks fir
 a resize took a scrolled-back Terminal to the prompt (it now keeps its place). Note 0035 (files
 that change) accepted for M8.
 
+**Roxy, visit 5, 7 December** (Chris; BIOS only, nothing since visit 4 depends on the way in;
+Rufus 4.16 wrote over visit 4's stick without a wipe): Open… of a file another Notepad showed
+brought that one forward and the second kept its file ("open elsewhere"); Files showed PBR LOGS
+for four minutes with one log line (the loop is gone); `owner` removed after Welcome. Next: the
+release, on Chris's go-ahead.
+
 **Roxy, visit 5, as planned** (`build/release/roxy-visit5.zip` on Impala, a release build of
 `9dba351` with Intel's microcode; the image's SHA-256 starts `06f79a6a`): Notepad from the
 start menu, Save as… a file; a second Notepad from Files with another file; its Open… choosing
