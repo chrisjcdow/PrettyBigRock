@@ -295,7 +295,8 @@ impl Disks {
     }
 
     /// Looks at the device manager's list, `wait`ing (up to 30 seconds) for disk drivers it
-    /// lists as starting. Opens every disk it hasn't seen (recognising one from before a
+    /// lists as starting, and for controllers whose drivers are starting (their disks come
+    /// once they run). Opens every disk it hasn't seen (recognising one from before a
     /// device manager restart by its fingerprint), and notes which are new and which have gone
     /// ([`Disks::take_changes`]).
     pub fn poll(&mut self, wait: bool) {
@@ -329,6 +330,14 @@ impl Disks {
                     Err(()) => waiting = true,
                 }
             }
+            // A controller whose driver is still starting (an AHCI controller) has no disks
+            // listed yet: they appear as its children once it runs. Waiting only for the disks
+            // already listed missed them, and the system volume on such a disk wasn't there
+            // when the users service looked (ARM64's release boot, before alpha.2).
+            waiting |= list.iter().any(|d| {
+                d.kind == DeviceClass::Controller
+                    && matches!(d.state, DeviceState::Starting | DeviceState::Restarting)
+            });
             if !wait || !waiting || time::now() > end {
                 return;
             }
