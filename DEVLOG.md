@@ -1796,3 +1796,9 @@ exception to "no third-party packages", our own cryptography with TLS 1.3 only a
 roots, three levels of network capability with DNS in the service, Chris holding the release
 key offline, NTP then NTS, updates from a file in M8, and `2.0.0-beta.1` at the end (an
 `alpha.3` midway if wanted). Next: the notes.
+
+Note 0036 (kernel interface 1.6, random numbers) drafted and accepted from its key decisions.
+Chris then asked whether recent AI progress in cryptanalysis should change the plan: plan Q14
+makes TLS's key exchange hybrid post-quantum from the start, signs releases with Ed25519 and
+SLH-DSA together, makes algorithms replaceable, uses the highest standard levels for our own
+long-lived keys, and adds a stage whose only job is to break our cryptography. Chris agreed.

@@ -3,7 +3,7 @@
 This is the plan for Chris and Claude to agree before M8's design notes are written, as
 `docs/m7-plan.md` was for M7. Once the notes are accepted they settle everything here; where they
 differ, the notes win. **Status: agreed by Chris on 7 December 2026** (Q1, Q5 and Q11 answered; Q2 to Q4, Q6 to Q8,
-Q10, Q12 and Q13 agreed as recommended; Q9 is settled with note 0040). Branch `m8` started at `bf0d82f` (M7's last commit,
+Q10, Q12, Q13 and Q14 agreed as recommended; Q9 is settled with note 0040). Branch `m8` started at `bf0d82f` (M7's last commit,
 the same as `main`).
 
 M8's aim (ROADMAP.md): **PrettyBigRock gets an address on your network and fetches a page from
@@ -91,11 +91,13 @@ virtio-net; Sonnet for the RTL8168 once virtio-net is reviewed.
 **0039 Cryptography, TLS 1.3 and HTTP.** Opus, and the most careful code in M8.
 - `lib/crypto`, our own (DESIGN.md's Q5, Q2 here): SHA-256 and SHA-384, HMAC and HKDF, X25519,
   ChaCha20-Poly1305, AES-128-GCM and AES-256-GCM, ECDSA P-256 and P-384 verification, RSA
-  signature verification, Ed25519; constant-time where secrets are involved; tested against
+  signature verification, Ed25519, and the post-quantum ML-KEM (FIPS 203) and SLH-DSA (FIPS
+  205) (Q14); constant-time where secrets are involved; tested against
   the published test vectors (NIST's, the RFCs', and Wycheproof's, Google's collection of
   edge cases that broke other libraries) and cross-checked on the host against OpenSSL.
 - `lib/x509`: certificates, chains, names, dates, and a root store (Q4).
-- `lib/tls`: TLS 1.3 only, as a client first (Q4). A library in the app's own process, so an
+- `lib/tls`: TLS 1.3 only, as a client first (Q4), with the hybrid post-quantum key exchange
+  X25519MLKEM768 from the start (Q14). A library in the app's own process, so an
   app's keys and data never pass through a shared service.
 - `lib/http`: HTTP/1.1, as a client first, with redirects and chunked transfers; enough for a
   "fetch" command in the shell and for downloading updates.
@@ -122,7 +124,8 @@ Sonnet can build the codecs from the note.
 **0042 Releases people can trust: signing, updates that fall back, reproducible builds, the
 image writer.** Opus.
 - Reproducible builds: a CI job that builds twice, on different paths and dates, and compares.
-- Signing: every release image and update signed with Ed25519, checked before use (Q8).
+- Signing: every release image and update signed with both Ed25519 and SLH-DSA, both checked
+  before use, in formats that name their algorithms and allow several keys (Q8, Q14).
 - Updates that fall back: two system slots on the boot partition, the new one tried once, the
   old one started again by itself if the new one doesn't reach the desktop (note 0033,
   section 3). In M8 an update is installed from a file; downloading it is Q10.
@@ -231,6 +234,32 @@ things that make it fit for others to try. If it lands without signed updates, `
 is already a roadmap line), but release `2.0.0-alpha.3` midway if Chris would like the files,
 pictures and wallpaper on Roxy before the network is finished; the beta then comes at the end.
 
+**Q14. Cryptography that lasts: quantum computers and AI.** *Agreed by Chris (7 December),
+after asking whether AI's recent progress in cryptanalysis should change the plan.* No
+deployed encryption has been broken by AI; AI's proven strength is finding mistakes in
+implementations and in new designs (Anthropic, July 2026: a weakness in HAWK, a post-quantum
+signature candidate), and the large companies backed a faster move to NIST's post-quantum
+standards on 2 December 2026. So:
+1. **TLS's key exchange is hybrid post-quantum from the start**: X25519MLKEM768 (RFC 10024),
+   X25519 together with ML-KEM (FIPS 203), so breaking either alone isn't enough, and traffic
+   recorded today can't be read later by a quantum computer. Plain X25519 stays for servers
+   without it.
+2. **Releases and updates carry two signatures**, Ed25519 and SLH-DSA (FIPS 205, hash-based,
+   relying only on the hash function), and both must hold. The release key is the most
+   long-lived secret in the system: its public half is built into loaders for years.
+3. **Algorithms can be replaced without a redesign**: every signature, key and update format
+   names its algorithm, the system accepts several keys, and a key can be rotated by an update.
+4. **256-bit symmetric keys and larger hashes where we choose**: AES-256 and ChaCha20 (a
+   quantum search halves a key's strength, leaving 128 bits, which NIST rates as its highest
+   category); SHA-384 or SHA-512 in long-lived signatures. For our own long-lived keys the
+   **highest level each standard offers**: SLH-DSA at its 256-bit level, ML-KEM-1024 where we
+   choose both ends. With websites, whatever the server offers.
+5. **Against bugs found by AI**: fuzzing, Wycheproof, constant-time code checked by tests, the
+   cross-check against OpenSSL, and a stage of its own in which a Claude review's only job is
+   to break `lib/crypto` and `lib/tls` before anything relies on them; outside review before
+   2.0 still wanted.
+Website certificates stay classical until the web moves; decision 3 lets us follow.
+
 ## 4. Open questions from earlier notes
 
 **Settle in M8:**
@@ -258,8 +287,9 @@ pictures and wallpaper on Roxy before the network is finished; the beta then com
 6. **Network devices**: `pbr.net`, virtio-net, then the RTL8168 (Roxy visit: link up).
 7. **The stack**: `lib/net` on the host and fuzzed, then `services/net`, DHCP, IPv6, DNS,
    the network capability, NTP (Roxy visit: an address from Chris's router).
-8. **TLS and HTTP**: the rest of `lib/crypto`, `lib/x509`, `lib/tls`, `lib/http`, `fetch`, NTS
-   (Roxy visit: a real website).
+8. **TLS and HTTP**: the rest of `lib/crypto` (with ML-KEM and SLH-DSA), `lib/x509`, `lib/tls`,
+   then the review that tries to break them (Q14), `lib/http`, `fetch`, NTS (Roxy visit: a
+   real website).
 9. **Releases people can trust**: reproducible builds, signing, updates that fall back, Secure
    Boot, the image writer.
 10. **Soak test**, the review, the release (Q12).

@@ -47,7 +47,7 @@ written to be read cold.
 | [0033](0033-built-to-last.md) | Built to last: robustness at scale, and updates without restarting | Accepted |
 | [0034](0034-being-told.md) | Being told: watching folders, settings and the log | Accepted |
 | [0035](0035-files-that-change.md) | Files that change: versions, refused overwrites, durability, and beyond one computer | Accepted |
-| [0036](0036-kernel-1.6-random-numbers.md) | Kernel interface 1.6: random numbers | Draft |
+| [0036](0036-kernel-1.6-random-numbers.md) | Kernel interface 1.6: random numbers | Accepted |
 
 ## Writing a note
 

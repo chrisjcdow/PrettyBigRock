@@ -12,7 +12,10 @@ TLS 1.3, HTTP), 0040 (PNG, JPEG, screenshots, wallpapers), 0041 (time zones, MIM
 stages, release) are next, drafted by Opus and accepted from summaries. Roxy's Ethernet is an
 **RTL8168E** (XID `0x2c2`); Linux's own driver often left its link down at start, so Roxy runs
 Realtek's `r8168`. Roxy has no global IPv6. Fuzzing with `cargo fuzz` is allowed as a test tool
-in its own `fuzz/` workspace (plan Q2). **Next**: draft notes 0036 onwards; meanwhile stage 0,
+in its own `fuzz/` workspace (plan Q2). Plan Q14 (Chris, after asking about AI and
+encryption): hybrid post-quantum TLS (X25519MLKEM768), releases signed with Ed25519 and SLH-DSA,
+algorithms replaceable, 256-bit keys, and a review stage that tries to break our cryptography.
+**Note 0036 (random numbers) is accepted.** **Next**: draft notes 0037 onwards; meanwhile stage 0,
 log levels (note 0032, section 2).
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on

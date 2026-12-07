@@ -1,6 +1,6 @@
 # 0036: Kernel interface 1.6: random numbers
 
-Status: Draft · 7 December 2026 · Related: DESIGN.md section 16 (Q5), notes 0003 (the boot
+Status: Accepted · 7 December 2026, accepted 7 December 2026 (from its key decisions) · Related: DESIGN.md section 16 (Q5), notes 0003 (the boot
 information's `random_seed`), 0004 (where the loaders find it), 0007 (system calls, section 7's
 versions), 0010 (device access), 0027 (kernel 1.4), 0033 (built to last); `docs/m8-plan.md`;
 milestone M8
@@ -197,4 +197,6 @@ ARM64 EL1, so a machine with it and one without are both tested.
 
 ## Changes
 
+- 7 December 2026: accepted by Chris from its key decisions. Its 256-bit keys already meet
+  `docs/m8-plan.md`'s Q14 (cryptography that lasts).
 - 7 December 2026: first draft.
