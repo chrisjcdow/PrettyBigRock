@@ -1132,8 +1132,12 @@ impl Run<'_> {
     /// wallpaper, on the main screen the icons and the taskbar. The clock is left out (and the
     /// pointer is put on it).
     fn desktop_pictures(&mut self) -> Result<(), String> {
-        let v = self.view("only the desktop's windows", |v| {
-            !v.windows.is_empty() && v.windows.iter().all(|w| w.title.starts_with("Desktop"))
+        // The taskbar too: when the screens come after the desktop has started (they can, after
+        // a restart), the wallpaper's window is made before the taskbar's, and a view between
+        // the two isn't the finished desktop.
+        let v = self.view("only the desktop's windows, the taskbar among them", |v| {
+            v.window("Desktop \u{2014} Taskbar").is_some()
+                && v.windows.iter().all(|w| w.title.starts_with("Desktop"))
         })?;
         let shown: Vec<ScreenLine> = v.screens.iter().filter(|s| s.mirrors == 0).cloned().collect();
         let bar = v.window("Desktop \u{2014} Taskbar").cloned().ok_or("no taskbar")?;
