@@ -1,0 +1,255 @@
+# M8 plan: networking (draft, 7 December 2026)
+
+This is the plan for Chris and Claude to agree before M8's design notes are written, as
+`docs/m7-plan.md` was for M7. Once the notes are accepted they settle everything here; where they
+differ, the notes win. **Status: draft.** Branch `m8` started at `bf0d82f` (M7's last commit,
+the same as `main`).
+
+M8's aim (ROADMAP.md): **PrettyBigRock gets an address on your network and fetches a page from
+a web server, a screenshot can be taken from the desktop and opened in Paint, and the desktop
+shows the photo wallpaper or, chosen instead, Table Mountain at dusk.** Around that, the roadmap
+gives M8 files that change (note 0035, accepted), our own image writer, the time zone database
+and MIME types, and note 0033's fuzzing, soak tests, reproducible builds and signed releases
+and updates.
+
+M8 is the largest milestone yet, and the first in which PrettyBigRock reads what strangers send
+it at their own pace: every packet is hostile until parsed. That is why fuzzing comes first
+(note 0033, section 6) and why the order in section 5 puts the network stack's parsers, host-
+tested and fuzzed, before anything is connected.
+
+## 1. What M8 has to work with
+
+**Roxy's Ethernet**: a Realtek RTL8111/8168, PCI `10ec:8168` revision 06, at `02:00.0`
+(`docs/m7-plan.md`, section 1). Realtek's chips share one PCI ID across about forty
+versions, told apart by bits of the transmit configuration register, and several want a small
+"firmware" patch for their PHY (the part that talks to the cable) that Linux loads from
+`rtl_nic/*.fw`. Which version Roxy's is decides how much work the driver is (Q1).
+
+**QEMU**: virtio-net on both architectures, and user-mode networking ("slirp"), which gives a
+guest a private network with a DHCP server, a DNS server and the host at `10.0.2.2`. No
+internet is needed: a web server on the host is reached through it. QEMU can also join two
+guests, or a guest and a test program, through a socket (Q7).
+
+**What exists already**: the ring buffers in `granite` (note 0008) were built for drivers'
+bulk data; the boot information carries a random seed (note 0003); `lib/crc` has CRC-32;
+`lib/testpng` writes PNG files on the host for the reference pictures, with no compression.
+There is no compressed picture format, no cryptography and no source of random numbers for
+programs.
+
+**The photo**: `art/wallpapers/table-mountain-from-bloubergstrand.jpg`, a baseline JPEG,
+4000x2252, 1.3 MB, with its EXIF place and time kept (Chris's choice). Baseline is the simple
+kind of JPEG: a decoder for it is a few hundred careful lines.
+
+## 2. The design notes M8 needs
+
+Every note is Opus's: each hands out a capability, parses what strangers send, or holds a key.
+Sonnet then builds what follows existing patterns (the drivers after the first, the extra
+tests, the image writer's Windows half, the apps' conflict dialogs after Notepad's).
+
+**0035 Files that change.** *Accepted* (7 December). Built early (section 5).
+
+**0036 Kernel interface 1.6: random numbers, and what networking needs from the kernel.** Opus.
+- A system call for random bytes, from a generator in the kernel (ChaCha20-based, as Linux and
+  the BSDs use) seeded from the boot information's seed, `RDSEED`/`RDRAND` and ARM's `RNDR` where
+  the processor has them, virtio-rng in QEMU, and timing jitter, and reseeded as it runs.
+  TLS, TCP's sequence numbers, DNS's query IDs and the signing tools all need it; a weak one
+  breaks all of them at once. (Version 1.5 is note 0032's log.)
+- Whatever else the stack shows up: timers at millisecond resolution for TCP, and a cheap way
+  for a driver to hand the stack many frames at once (probably nothing new: rings already do).
+
+**0037 Network devices: `pbr.net`, virtio-net and the RTL8168.** Opus for the interface and
+virtio-net; Sonnet for the RTL8168 once virtio-net is reviewed.
+- `pbr.net`: what a network driver offers the stack. A pair of rings of frames, the hardware
+  address, link up and down (told, not polled: note 0034), and the checksum and segmentation
+  help the device can give (used only once everything works without it).
+- The drivers hold only their device (note 0010). Roxy has no IOMMU, so on Roxy the RTL8168's
+  driver is trusted with DMA, as every DMA driver there already is.
+
+**0038 The network stack and the network as a capability.** Opus.
+- One service, `services/net`, with Ethernet, ARP, IPv4, IPv6 and neighbour discovery, ICMP,
+  UDP and TCP, each following its RFCs strictly (a table of which RFCs, and of which "should"s
+  we take), host-tested and fuzzed as a library, `lib/net`, with no knowledge of drivers.
+- Addresses: DHCP for IPv4; SLAAC and router advertisements for IPv6 (with RDNSS, the DNS
+  servers a router announces); DHCPv6 later if a network needs it (Q5).
+- **DNS** in the service, not in apps: an app asks for a name, never for a raw resolver, so a
+  hostile app can't use DNS to smuggle data out unseen, and every app shares one cache.
+- **The network as a capability** (DESIGN.md section 7.1): what an app may reach, from its
+  manifest, shown in the permissions viewer and taken back like any capability (Q3).
+- **NTP** for the clock (Q6), and what the clock does when the network's time disagrees.
+- The socket interface (`pbr.socket`), shaped so that M9's POSIX sockets translate to it
+  directly.
+
+**0039 Cryptography, TLS 1.3 and HTTP.** Opus, and the most careful code in M8.
+- `lib/crypto`, our own (DESIGN.md's Q5, Q2 here): SHA-256 and SHA-384, HMAC and HKDF, X25519,
+  ChaCha20-Poly1305, AES-128-GCM and AES-256-GCM, ECDSA P-256 and P-384 verification, RSA
+  signature verification, Ed25519; constant-time where secrets are involved; tested against
+  the published test vectors (NIST's, the RFCs', and Wycheproof's, Google's collection of
+  edge cases that broke other libraries) and cross-checked on the host against OpenSSL.
+- `lib/x509`: certificates, chains, names, dates, and a root store (Q4).
+- `lib/tls`: TLS 1.3 only, as a client first (Q4). A library in the app's own process, so an
+  app's keys and data never pass through a shared service.
+- `lib/http`: HTTP/1.1, as a client first, with redirects and chunked transfers; enough for a
+  "fetch" command in the shell and for downloading updates.
+
+**0040 Pictures: PNG, JPEG, screenshots and photo wallpapers.** Opus for the capture rule;
+Sonnet can build the codecs from the note.
+- `lib/png` (reading and writing, with our own deflate and inflate, replacing `lib/testpng`'s
+  stored blocks) and `lib/jpeg` (reading baseline and progressive JPEG), both fuzzed.
+- Screenshots: the display server captures only for a client the sandbox manager has marked,
+  by a manifest key only system apps can hold (note 0022's security table gains one row).
+  Print Screen saves to `Pictures` (Q9). Screen recording waits for M15.
+- Wallpapers: a choice in the desktop's settings between the photo, filling any screen's shape
+  by cropping, and the drawn "Table Mountain at dusk", which every release keeps.
+
+**0041 Time zones and kinds of file.** Opus (it changes settings and manifests).
+- The IANA time zone database, compiled at build time into a compact table in the system
+  (it is public domain, so it can be kept in the repository like Roxy's ACPI tables), so the
+  setting becomes a place ("Africa/Johannesburg") with its daylight saving, and the clock
+  changes by itself when a rule says so (note 0034: told, not polled).
+- MIME types beside extensions: manifests' `opens` names kinds (`text/plain`), Files' Open
+  with… uses them, and a file's kind is found from its extension first and its first bytes
+  second.
+
+**0042 Releases people can trust: signing, updates that fall back, reproducible builds, the
+image writer.** Opus.
+- Reproducible builds: a CI job that builds twice, on different paths and dates, and compares.
+- Signing: every release image and update signed with Ed25519, checked before use (Q8).
+- Updates that fall back: two system slots on the boot partition, the new one tried once, the
+  old one started again by itself if the new one doesn't reach the desktop (note 0033,
+  section 3). In M8 an update is installed from a file; downloading it is Q10.
+- UEFI Secure Boot: the loaders signed (Q8).
+- **The image writer** (`tools/writer`), one Rust program for Windows and Linux (Q11): only
+  removable drives, the SHA-256 and the signature checked, the drive held, the partition table
+  written last, read back and compared.
+
+**0043 How M8 is tested, the order of building, and the release.** Opus.
+- Fuzzing in CI from stage 1 (Q2), the hostile-network tests (Q7), the soak test on Impala,
+  Roxy's visits, and the release (Q12).
+
+## 3. Questions, with recommendations
+
+**Q1. Which RTL8168 Roxy has.** *Asking Chris:* on Roxy's Linux, the output of
+`sudo dmesg | grep -i r8169` and `ls /lib/firmware/rtl_nic/`. The first line names the chip
+version (for example "RTL8168e/8111e"); the second shows whether Linux loads a PHY patch for it.
+*Recommend:* write the driver for Roxy's version and the few around it, from Realtek's
+published register descriptions and the documented behaviour of the open drivers (read, not
+copied: their licences are GPL and BSD). If Roxy's chip needs a PHY patch, it is firmware under
+DESIGN.md section 14's rule: optional, never in the repository, taken from a path the build tool
+is given, checked as untrusted data, listed with its licence. Most versions link without it, at
+worst at a lower speed.
+
+**Q2. Fuzzing needs one exception to "no third-party packages".** Note 0033 chose
+`cargo fuzz`, which is libFuzzer through two outside crates and a nightly compiler (for the
+coverage instrumentation that lets a fuzzer learn which inputs reach new code). Note 0002 allows
+only our own crates. *Recommend:* allow it as a **test tool**, like QEMU: a separate `fuzz/`
+workspace that the system's build never sees, with its own pinned nightly toolchain, listed in
+DESIGN.md section 14 under tools. The alternative, our own coverage-guided fuzzer, is possible
+(the compiler's coverage instrumentation is the hard part, and it is the same nightly feature)
+but would be weeks of work to be worse than libFuzzer. Nothing fuzzed ships with fuzzing code in
+it.
+
+**Q3. What "the network as a capability" means for an app.** *Recommend:* three levels a
+manifest can ask for, the user can see in the permissions viewer and can turn off:
+- **`network local`**: only the local network (the router, a printer, a NAS);
+- **`network internet`**: outgoing connections anywhere;
+- **`network listen PORT`**: accepting connections, for servers (M14), system apps only at
+  first.
+An app without one can't send a packet or look up a name. Narrower grants ("only
+api.example.com") fit the same capability later. Built-in apps in M8: only the shell's `fetch`
+and the updater need the internet.
+
+**Q4. Cryptography and TLS: how far, and whose roots.** *Recommend:* our own cryptography (the
+DESIGN.md Q5 plan, which this settles), TLS 1.3 only (nearly every web server offers it; TLS 1.2
+doubles the work and the risk), client first, server in M14. For the certificates a web
+server shows, the root store is **Mozilla's** list of trusted certificate authorities, the one
+Firefox and most Linux systems use: data, not code, refreshed with each release, listed in
+DESIGN.md section 14 with its licence (MPL-2.0). Outside review of `lib/crypto` would be worth
+having before 2.0; any offer welcome.
+
+**Q5. IPv6.** The roadmap has IPv4 and IPv6 together. *Asking Chris:* does your home network
+(Roxy's) have IPv6 from your provider? *Recommend:* both from the start either way (QEMU's
+slirp offers IPv6 too), with SLAAC and router advertisements; DHCPv6 only when a network is
+found that needs it.
+
+**Q6. The clock from the network.** Plain NTP is unauthenticated: anyone on the path can move
+the clock, and certificates' dates then lie. *Recommend:* NTP to the server DHCP names (or
+`pool.ntp.org`) as soon as the stack works, accepting small corrections at once and a large one
+only when several servers agree; **NTS** (NTP with TLS-made keys, RFC 8915; offered by
+Cloudflare and Netnod) once TLS works, preferred over plain NTP. The battery clock stays the
+start-up time.
+
+**Q7. Testing the network without the internet.** *Recommend:* CI and the boot tests never touch
+the internet. The desktop boot gets an address from QEMU's slirp DHCP and fetches a page from a
+small web server the test runner starts on the host (a test certificate authority for HTTPS,
+which the test build trusts). A second QEMU network, a socket to a Python test program, sends
+hostile traffic (bad checksums, overlapping fragments, TCP segments out of window, floods) and
+checks the system stays up and answers correctly; the host tests do the same to `lib/net` far
+faster. On Roxy, Chris's router hands the address and a real website is fetched.
+
+**Q8. Who holds the signing keys.** *Recommend:* an Ed25519 release key that **Chris** holds,
+offline (on Impala, or better a USB stick kept apart), never given to GitHub: CI builds, Chris
+checks the build is reproduced and signs, and only then is the release published. The public
+key is built into the loaders and the updater. For **Secure Boot**, our own key, which the
+user enrolls in the firmware once (instructions in the release); signing by Microsoft (so
+it starts on any PC with Secure Boot on, unchanged) needs a company, a review and a shim
+loader, and waits. Roxy predates Secure Boot; Harriet has it, so Harriet is where it is tried.
+
+**Q9. Screenshots.** *Recommend:* Print Screen saves the whole desktop (every screen, as
+placed) as one PNG in `Pictures`, named by date and time ("Screenshot 2026-12-07 08.52.36.png");
+Alt+Print Screen saves only the window in front. A small note slides in saying where it went.
+Screen recording waits for M15's video work.
+
+**Q10. Downloading updates in M8?** *Recommend:* no. M8 builds signing and updates that fall
+back, installed from a file you choose (an update image on a stick); downloading them from
+GitHub needs TLS, HTTP, redirects and a place to publish, and is better as its own small step at
+M9's start, once the network has run on Roxy for a while.
+
+**Q11. The image writer: window or command line?** It runs on Harriet (Windows) and Impala
+(Linux), with no outside crates, so on Windows every system call is declared by hand. *Asking
+Chris*, recommending: a command-line program first (it lists removable drives, you type the
+number, it shows the drive's size and name and asks you to type `yes`), then a small window on
+Windows using its own controls once that works. Writing it as a PrettyBigRock app stays in
+"Beyond".
+
+**Q12. The release at the end of M8.** *Recommend:* `2.0.0-beta.1`, the first beta, because M8
+is where the system is first signed, can fall back from a bad update, and talks to the world: the
+things that make it fit for others to try. If it lands without signed updates, `2.0.0-alpha.3`.
+
+**Q13. Splitting M8.** M8 holds more than M7. *Recommend:* keep it as one milestone (each part
+is already a roadmap line), but release `2.0.0-alpha.3` midway if Chris would like the files,
+pictures and wallpaper on Roxy before the network is finished; the beta then comes at the end.
+
+## 4. Open questions from earlier notes
+
+**Settle in M8:**
+- The log's levels: every record is "info" today (note 0032, section 2's macros exist; programs
+  haven't moved over). Stage 0.
+- The serial-cable checks (note 0031, section 4), when the cable comes.
+- A backtrace of GitHub's QEMU SIGSEGV, if it happens again (Stress keeps cores now).
+- The logo, after Chris's feedback on the sketches.
+- Named time zones with summer time (note 0024): note 0041.
+- Note 0035's open questions (where RockFS keeps the change count; FAT32 drafts).
+
+**Can wait:** everything in M7's "can wait" list that M8 doesn't touch; Wayland (M12); the IOMMU
+(M11).
+
+## 5. Order of building (a first sketch; note 0043 settles it)
+
+0. This plan and notes 0036 to 0043, accepted. Meanwhile, the things left from M7: log levels.
+1. **Fuzzing**: `fuzz/`, targets for every parser that exists, in CI (Q2).
+2. **Files that change** (note 0035): versions, drafts and publish, watching files, Notepad's
+   conflict dialog in sandstone.
+3. **Random numbers** (kernel 1.6), then `lib/crypto`'s hashes and signatures: enough for
+   signing and the image writer's checks.
+4. **Pictures**: `lib/png`, `lib/jpeg`, screenshots, the photo wallpaper.
+5. **Time zones and MIME types.**
+6. **Network devices**: `pbr.net`, virtio-net, then the RTL8168 (Roxy visit: link up).
+7. **The stack**: `lib/net` on the host and fuzzed, then `services/net`, DHCP, IPv6, DNS,
+   the network capability, NTP (Roxy visit: an address from Chris's router).
+8. **TLS and HTTP**: the rest of `lib/crypto`, `lib/x509`, `lib/tls`, `lib/http`, `fetch`, NTS
+   (Roxy visit: a real website).
+9. **Releases people can trust**: reproducible builds, signing, updates that fall back, Secure
+   Boot, the image writer.
+10. **Soak test**, the review, the release (Q12).
+
+Stages 2 to 5 don't need the network, so a midway `2.0.0-alpha.3` (Q13) would follow stage 5.
