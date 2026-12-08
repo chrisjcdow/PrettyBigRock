@@ -73,8 +73,8 @@ should all use it.
    its own, so the Moon and others can follow (section 5).
 10. **Several clocks at once.** A new setting, `clocks`, names up to four more zones, of any
     world, to show beside the main one: `clocks Europe/London Mars/Jezero` puts London's time
-   and Jezero's on the taskbar, each labelled. The Time zone… dialog gains an "Also show"
-   list, and `date ZONE` shows any zone in the shell.
+    and Jezero's on the taskbar, each labelled. The Time zone… dialog gains an "Also show"
+    list, and `date ZONE` shows any zone in the shell.
 
 ## The design
 
