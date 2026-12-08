@@ -42,6 +42,7 @@ pub mod memory;
 pub mod message;
 pub mod notification;
 pub mod process;
+pub mod random;
 pub mod ring;
 #[cfg(target_os = "prettybigrock")]
 pub mod start;

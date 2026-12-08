@@ -56,6 +56,10 @@ pub enum Class {
     UsbHost,
     /// A test driver (`pbr.test.usb`), started only in self-test runs.
     Test,
+    /// A hardware random generator (`class random`): it serves nothing, and feeds the kernel's
+    /// random pool. Its driver, and only it, is given the machine capability with the `ENTROPY`
+    /// right (docs/design/0036-kernel-1.6-random-numbers.md, section 3).
+    Random,
 }
 
 /// The devices that are neither on PCI nor described by ACPI: only the firmware's framebuffer
@@ -296,6 +300,7 @@ impl Manifest {
                         "controller" => Class::Controller,
                         "usb-host" => Class::UsbHost,
                         "test" => Class::Test,
+                        "random" => Class::Random,
                         _ => return Err(Error::BadValue),
                     },
                 )?,

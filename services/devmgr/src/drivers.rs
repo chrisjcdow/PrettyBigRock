@@ -70,6 +70,7 @@ pub fn device_class(c: Class) -> pbr_interfaces::pbr_devices::DeviceClass {
         Class::Display => DeviceClass::Display,
         Class::Controller => DeviceClass::Controller,
         Class::UsbHost => DeviceClass::UsbHost,
+        Class::Random => DeviceClass::Random,
         Class::Test => DeviceClass::Test,
     }
 }
@@ -122,6 +123,8 @@ pub struct Plan {
     /// drives the screen must be able to stop the kernel drawing its text on it
     /// (`console_screen_release`, note 0010 section 7). Nothing else is given it.
     pub log_control: Option<Handle>,
+    /// For a `class random` driver: the machine capability with `ENTROPY`, to pass on.
+    pub entropy: Option<Handle>,
     /// A USB class driver's capability to its interface on the host driver (note 0029,
     /// section 6), opened afresh for each start.
     pub usb: Option<Handle>,
@@ -178,6 +181,7 @@ pub fn plan(
     pool: Option<&Interrupts>,
     keeper: Option<&supervisor::Client>,
     log_control: Option<&Handle>,
+    entropy: Option<&Handle>,
     wired: Option<(&Interrupts, Wired)>,
 ) -> Result<Plan, PlanError> {
     let mut record = Record::new(Kind::Pci);
@@ -279,6 +283,7 @@ pub fn plan(
         ports: None,
         ports2: None,
         log_control: if m.class == Class::Display { copy_log_control(log_control) } else { None },
+        entropy: if m.class == Class::Random { copy_entropy(entropy) } else { None },
         usb: None,
     })
 }
@@ -315,6 +320,7 @@ pub fn plan_usb(r: &UsbRecord, usb: Handle) -> Result<Plan, PlanError> {
         ports: None,
         ports2: None,
         log_control: None,
+        entropy: None,
         usb: Some(usb),
     })
 }
@@ -328,6 +334,16 @@ fn copy_log_control(log_control: Option<&Handle>) -> Option<Handle> {
         // copy has only `CONTROL`.)
         h.duplicate(rights::CONTROL | rights::DUPLICATE | rights::TRANSFER)
             .map_err(|e| granite::warn!("devmgr: copying the kernel log for the screen: {e}"))
+            .ok()
+    })
+}
+
+/// A copy of the machine capability with `ENTROPY`, for a hardware random generator's plan
+/// (the driver's own copy has only `ENTROPY`).
+fn copy_entropy(entropy: Option<&Handle>) -> Option<Handle> {
+    entropy.and_then(|h| {
+        h.duplicate(rights::ENTROPY | rights::DUPLICATE | rights::TRANSFER)
+            .map_err(|e| granite::warn!("devmgr: copying the entropy capability: {e}"))
             .ok()
     })
 }
@@ -400,6 +416,7 @@ pub fn plan_legacy(
         ports: Some(slice),
         ports2,
         log_control: None,
+        entropy: None,
         usb: None,
     })
 }
@@ -435,6 +452,7 @@ pub fn plan_framebuffer(
         ports: None,
         ports2: None,
         log_control,
+        entropy: None,
         usb: None,
     })
 }
@@ -520,6 +538,12 @@ pub fn start(
         && d.manifest.class == Class::Display
     {
         grants.push((role::LOG_CONTROL, log.raw(), rights::CONTROL, false));
+    }
+    // Only a hardware random generator's driver may feed the kernel's random pool.
+    if let Some(e) = &plan.entropy
+        && d.manifest.class == Class::Random
+    {
+        grants.push((role::ENTROPY, e.raw(), rights::ENTROPY, false));
     }
     // A USB class driver's one device capability: its interface. Sending to it is all it
     // needs; copying it would let a class driver hand its interface to someone else.

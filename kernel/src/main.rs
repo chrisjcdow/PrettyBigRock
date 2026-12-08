@@ -104,6 +104,11 @@ pub fn boot_description() -> (&'static [Framebuffer], u64) {
     (&b.framebuffers, b.acpi_rsdp)
 }
 
+/// Whether the loader gave a random seed (anything but zeros).
+pub fn boot_seeded() -> bool {
+    BOOT.get().is_some_and(|b| b.seeded)
+}
+
 /// The kernel's command line.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn command_line() -> &'static str {
@@ -158,7 +163,9 @@ pub fn kernel_main(boot_info: u64, direct_map_base: u64) -> ! {
         };
         String::from_utf8_lossy(b).trim().into()
     };
-    rng::seed(&info.random_seed);
+    // The loader's random seed goes into the pool now; the generator starts once the cores are
+    // known (note 0036).
+    rng::add(rng::Source::LoaderSeed, &info.random_seed);
     let mut startup = None;
     let mut microcode = None;
     if !info.modules.is_none() {
@@ -234,6 +241,7 @@ extern "C" fn continue_start_up() -> ! {
     let m = hw_machine();
     let ids: Vec<u64> = m.cores.iter().map(|c| c.hw_id).collect();
     percpu::create(&ids);
+    rng::start(ids.len());
     for (cpu, core) in percpu::all().iter().zip(&m.cores) {
         arch::set_core_info(cpu, core);
     }
@@ -348,7 +356,7 @@ fn report(boot: &Boot) {
     } else {
         kprintln!("Started from:  partition {}", pbr_bootinfo::GuidText(boot.boot_partition));
     }
-    kprintln!("Randomness:    {}", if boot.seeded { "seeded" } else { "none available" });
+    kprintln!("Random:        {}", rng::sources());
     if boot.boot_time_ns == 0 {
         kprintln!("Time:          unknown");
     } else {

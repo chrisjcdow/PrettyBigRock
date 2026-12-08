@@ -441,6 +441,7 @@ dependencies = [
  "pbr-archive",
  "pbr-bootinfo",
  "pbr-captree",
+ "pbr-crypto",
  "pbr-elf",
  "pbr-font",
  "pbr-logring",

@@ -25,6 +25,9 @@ flexible enum DeviceClass {
     Controller @7,
     /// A test driver, started only in self-test runs (`pbr.test.usb`).
     Test @8,
+    /// A hardware random generator: its driver feeds the kernel's random pool and serves
+    /// nothing (docs/design/0036-kernel-1.6-random-numbers.md). (`Network @9` is note 0037's.)
+    Random @10,
 }
 
 /// Where a device's driver is.

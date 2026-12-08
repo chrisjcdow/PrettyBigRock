@@ -23,7 +23,7 @@ use alloc::vec;
 
 /// The interface version (note 0007, section 7; 1.2 is note 0013, 1.3 note 0019, 1.4
 /// note 0027).
-pub const VERSION: (u64, u64) = (1, 5);
+pub const VERSION: (u64, u64) = (1, 6);
 
 type R = Result<(u64, u64), Error>;
 
@@ -163,6 +163,34 @@ fn dispatch(me: &Arc<Thread>, p: &Arc<Process>, num: u64, a: [u64; 6]) -> R {
         // Version and time.
         1 => Ok(VERSION),
         2 => Ok((time::now_ns(), 0)),
+
+        // Random numbers (note 0036): `random` fills the buffer at a[0] with a[1] bytes (at
+        // most 64 KiB) and needs no capability; `random_add` (a driver with `ENTROPY` on the
+        // machine object a[0]) feeds a[2] bytes (at most 4 KiB) from a[1] into the pool.
+        3 => {
+            if a[1] > 64 * 1024 {
+                return Err(Error::TooBig);
+            }
+            let mut bytes = vec![0u8; a[1] as usize];
+            crate::rng::fill(&mut bytes);
+            let copied = p.space.lock().copy_out(a[0], &bytes);
+            pbr_crypto::wipe::wipe(&mut bytes);
+            copied.map(|()| (0, 0))
+        }
+        4 => {
+            let e = get(p, a[0])?;
+            if !matches!(e.object, Object::Machine) {
+                return Err(Error::WrongType);
+            }
+            require(e.rights, rights::ENTROPY)?;
+            if a[2] > 4096 {
+                return Err(Error::TooBig);
+            }
+            let mut bytes = vec![0u8; a[2] as usize];
+            p.space.lock().copy_in(a[1], &mut bytes)?;
+            crate::rng::add_from_driver(p.id, &bytes);
+            Ok((0, 0))
+        }
 
         // Handles.
         10 => caps::close(p, handle_arg(a[0])?).map(|()| (0, 0)),

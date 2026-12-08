@@ -69,6 +69,8 @@ pub fn start(selftest: bool) {
 /// Called by an architecture's interrupt handler, after it has masked the interrupt (if it's a
 /// level-triggered line) and told the controller it's been taken. Takes no locks.
 pub fn fired(id: u32) {
+    // When interrupts come is unpredictable from outside: the random generator mixes it in.
+    crate::rng::interrupt(id);
     if id >= device::MSI_END {
         return;
     }

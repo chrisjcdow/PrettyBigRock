@@ -13,6 +13,7 @@ pub mod irqchip;
 pub mod microcode;
 pub mod mitigations;
 mod power;
+pub mod random;
 mod serial;
 mod smp;
 mod user;

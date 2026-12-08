@@ -19,6 +19,7 @@ bench = false
 pbr-archive = { path = "../lib/archive" }
 pbr-bootinfo = { path = "../lib/bootinfo" }
 pbr-captree = { path = "../lib/captree" }
+pbr-crypto = { path = "../lib/crypto" }
 pbr-elf = { path = "../lib/elf", features = ["alloc"] }
 pbr-font = { path = "../lib/font" }
 pbr-microcode = { path = "../lib/microcode" }

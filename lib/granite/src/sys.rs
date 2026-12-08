@@ -192,6 +192,9 @@ pub mod rights {
     pub const CONTROL: u32 = 1 << 8;
     /// The machine: turn it off or restart it.
     pub const POWER: u32 = 1 << 8;
+    /// The machine: add bytes from a hardware generator to the kernel's random pool
+    /// (interface 1.6; docs/design/0036-kernel-1.6-random-numbers.md).
+    pub const ENTROPY: u32 = 1 << 9;
     /// Every right.
     pub const ALL: u32 = 0x07FF;
 }
@@ -253,6 +256,8 @@ pub mod num {
     pub const NOTIFICATION_CREATE: u64 = 60;
     pub const NOTIFICATION_SIGNAL: u64 = 61;
     pub const NOTIFICATION_WAIT: u64 = 62;
+    pub const RANDOM: u64 = 3;
+    pub const RANDOM_ADD: u64 = 4;
     pub const LOG_WRITE: u64 = 70;
     pub const LOG_READ: u64 = 71;
     pub const LOG_WATCH: u64 = 73;
@@ -277,7 +282,7 @@ pub mod num {
 
 /// The interface version this `granite` is built for, recorded in every program's
 /// PrettyBigRock note.
-pub const VERSION: (u16, u16) = (1, 5);
+pub const VERSION: (u16, u16) = (1, 6);
 
 static CALL: AtomicU64 = AtomicU64::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(0);
@@ -395,6 +400,18 @@ pub fn clock_now() -> u64 {
 /// The kernel's interface version: (major, minor).
 pub fn version() -> (u64, u64) {
     call(num::VERSION, [0; 6]).unwrap_or((0, 0))
+}
+
+/// Fills `buf` (at most 64 KiB) with random bytes from the kernel (interface 1.6; note 0036).
+pub fn random(buf: &mut [u8]) -> Result<()> {
+    call(num::RANDOM, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]).map(|_| ())
+}
+
+/// Adds `bytes` (at most 4 KiB) from a hardware generator to the kernel's random pool,
+/// through `machine` (the machine object with the `ENTROPY` right; interface 1.6).
+pub fn random_add(machine: u32, bytes: &[u8]) -> Result<()> {
+    call(num::RANDOM_ADD, [machine.into(), bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0])
+        .map(|_| ())
 }
 
 /// Writes `text` to the kernel log through `log` (a handle with the write right), at `level`

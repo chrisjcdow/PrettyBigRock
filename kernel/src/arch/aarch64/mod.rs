@@ -8,6 +8,7 @@ mod exceptions;
 mod gic;
 pub mod irqchip;
 mod power;
+pub mod random;
 mod smp;
 mod timer;
 mod user;

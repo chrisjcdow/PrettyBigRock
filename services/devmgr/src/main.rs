@@ -202,6 +202,8 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let lines = start.take(role::INTERRUPTS).map(Interrupts);
     let public = Endpoint(take(start, PUBLIC, "an endpoint to serve")?);
     let log_control = start.take(LOG_CONTROL);
+    // The machine capability with `ENTROPY`, for hardware random generators' drivers (note 0036).
+    let entropy = start.take(role::ENTROPY);
     // Its supervisor (the root program), which keeps copies of DMA memory for it.
     let keeper = start.take(role::PARENT).map(|h| {
         let mut c = supervisor::Client::new(Endpoint(h));
@@ -372,6 +374,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             pool.as_ref(),
             keeper.as_ref(),
             log_control.as_ref(),
+            entropy.as_ref(),
             wired.as_ref().and_then(|w| lines.as_ref().map(|l| (l, *w))),
         )
         .map_err(|e| e.0);

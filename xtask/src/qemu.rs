@@ -104,12 +104,14 @@ pub const TESTS: &[Config] = &[
         cpu: Some("max"),
         expect: &[
             "on x86-64, started by UEFI.",
+            // The loader's seed (from the virtio generator, through UEFI), and jitter always.
+            "Random:        firmware seed",
+            ", jitter\n",
             "XSAVE, SMEP, SMAP",
             "Meltdown:      ",
             "System calls: 100000 in",
             "Cores:         4 found, 4 running",
             "Screens:       0",
-            "Randomness:    seeded",
             "Self-test passed",
             "Program self-test passed",
             "a block device (2048 sectors, reads, writes and refusals)",
@@ -142,6 +144,9 @@ pub const TESTS: &[Config] = &[
         cpu: Some("SandyBridge"),
         expect: &[
             "on x86-64, started by BIOS.",
+            // Roxy's processor has no RDRAND, and this machine no virtio generator: jitter alone,
+            // which must still be enough to start (note 0036, section 2).
+            "Random:        jitter\n",
             "USB self-test passed: 2 controllers;",
             "GenuineIntel",
             ", XSAVE",
@@ -184,11 +189,12 @@ pub const TESTS: &[Config] = &[
         cpu: None,
         expect: &[
             "on ARM64, started by UEFI.",
+            // The Cortex-A72 has no RNDR; the firmware's seed comes from the virtio generator.
+            "Random:        firmware seed, jitter\n",
             "exception level 1",
             "USB self-test passed: 1 controllers;",
             "Cores:         4 found, 4 running",
             "Screens:       1 (",
-            "Randomness:    seeded",
             "Self-test passed",
             "Program self-test passed",
             "a block device (2048 sectors, reads, writes and refusals)",
@@ -221,6 +227,8 @@ pub const TESTS: &[Config] = &[
             ", PAN",
             "Cores:         4 found, 4 running",
             "EL2 stub:      present and answering",
+            // QEMU's `max` processor has RNDRRS; there is no virtio generator here.
+            "RNDRRS, jitter\n",
             "Self-test passed",
             "Program self-test passed",
             "a block device (2048 sectors, reads, writes and refusals)",
@@ -463,7 +471,11 @@ pub(crate) fn command_on(
         if cfg.usb != Usb::Two {
             cmd.arg("-drive").arg(drive);
         }
-        cmd.args(["-device", "virtio-rng-pci"]);
+        // A hardware random generator on x86-64 UEFI only: the Roxy-like machine has none, as
+        // Roxy hasn't, so both kinds are tested (note 0036, section 5; note 0043, section 3).
+        if !cfg.bios {
+            cmd.args(["-device", "virtio-rng-pci"]);
+        }
         // The screen has a name so that the keyboard and mouse below can be tied to it: the
         // test runner then sends them keys without the PS/2 pair getting any (and the other
         // way round).
@@ -492,7 +504,11 @@ pub(crate) fn command_on(
             cmd.args(["-device", "ramfb,id=gpu"]);
         }
         cmd.arg("-drive").arg(format!("if=none,id=disk,{drive}"));
-        cmd.args(["-device", "virtio-blk-pci,drive=disk", "-device", "virtio-rng-pci"]);
+        cmd.args(["-device", "virtio-blk-pci,drive=disk"]);
+        // A hardware random generator at EL1 only; EL2 has none (note 0036, section 5).
+        if !cfg.el2 {
+            cmd.args(["-device", "virtio-rng-pci"]);
+        }
     }
     let disk = if fresh { test_disk(work)? } else { work.join("test-disk.img") };
     cmd.arg("-drive")

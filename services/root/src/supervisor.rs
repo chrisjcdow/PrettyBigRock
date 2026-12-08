@@ -292,6 +292,18 @@ impl Supervisor {
                 devices.push((r, copy(h).map_err(|e| format!("copying device access: {e}"))?));
             }
         }
+        // The machine capability, reduced to `ENTROPY` (and what's needed to pass it on), for
+        // drivers of hardware random generators (note 0036, section 3): the device manager
+        // gives it to those whose manifest says `entropy`, and nobody else gets it.
+        if let Some(m) = start.peek(role::POWER) {
+            let original = ManuallyDrop::new(Handle::from_raw(m));
+            let reduced =
+                original.duplicate(rights::ENTROPY | rights::DUPLICATE | rights::TRANSFER);
+            match reduced {
+                Ok(h) => devices.push((role::ENTROPY, h)),
+                Err(e) => granite::warn!("supervisor: no ENTROPY capability for drivers: {e}"),
+            }
+        }
         let endpoint = Endpoint::create().map_err(|e| format!("an endpoint: {e}"))?;
         let ended = Notification::create().map_err(|e| format!("a notification: {e}"))?;
         endpoint.bind(&ended).map_err(|e| format!("binding: {e}"))?;

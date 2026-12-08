@@ -72,6 +72,9 @@ pub enum Level {
     LogBudget = 20,
     /// Who is told of new log records (note 0034), taken alone, where no lock is held.
     LogWatch = 21,
+    /// The random pool and each core's generator (note 0036): taken last, never two at once,
+    /// and nothing is taken while one is held.
+    Random = 22,
     // Interrupt-masking spin locks.
     /// The list of every thread, for diagnostics (taken before anything else).
     ThreadList = 32,

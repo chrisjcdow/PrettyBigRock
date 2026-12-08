@@ -133,6 +133,9 @@ pub mod rights {
     pub const CONTROL: u32 = 1 << 8;
     /// The machine: turn it off or restart it.
     pub const POWER: u32 = 1 << 8;
+    /// The machine: add bytes from a hardware generator to the kernel's random pool (note
+    /// 0036, section 3).
+    pub const ENTROPY: u32 = 1 << 9;
 
     /// The rights every type shares.
     pub const COMMON: u32 = DUPLICATE | TRANSFER | REVOKE | INSPECT;
@@ -217,7 +220,7 @@ impl Object {
             Object::Interrupts(_) => COMMON | BIND | ACKNOWLEDGE | CONFIGURE,
             Object::DeviceMemory(_) => COMMON | READ | WRITE | MAP | DMA,
             Object::IoPorts(_) => COMMON | READ | WRITE,
-            Object::Machine => COMMON | POWER,
+            Object::Machine => COMMON | POWER | ENTROPY,
         }
     }
 }

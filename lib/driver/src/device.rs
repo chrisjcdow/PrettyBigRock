@@ -42,6 +42,9 @@ pub mod role {
     pub const LEGACY_IRQ: u32 = 1041;
     /// The kernel log with the right to take over the screen.
     pub const LOG_CONTROL: u32 = 1050;
+    /// The machine capability with only `ENTROPY`, for a hardware random generator's driver
+    /// (`class random`; note 0036).
+    pub const ENTROPY: u32 = 1080;
 }
 
 /// Why a driver couldn't be set up from what it was given.

@@ -59,6 +59,10 @@ pub mod role {
     /// A copy of the kernel log that can be read (the users service only;
     /// docs/design/0032-the-log-kept-on-disk.md, section 1).
     pub const LOG_READ: u32 = 14;
+    /// The machine capability with only the `ENTROPY` right, for drivers of hardware random
+    /// generators (the device manager, which passes it on; docs/design/
+    /// 0036-kernel-1.6-random-numbers.md, section 3).
+    pub const ENTROPY: u32 = 15;
     /// The role of the file tree's first entry's capability.
     pub const FILE_TREE_FIRST: u32 = 100;
     /// The first role a launcher and its program agree between themselves.
