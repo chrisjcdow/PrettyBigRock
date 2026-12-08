@@ -697,6 +697,12 @@ fn argon2id_rfc9106_vector() {
 
 #[test]
 fn argon2id_against_openssl() {
+    // Argon2id came to OpenSSL in 3.2; GitHub's Ubuntu 24.04 has 3.0 (note 0043, section 1).
+    let has = Command::new("openssl").args(["list", "-kdf-algorithms"]).output();
+    if !has.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ARGON2ID")) {
+        std::eprintln!("skipped: no openssl with Argon2id (3.2 or later)");
+        return;
+    }
     let cases = [
         ("correct horse battery staple", "saltsaltsalt", 1u32, 8u32, 1u32, 32usize),
         ("a passphrase", "0123456789abcdef", 2, 64, 2, 32),
