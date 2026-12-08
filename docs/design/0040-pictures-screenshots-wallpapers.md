@@ -232,7 +232,15 @@ Note 0026's Paint changes (recorded there under Changes when built):
     point starts at (0.51, 0.50), the table's middle, for Chris to adjust. The reference pictures
     are 1024 x 768, 960 x 540 and 540 x 960 (half of 1920 x 1080: the same code, a quarter of the
     repository's space); the desktop boot compares the photo pixel for pixel at the test's size.
-  - **Budgets**: the desktop 40 MiB; a session 160 MiB (96 until now); the users service 512 MiB;
-    the display server 192 MiB.
+  - **Budgets**: the desktop 40 MiB; Paint 80 MiB (a picture of up to 6 Mi pixels, the file
+    and the decoder's 44 MiB); the screenshot tool 56 MiB; a session 192 MiB (96 until now), so
+    Print Screen works while Paint holds a full-screen picture; the users service 608 MiB; the
+    display server 192 MiB. The test machines grew by 512 MiB (2560 MiB; 2688 on x86-64).
+  - **The `wallpaper` setting** is checked for its shape only (1 to 64 lower-case letters, digits
+    and `-`), not that the wallpaper exists: the desktop knows the list and shows the default
+    for a name it doesn't know.
+  - **Paint** keeps a new drawing at 600 x 362 (the picture inside the 600 x 400 window); it
+    refuses files over 8 MiB and pictures over 6 Mi pixels before decoding; Save as decides PNG
+    or BMP by the name's extension and refuses any other.
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.
