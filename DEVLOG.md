@@ -1838,3 +1838,9 @@ Stage 0's log levels (note 0032, section 2): every `println!` in the services, d
 libraries is now `error!`, `warn!`, `info!` or `debug!` (Sonnet, reviewed by Opus, who raised a
 lost settings save to an error). Lines the boot tests read stay at info. Checks, host tests and
 the x86-64 UEFI boots pass locally; CI runs the rest.
+
+Stage 1 began: the `fuzz/` workspace with its pinned nightly, `cargo xtask fuzz`, a CI job that
+runs every fuzzer for 30 seconds on each push and a nightly workflow that runs each for an hour
+(keeping corpora, opening an issue on failure). The first three fuzzers (archive, manifests,
+USB descriptors) found nothing in their first runs; the archive's fuzzer builds real archives,
+changes bytes and puts the checksum right, which took its coverage from 46 to 359 edges.
