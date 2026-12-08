@@ -6,7 +6,7 @@
 //! (note 0039, section 6). A cross-check whose tool isn't installed says so and is skipped.
 
 use crate::chacha20;
-use crate::sha2::Sha256;
+use crate::sha2::{Sha256, Sha384, Sha512};
 use std::format;
 use std::process::{Command, Stdio};
 use std::string::String;
@@ -197,4 +197,45 @@ fn fast_key_erasure_rekeys_every_run_and_never_repeats_a_block() {
     let mut first = std::vec![0u8; chacha20::RUN];
     chacha20::fast_key_erasure(&mut key2, &mut first);
     assert_eq!(first, out[..chacha20::RUN]);
+}
+
+#[test]
+fn sha512_and_sha384_known_answers() {
+    assert_eq!(
+        hex(&Sha512::digest(b"abc")),
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    );
+    assert_eq!(
+        hex(&Sha384::digest(b"abc")),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    );
+    assert_eq!(
+        hex(&Sha512::digest(b"")),
+        "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+    );
+}
+
+#[test]
+fn sha512_and_sha384_against_python_at_every_length_near_the_padding() {
+    let mut rng = Rng(0x5512_384a);
+    let data = rng.bytes(400);
+    let inputs: Vec<Vec<u8>> = (0..=260).map(|n| data[..n].to_vec()).collect();
+    let script = "import sys,hashlib\nfor l in sys.stdin:\n b=bytes.fromhex(l.strip()); print(hashlib.sha512(b).hexdigest(), hashlib.sha384(b).hexdigest())";
+    let lines: String = inputs.iter().map(|i| hex(i) + "\n").collect();
+    let Some(out) = run("python3", &["-I", "-c", script], lines.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let answers = String::from_utf8(out).unwrap();
+    for (input, line) in inputs.iter().zip(answers.lines()) {
+        let (w512, w384) = line.split_once(' ').unwrap();
+        // Given in pieces, as a hash of a large file is.
+        let mut h = Sha512::new();
+        for piece in input.chunks(1 + input.len() % 13) {
+            h.update(piece);
+        }
+        assert_eq!(hex(&h.finish()), w512, "SHA-512 of {} bytes", input.len());
+        assert_eq!(hex(&Sha384::digest(input)), w384, "SHA-384 of {} bytes", input.len());
+    }
+    assert_eq!(answers.lines().count(), inputs.len());
 }
