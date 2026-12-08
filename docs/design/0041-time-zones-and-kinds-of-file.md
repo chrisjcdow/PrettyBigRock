@@ -65,6 +65,17 @@ should all use it.
    the rest. `pbr.sandbox` gains a method that gives these kinds (its `Opener` record can't
    grow), and the old method keeps answering with extensions.
 
+9. **Clocks for other worlds: Mars first.** A zone may be on Mars: `Mars/Coordinated` (Mars
+   Coordinated Time, MTC, the Martian equivalent of UTC) or a place's local mean solar time
+   (`Mars/Jezero`, where Perseverance landed; `Mars/Gale`, Curiosity's; or any longitude,
+   `Mars/150.2E`). They follow NASA's published Mars24 method (Allison and McEwen, 2000) and
+   count days as **sols**, Mars's 24 h 39 min 35 s days. The design treats a world as a clock of
+   its own, so the Moon and others can follow (section 5).
+10. **Several clocks at once.** A new setting, `clocks`, names up to four more zones, of any
+    world, to show beside the main one: `clocks Europe/London Mars/Jezero` puts London's time
+   and Jezero's on the taskbar, each labelled. The Time zone… dialog gains an "Also show"
+   list, and `date ZONE` shows any zone in the shell.
+
 ## The design
 
 ### 1. The time zone table
@@ -100,6 +111,9 @@ impl Zone {
     pub fn at(&self, utc_seconds: i64) -> (Local, Option<i64>);
 }
 pub struct Local { pub offset_seconds: i32, pub abbreviation: &'static str, pub summer: bool }
+/// The time of day and the day (an Earth date, or a sol on Mars) at `utc_seconds`, for showing;
+/// works for every world's zones (section 5).
+pub fn local(zone: &Zone, utc_seconds: i64) -> LocalTime;
 /// Every zone, for choosing: name, the region's country (ISO 3166 code) and its comment.
 pub fn zones() -> impl Iterator<Item = ZoneInfo>;
 ```
@@ -120,12 +134,9 @@ the caller must say which it wants; nothing silently picks.
   +02:00, with the sign backwards, and cover whole hours only); ours reads as it looks and
   covers +05:30 and +05:45.
 - **Further afield.** The International Space Station keeps UTC, which PrettyBigRock already
-  does by default. A future colonist on Mars will find that no offset helps: a Martian day (a
-  "sol") is 24 hours 39 minutes long, so Mars time drifts against Earth's by 39 minutes a day,
-  and the tzdb has no `Mars/Jezero_Crater`. Mars's clocks would be a new kind of `Zone` with a
-  different length of day, which this design leaves room for (callers only ever ask "what is
-  the local time, and when does it next change?"), and which we shall build when somebody
-  needs it.
+  does by default. On Mars no offset helps: a Martian day (a "sol") is 24 hours 39 minutes
+  long, so Mars time drifts against Earth's by 39 minutes a day, and the tzdb has no
+  `Mars/Jezero_Crater`. Section 5 builds Mars's clocks.
 - `zones` ends with a line saying an offset such as
   `set timezone +02:00` can be used instead, without summer time.
 - **The desktop's clock** shows local time and the abbreviation on hover, and sets its timer to
@@ -159,6 +170,54 @@ the caller must say which it wants; nothing silently picks.
 - **Files** shows each file's description and icon from its kind, and Open with… orders apps by
   decision 8. A user's choice of default app for a kind waits (open questions).
 
+### 5. Other worlds, and several clocks
+
+**Mars's time.** NASA's Goddard Institute (GISS) publishes how its Mars24 clock works, from
+Allison and McEwen (2000). In short:
+
+1. From UTC to Terrestrial Time (TT), the steady time astronomers use: add the leap seconds so
+   far (TAI − UTC, 37 seconds since 2017) and 32.184 seconds.
+2. The **Mars Sol Date**, a count of sols like a day number: MSD = (JD_TT − 2405522.0028779) ÷
+   1.0274912517, where JD_TT is the Julian date in TT. One sol is 1.0274912517 Earth days, or
+   88,775.244 seconds.
+3. **Mars Coordinated Time** (MTC) is the fraction of the MSD as a 24-hour clock: the mean solar
+   time at Mars's prime meridian, the crater Airy-0.
+4. A place's **local mean solar time** (LMST) is MTC plus its east longitude ÷ 15 hours, as on
+   Earth before time zones. Missions run on their landing site's LMST.
+
+- **Leap seconds**: step 1 needs the count of leap seconds, which our clock (POSIX time) leaves
+  out. `lib/tz` keeps IERS's table (one line per leap second since 1972, in `data/tzdata/`'s
+  `leap-seconds.list`, which the tzdb already ships). No leap second has been added since 2017,
+  and they are to stop by 2035 (CGPM, 2022), so the table is nearly final.
+- **The zones**: `Mars/Coordinated` (shown as `MTC`), `Mars/Jezero` (77.45° E, Perseverance)
+  and `Mars/Gale` (137.44° E, Curiosity), each shown as `LMST`; and any `Mars/LONGITUDE` written
+  as degrees east (`Mars/150.2E`) or west (`Mars/24.6W`). Mars has no official time zones or
+  summer time (its seasons are real, but nobody has moved its clocks yet).
+- **Days**: an Earth zone's day is a date (`Tue 8 Dec 2026`); a Mars zone's is its sol number
+  (`Sol 54366`, the MSD's whole part: at 08:52 UTC on 8 December 2026 it was 06:30 MTC on
+  sol 54366, and 11:39 at Jezero). Mars calendars with months, such as the Darian, are an
+  open question. The desktop's timer for a Mars clock is set to its next Mars minute (1.0275
+  Earth minutes), so it is still told, never polled.
+- **In `lib/tz`**, a `Zone` is one of: an Earth tzdb zone, a fixed offset, or a **world's clock**
+  (a reference epoch in TT, a day length, and a longitude), which is how Mars's are made. A
+  world whose time is a steady count of its own days fits the same record; one that isn't
+  (the Moon, below) is added when its time is defined.
+- **The Moon**: today lunar missions keep UTC. The US and the IAU are defining a **Coordinated
+  Lunar Time**, whose clocks run about 56 microseconds a day faster than Earth's (general
+  relativity: less gravity); it is an open question until it is published.
+
+**Several clocks.**
+
+- The setting **`clocks ZONE...`**: up to four zone names of any world, separated by spaces,
+  each checked as `timezone` is. Absent means none.
+- **The taskbar** shows the main clock, then each extra one with a short label taken from the
+  zone's place (`London 08:52`, `Jezero 14:03`); on hover, each shows its full day, time and
+  abbreviation. If they don't fit the screen's width, the extras fold into the main clock's
+  hover, and nothing is cut off.
+- **The Time zone… dialog** gains an **Also show** list (add, remove, up to four), with Mars's
+  zones under a "Mars" region beside Earth's. **The shell**: `date ZONE` shows any zone, `set
+  clocks Europe/London Mars/Jezero` sets them, and `zones mars` lists Mars's.
+
 ## Testing
 
 - **The tz cross-check** (decision 3): every zone, every change from 1970 to 2100, against
@@ -171,6 +230,14 @@ the caller must say which it wants; nothing silently picks.
   test file and no other; a name with a known extension is never overruled by its contents.
 - **Manifests**: `opens` with bad types (`image`, `image/`, `*/png`, spaces, 17 of them) is
   refused.
+- **Mars**: Allison and McEwen's and GISS's worked examples give the same MSD and MTC to the
+  second; a second Mars clock written in Python from the same paper (in `tools/`, as other
+  cross-checks are) agrees with `lib/tz` at a thousand random moments from 1970 to 2100; LMST
+  at 0° equals MTC; a longitude 15° east is one Mars hour ahead; sols always increase, by
+  exactly one per 88,775.244 seconds.
+- **Several clocks**: `clocks` with five zones, an unknown zone, or a repeated one is refused;
+  the taskbar's picture with two extra clocks, and with too little room for them, is a
+  reference picture.
 - **The desktop boot**: `set timezone Europe/London` with the clock just before a change, and
   the taskbar's clock moves at the change without any key being pressed; `date` shows the new
   abbreviation.
@@ -198,10 +265,15 @@ the caller must say which it wants; nothing silently picks.
 - FAT's local times (note 0016): converting them with the user's zone needs the files service
   to know it; still UTC.
 - TZif files for M9's POSIX programs, written from `lib/tz`'s table.
-- Showing times in two zones at once (a second clock), later.
+- The Moon's time, once Coordinated Lunar Time is published.
+- Mars calendars with months (the Darian), and mission sol counts ("Sol 1712 of Perseverance").
+- How far away Mars is, in light minutes, on the Mars clock's hover (it needs the planets'
+  positions; JPL publishes a simple public-domain table good enough for that).
 
 ## Changes
 
+- 8 December 2026: clocks for Mars (MTC and local mean solar time, by NASA's Mars24 method)
+  and up to four extra clocks on the taskbar, at Chris's request: decisions 9 and 10, section 5.
 - 8 December 2026: accepted by Chris from its key decisions, after asking whether to drop
   the `±HH:MM` form: kept, typed only, for those who don't want to name a place; the dialog and
   `zones` offer places and UTC. Chris added ships at sea, and spacecraft and other planets.

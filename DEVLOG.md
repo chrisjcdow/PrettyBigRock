@@ -1812,3 +1812,8 @@ Note 0041 (time zones by place from the IANA tzdb, compiled by our own `cargo xt
 and checked against `zic`; kinds of file as media types in `lib/mime`) accepted. Chris asked
 whether to drop the `+HH:MM` form: kept, typed only, since an offset doesn't name where the user
 lives; the dialog and `zones` offer places and UTC, as other systems do.
+
+At Chris's request note 0041 gained clocks for Mars (Mars Coordinated Time and local mean solar
+time by NASA's Mars24 method, sols counted by the Mars Sol Date) and a `clocks` setting showing
+up to four extra zones of any world on the taskbar; fixed offsets are now also recorded as what
+ships at sea keep.
