@@ -11,13 +11,14 @@
 //!   a flush between the steps whose order matters (ROCKFS.md, "Saving safely").
 
 use crate::dirs::Found;
+use crate::drafts::is_draft;
 use crate::folder::Entries;
 use crate::inode::Inode;
 use crate::layout::*;
 use crate::names::valid_name;
 use crate::volume::RockFs;
 use alloc::vec::Vec;
-use pbr_fs::{BlockDevice, Entry, Filesystem, FsError, Kind, NodeId, Space, Stat};
+use pbr_fs::{BlockDevice, Entry, Filesystem, FsError, Kind, NodeId, Space, Stat, Version};
 
 /// The kind a folder entry's type byte and an inode's type stand for.
 fn kind_of(inode: &Inode) -> Kind {
@@ -86,6 +87,10 @@ impl<D: BlockDevice> Filesystem for RockFs<D> {
     }
 
     fn stat(&mut self, node: NodeId) -> Result<Stat, FsError> {
+        if is_draft(node) {
+            let (size, modified) = self.draft_stat(node)?;
+            return Ok(Stat { kind: Kind::File, size, created: 0, modified, hidden: false });
+        }
         let (n, inode) = self.resolve(node)?;
         let (size, modified) = self.current(n, &inode);
         Ok(Stat {
@@ -98,13 +103,17 @@ impl<D: BlockDevice> Filesystem for RockFs<D> {
     }
 
     fn read(&mut self, node: NodeId, offset: u64, buf: &mut [u8]) -> Result<usize, FsError> {
-        let (n, inode) = self.resolve_file(node)?;
         if buf.len() > MAX_TRANSFER {
             return Err(FsError::BadArgument);
         }
-        let (size, extents) = match self.pending.get(&n) {
-            Some(p) if p.generation == inode.generation => (p.size, p.extents.clone()),
-            _ => (inode.size, self.extents_loaded(n, &inode)?.extents),
+        let (size, extents) = if is_draft(node) {
+            self.draft_contents(node)?
+        } else {
+            let (n, inode) = self.resolve_file(node)?;
+            match self.pending.get(&n) {
+                Some(p) if p.generation == inode.generation => (p.size, p.extents.clone()),
+                _ => (inode.size, self.extents_loaded(n, &inode)?.extents),
+            }
         };
         if offset >= size || buf.is_empty() {
             return Ok(0);
@@ -144,10 +153,16 @@ impl<D: BlockDevice> Filesystem for RockFs<D> {
 
     fn write(&mut self, node: NodeId, offset: u64, data: &[u8]) -> Result<usize, FsError> {
         self.writable()?;
-        let (n, inode) = self.resolve_file(node)?;
         if data.len() > MAX_TRANSFER {
             return Err(FsError::BadArgument);
         }
+        if is_draft(node) {
+            if !data.is_empty() {
+                self.draft_modify(node, Some((offset, data)), None)?;
+            }
+            return Ok(data.len());
+        }
+        let (n, inode) = self.resolve_file(node)?;
         if data.is_empty() {
             return Ok(0);
         }
@@ -159,6 +174,12 @@ impl<D: BlockDevice> Filesystem for RockFs<D> {
 
     fn set_size(&mut self, node: NodeId, size: u64) -> Result<(), FsError> {
         self.writable()?;
+        if is_draft(node) {
+            if self.draft_stat(node)?.0 == size {
+                return Ok(());
+            }
+            return self.draft_modify(node, None, Some(size));
+        }
         let (n, inode) = self.resolve_file(node)?;
         if self.current(n, &inode).0 == size {
             return Ok(());
@@ -167,6 +188,10 @@ impl<D: BlockDevice> Filesystem for RockFs<D> {
     }
 
     fn commit(&mut self, node: NodeId) -> Result<(), FsError> {
+        if is_draft(node) {
+            // A draft becomes durable only by being published.
+            return self.draft_stat(node).map(|_| ());
+        }
         let (n, _) = self.resolve(node)?;
         self.commit_pending(n)
     }
@@ -355,12 +380,39 @@ impl<D: BlockDevice> Filesystem for RockFs<D> {
         })
     }
 
+    fn version(&mut self, node: NodeId) -> Result<Option<Version>, FsError> {
+        self.version_of(node).map(Some)
+    }
+
+    fn draft(&mut self, node: NodeId) -> Result<Option<NodeId>, FsError> {
+        self.draft_start(node).map(Some)
+    }
+
+    fn publish(&mut self, draft: NodeId) -> Result<(), FsError> {
+        if !is_draft(draft) {
+            return Err(FsError::BadArgument);
+        }
+        self.draft_publish(draft)
+    }
+
+    fn discard(&mut self, draft: NodeId) -> Result<(), FsError> {
+        if !is_draft(draft) {
+            return Err(FsError::BadArgument);
+        }
+        self.draft_discard(draft)
+    }
+
     fn unmount(&mut self) -> Result<(), FsError> {
         if self.read_only {
             return Ok(());
         }
         if self.poisoned {
             return Err(FsError::Disk);
+        }
+        // Drafts never outlive the mount: what isn't published is thrown away.
+        let drafts: Vec<u32> = self.drafts.keys().copied().collect();
+        for id in drafts {
+            let _ = self.draft_discard(u64::from(id) << 32);
         }
         // If a commit fails (for example no room for its extent tree) the volume is left
         // marked "in use": the next mount checks it, and the file is as it was before.

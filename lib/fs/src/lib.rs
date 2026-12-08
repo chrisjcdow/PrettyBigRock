@@ -55,6 +55,11 @@ pub struct DeviceError;
 /// builds it from the inode number and the inode's generation, which changes on reuse.)
 pub type NodeId = u64;
 
+/// A file's version (docs/design/0035-files-that-change.md, section 1): changes with every
+/// committed change to the file, and only then. Opaque: compared for equality only, never
+/// ordered or counted on, so its form can change without any program noticing.
+pub type Version = [u8; 32];
+
 /// A file or a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -208,6 +213,36 @@ pub trait Filesystem {
     ) -> Result<(), FsError>;
     /// The volume's size and free space.
     fn space(&mut self) -> Result<Space, FsError>;
+
+    /// The version of `node`'s committed contents (note 0035, section 1). `Ok(None)` if this
+    /// filesystem keeps no versions of its own: the server then keeps them, in memory.
+    fn version(&mut self, node: NodeId) -> Result<Option<Version>, FsError> {
+        let _ = node;
+        Ok(None)
+    }
+    /// Starts a **draft** of the file `node` (note 0035, section 2): a private copy of its
+    /// committed contents, named by a `NodeId` of its own, which [`read`](Self::read),
+    /// [`write`](Self::write), [`set_size`](Self::set_size) and [`stat`](Self::stat) accept as
+    /// a file's. Nothing written to a draft is seen through `node` until
+    /// [`publish`](Self::publish); [`commit`](Self::commit) on a draft does nothing, since a
+    /// draft only becomes durable by being published. `Ok(None)` if this filesystem has no
+    /// drafts of its own: the server then keeps the draft in memory.
+    fn draft(&mut self, node: NodeId) -> Result<Option<NodeId>, FsError> {
+        let _ = node;
+        Ok(None)
+    }
+    /// Makes a draft's contents its file's, durably and in one step, dropping any changes the
+    /// file has that aren't committed; the draft is gone afterwards. The server has already
+    /// checked that the file's version is still the one the draft started from.
+    fn publish(&mut self, draft: NodeId) -> Result<(), FsError> {
+        let _ = draft;
+        Err(FsError::BadArgument)
+    }
+    /// Throws a draft away. Its `NodeId` is then [`FsError::Gone`].
+    fn discard(&mut self, draft: NodeId) -> Result<(), FsError> {
+        let _ = draft;
+        Ok(())
+    }
     /// Commits every file and marks the volume as shut down cleanly. Nothing is called after.
     fn unmount(&mut self) -> Result<(), FsError>;
 }

@@ -143,6 +143,7 @@ impl<D: BlockDevice> RockFs<D> {
             created: now,
             modified: now,
             generation,
+            changes: 0,
             depth: 0,
             top: Top::Extents(Vec::new()),
         };
@@ -168,6 +169,8 @@ impl<D: BlockDevice> RockFs<D> {
             // Uncommitted data nothing on the disk pointed at.
             self.release(p.fresh.runs());
         }
+        // Its drafts go with it, and with them whatever older versions they kept alive.
+        self.discard_drafts_of(n);
         if let Some(loaded) = owned {
             let runs: Vec<_> = loaded.extents.iter().map(|e| e.run()).collect();
             self.release(&runs);

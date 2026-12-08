@@ -206,6 +206,7 @@ mod tests {
                 created: 1,
                 modified: 1,
                 generation: 0,
+                changes: 0,
                 depth: 0,
                 top: Top::Extents(alloc::vec![Extent { file_block: 0, disk_block: 2, length: 1 }]),
             },

@@ -45,6 +45,10 @@ pub const TYPE_FILE: u16 = 1;
 /// Inode type: folder.
 pub const TYPE_FOLDER: u16 = 2;
 
+/// `features_compat` bit 0, `change_counts` (ROCKFS.md, "Feature flags"): inodes count their
+/// changes in `changes`. A compatible feature: writers that don't know it may still write.
+pub const CHANGE_COUNTS: u32 = 1;
+
 /// Reads a `u16` at byte `at`. The callers all use fixed offsets inside buffers of known size,
 /// so `at + 2` is always inside `b`; nothing here depends on a number from the disk.
 pub fn u16_at(b: &[u8], at: usize) -> u16 {

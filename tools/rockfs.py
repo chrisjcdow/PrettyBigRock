@@ -35,7 +35,9 @@ GPT_TYPE = uuid.UUID('03971446-6A02-47DC-BB5F-6A7572E5247C').bytes_le
 PART_START = 2048  # sectors (1 MiB)
 
 SB_FMT = '<8sHHHHQQQQQQIIIIIIIIQQ16s64s320x256s252xI'
-INODE_FMT = '<HHIQQQIHH24x168s20xI'
+INODE_FMT = '<HHIQQQIHHQ16x168s20xI'
+# features_compat bit 0: inodes count their changes in `changes` (ROCKFS.md, "Feature flags").
+CHANGE_COUNTS = 1
 EXT_FMT = '<QQII'
 IDX_FMT = '<QQ8x'
 XB_HDR = '<4sHHII'
@@ -90,7 +92,7 @@ def check_name(name):
 
 class Inode:
     __slots__ = ('type', 'flags', 'parent', 'size', 'created', 'modified', 'generation',
-                 'count', 'depth', 'entries')
+                 'count', 'depth', 'changes', 'entries')
 
     def __init__(self):
         self.type = T_FREE
@@ -102,6 +104,7 @@ class Inode:
         self.generation = 0
         self.count = 0
         self.depth = 0
+        self.changes = 0
         self.entries = []  # tuples (file_block, disk_block, length) or (file_block, child)
 
     @classmethod
@@ -109,7 +112,7 @@ class Inode:
         f = struct.unpack(INODE_FMT, raw)
         ino = cls()
         (ino.type, ino.flags, ino.parent, ino.size, ino.created, ino.modified,
-         ino.generation, ino.count, ino.depth, ents, check) = f
+         ino.generation, ino.count, ino.depth, ino.changes, ents, check) = f
         if verify and ino.type != T_FREE and check != crc(raw[:252]):
             raise RockFSError('inode checksum mismatch')
         if ino.count > IN_INODE:
@@ -131,7 +134,8 @@ class Inode:
             ents += struct.pack(EXT_FMT, e[0], e[1], e[2], 0) if self.depth == 0 else struct.pack(IDX_FMT, e[0], e[1])
         ents = ents.ljust(168, b'\0')
         raw = struct.pack(INODE_FMT, self.type, self.flags, self.parent, self.size, self.created,
-                          self.modified, self.generation, len(self.entries), self.depth, ents, 0)
+                          self.modified, self.generation, len(self.entries), self.depth, self.changes,
+                          ents, 0)
         return raw[:252] + struct.pack('<I', crc(raw[:252]))
 
 
@@ -441,6 +445,10 @@ class Volume:
 
     # ---------------------------------------------------------------- writing contents (copy-on-write)
     def write_range(self, n, ino, off, data, new_size, privileged=False):
+        # A writer that knows `change_counts` turns it on when it first writes (ROCKFS.md).
+        if not self.sb['features_compat'] & CHANGE_COUNTS:
+            self.sb['features_compat'] |= CHANGE_COUNTS
+            self.write_superblock(backup=True)
         """Writes `data` at `off` and sets the size to `new_size`, never overwriting
         any block the file currently uses. Commits by writing the inode."""
         old_exts, old_tree = self.load_extents(ino)
@@ -504,6 +512,7 @@ class Volume:
         ino.entries, ino.depth = entries, depth
         ino.size = new_size
         ino.modified = now()
+        ino.changes = (ino.changes + 1) & 0xFFFFFFFFFFFFFFFF
         self.write_inode(n, ino)
         # finally, release what the file no longer uses
         self.mark(merge_runs(freed) + [(t, 1) for t in old_tree], False)
@@ -941,7 +950,7 @@ def format_volume(f, offset, length, label):
     used = data_start + 2
     sb = struct.pack(SB_FMT, MAGIC, VERSION, 12, 1, 0, block_count, 1, bitmap_blocks, data_start,
                      block_count - used, max(16, block_count // 100), INODES_PER_BLOCK, INODES_PER_BLOCK - 2,
-                     1, 0, 0, 0, 0, 0, t, 0, uuid.uuid4().bytes, label.encode('utf-8')[:63].ljust(64, b'\0'),
+                     1, 0, CHANGE_COUNTS, 0, 0, 0, t, 0, uuid.uuid4().bytes, label.encode('utf-8')[:63].ljust(64, b'\0'),
                      table.pack(), 0)
     sb = sb[:1020] + struct.pack('<I', crc(sb[:1020]))
     wb(block_count - 1, sb.ljust(BLOCK, b'\0'))

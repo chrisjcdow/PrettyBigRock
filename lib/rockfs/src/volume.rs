@@ -48,6 +48,13 @@ pub struct RockFs<D: BlockDevice> {
     pub(crate) table: Loaded,
     /// Files with changes not yet committed, by inode number (note 0014, section 6).
     pub(crate) pending: BTreeMap<u32, Pending>,
+    /// Drafts (note 0035, section 2), by draft number (`drafts.rs`).
+    pub(crate) drafts: BTreeMap<u32, crate::drafts::Draft>,
+    /// The number the next draft gets; never 0.
+    pub(crate) next_draft: u32,
+    /// For each file, blocks an older version used that a draft still points at: freed when
+    /// no draft does (`drafts.rs`).
+    pub(crate) orphans: BTreeMap<u32, crate::runs::RunSet>,
     /// The extent list of the file or folder used last, so reading a big file in pieces
     /// doesn't read its tree again for every piece: (inode, generation, what was loaded).
     pub(crate) cache: Option<(u32, u32, Loaded)>,
@@ -119,6 +126,9 @@ impl<D: BlockDevice> RockFs<D> {
             bitmap,
             table: Loaded::default(),
             pending: BTreeMap::new(),
+            drafts: BTreeMap::new(),
+            next_draft: 1,
+            orphans: BTreeMap::new(),
             cache: None,
             inode_hint: 2,
             root: 0,
@@ -145,6 +155,9 @@ impl<D: BlockDevice> RockFs<D> {
             }
             fs.sb.state = 1;
             fs.sb.mount_count = fs.sb.mount_count.wrapping_add(1);
+            // From now on this volume's inodes count their changes; a volume that didn't
+            // (made by an older writer) starts counting here, with every count at zero.
+            fs.sb.features_compat |= CHANGE_COUNTS;
             fs.sb.mounted = (fs.clock)();
             fs.sb.free_blocks = fs.bitmap.free();
             // Both copies say "in use" from now on, backup first as for any structural

@@ -33,6 +33,7 @@ mod bitmap;
 mod check;
 mod content;
 mod dirs;
+mod drafts;
 mod error;
 mod extents;
 mod folder;

@@ -49,6 +49,10 @@ pub struct Inode {
     /// Increases each time this inode number is reused, so an old `NodeId` never names a newer
     /// file.
     pub generation: u32,
+    /// How many times its contents or size have been committed, on a volume with the
+    /// `change_counts` feature (ROCKFS.md, "Feature flags"); otherwise left at zero. Part of a
+    /// file's version (docs/design/0035-files-that-change.md, section 1).
+    pub changes: u64,
     /// How deep the extent tree is: 0 when `top` holds extents.
     pub depth: u16,
     /// The entries in the inode.
@@ -66,6 +70,7 @@ impl Inode {
             created: 0,
             modified: 0,
             generation,
+            changes: 0,
             depth: 0,
             top: Top::Extents(Vec::new()),
         }
@@ -120,6 +125,7 @@ impl Inode {
             created: u64_at(raw, 16),
             modified: u64_at(raw, 24),
             generation: u32_at(raw, 32),
+            changes: u64_at(raw, 40),
             depth,
             top,
         })
@@ -135,6 +141,7 @@ impl Inode {
         put_u64(&mut raw, 16, self.created);
         put_u64(&mut raw, 24, self.modified);
         put_u32(&mut raw, 32, self.generation);
+        put_u64(&mut raw, 40, self.changes);
         put_u16(&mut raw, 38, self.depth);
         match &self.top {
             Top::Extents(list) => {
@@ -180,6 +187,7 @@ mod tests {
             created: 1,
             modified: 2,
             generation: 9,
+            changes: 0x0102_0304_0506_0708,
             depth: 0,
             top: Top::Extents(vec![
                 Extent { file_block: 0, disk_block: 50, length: 3 },

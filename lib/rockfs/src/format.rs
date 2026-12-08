@@ -56,6 +56,7 @@ pub fn format<D: BlockDevice>(
         created: now,
         modified: now,
         generation: 0,
+        changes: 0,
         depth: 0,
         top: Top::Extents(Vec::new()),
     };
@@ -69,6 +70,7 @@ pub fn format<D: BlockDevice>(
         created: now,
         modified: now,
         generation: 0,
+        changes: 0,
         depth: 0,
         top: Top::Extents(vec![Extent { file_block: 0, disk_block: table_block, length: 1 }]),
     };
@@ -86,7 +88,7 @@ pub fn format<D: BlockDevice>(
         free_inodes: INODES_PER_BLOCK - 2,
         root_inode: 1,
         state: 0,
-        features_compat: 0,
+        features_compat: CHANGE_COUNTS,
         features_ro_compat: 0,
         features_incompat: 0,
         mount_count: 0,

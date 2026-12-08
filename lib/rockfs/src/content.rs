@@ -313,18 +313,24 @@ impl<D: BlockDevice> RockFs<D> {
         if !p.dirty {
             return Ok(());
         }
+        // The committed version's blocks these changes dropped are freed once the new version
+        // is on the disk, except those a draft still points at (`drafts.rs`), so they are
+        // released below rather than by `commit_update`.
         let update = Update {
             target: Target::Inode(n),
             size: p.size,
             modified: p.modified,
             extents: &p.extents,
             old_tree: &p.old_tree,
-            release: p.stale.runs(),
+            release: &[],
             privileged: false,
         };
         match self.commit_update(&update) {
             // The fresh blocks are part of the committed file now, so there is nothing to free.
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.release_shared(n, p.stale.runs());
+                Ok(())
+            }
             Err(e) => {
                 self.pending.insert(n, p);
                 Err(e)
@@ -365,6 +371,11 @@ impl<D: BlockDevice> RockFs<D> {
         // Step 3: the inode. This is the moment the change takes effect.
         inode.size = u.size;
         inode.modified = u.modified;
+        if self.sb.features_compat & CHANGE_COUNTS != 0 {
+            // Each committed version is counted (ROCKFS.md, `change_counts`); a file's
+            // version token is built on the count (note 0035, section 1).
+            inode.changes = inode.changes.wrapping_add(1);
+        }
         inode.top = image.top;
         inode.depth = image.depth;
         match u.target {

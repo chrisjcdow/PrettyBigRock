@@ -9,6 +9,7 @@
 
 mod basic;
 mod check;
+mod drafts;
 mod hostile;
 mod mounting;
 mod powercut;

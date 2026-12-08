@@ -133,9 +133,9 @@ startup means the last session ended abruptly, and the volume should be checked.
 
 ### Feature flags
 
-Each of the three feature fields is a set of 32 on/off bits. RockFS 1 defines none of them,
-so they are all 0 on a version 1 volume. Later versions will define bits as they add features.
-Each bit's field says what an older reader that doesn't recognise it must do:
+Each of the three feature fields is a set of 32 on/off bits. Later versions define bits as
+they add features. Each bit's field says what an older reader that doesn't recognise it must
+do:
 
 | Field | If a reader finds a bit it doesn't recognise... |
 |---|---|
@@ -145,6 +145,20 @@ Each bit's field says what an older reader that doesn't recognise it must do:
 
 This lets the format grow without an old version of PrettyBigRock, or an old copy of the
 `rockfs` tool, damaging a disk it doesn't fully understand.
+
+The bits defined so far:
+
+| Field | Bit | Name | Meaning |
+|---|---|---|---|
+| `features_compat` | 0 | `change_counts` | Inodes keep a count of their changes in `changes` (see **Inodes**) |
+
+**`change_counts`** (added for PrettyBigRock 2's file versions, docs/design/0035): a writer
+that knows it adds 1 to an inode's `changes` every time it commits a new version of that
+file's or folder's contents or size, and sets the bit when it formats a volume or first writes
+to one. A writer that doesn't know it (PrettyBigRock 1.3, for one) writes `changes` as zero
+when it rewrites an inode, which is allowed: the count is used together with the other fields
+to tell versions apart, and only ever compared for equality, so a count that goes back to zero
+still looks like a change.
 
 ## The block bitmap
 
@@ -170,7 +184,8 @@ An inode is 256 bytes:
 | 32 | 4 | `generation` | Increases each time this inode number is reused |
 | 36 | 2 | `extent_count` | How many of the 7 entries below are in use |
 | 38 | 2 | `extent_depth` | 0 if the entries below are extents; 1 or more if they are index entries |
-| 40 | 24 | reserved | Zero |
+| 40 | 8 | `changes` | How many times its contents have changed (with `change_counts`; otherwise zero) |
+| 48 | 16 | reserved | Zero |
 | 64 | 168 | `entries[7]` | Up to 7 extent or index entries, 24 bytes each (see below) |
 | 232 | 20 | reserved | Zero |
 | 252 | 4 | `checksum` | CRC-32 of bytes 0-251 |
@@ -408,6 +423,9 @@ A check (in PrettyBigRock, or later with the `rockfs check` tool on Windows and 
   while replacing a file could leave the replaced name pointing at nothing. The format is
   unchanged.
 
+- **Version 1, `change_counts`** (8 December 2026): the first feature flag, a compatible one,
+  and the inode's `changes` field it uses (bytes 40 to 47, which were reserved). Volumes
+  without it, and readers and writers that don't know it, are unchanged.
 - **Version 1**: implemented. An app's "not enough space" message was reworded, and two rules
   were added for checks: empty items that belong to no folder (left by an unfinished save)
   are removed rather than moved to `/lost+found`, and a writer only needs to check that the
