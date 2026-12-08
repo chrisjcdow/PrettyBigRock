@@ -9,7 +9,10 @@ Updated 8 December 2026 (session after the release): **M8 has started on branch 
 virtio-net, the RTL8168), 0038 (the stack and the network as a capability), 0039 (cryptography,
 TLS 1.3, HTTP), 0040 (PNG, JPEG, screenshots, wallpapers), 0041 (time zones, MIME types), 0042
 (signing, updates that fall back, reproducible builds, the image writer) and 0043 (tests,
-stages, release) are next, drafted by Opus and accepted from summaries. Roxy's Ethernet is an
+stages, release; Harriet's visits optional, Roxy on a network of its own) and 0044 (clocks
+for other worlds, added at Chris's request) were drafted by Opus and accepted from summaries.
+Release keys will be a passphrase-locked file in Chris's password manager or cloud drive, root
+keys on paper (note 0042). Roxy's Ethernet is an
 **RTL8168E** (XID `0x2c2`); Linux's own driver often left its link down at start, so Roxy runs
 Realtek's `r8168`. Roxy has no global IPv6. Fuzzing with `cargo fuzz` is allowed as a test tool
 in its own `fuzz/` workspace (plan Q2). Plan Q14 (Chris, after asking about AI and
