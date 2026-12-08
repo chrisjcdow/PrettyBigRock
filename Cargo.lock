@@ -517,6 +517,8 @@ dependencies = [
  "pbr-files",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-jpeg",
+ "pbr-png",
  "pbr-sandstone",
  "pbr-window",
 ]

@@ -32,6 +32,8 @@ const COLOUR_FILE: &str = "/Home/Apps/paint/colour.txt";
 #[derive(Default)]
 struct Fake {
     files: BTreeMap<String, Vec<u8>>,
+    /// Each file's version, which changes with every write (note 0035).
+    versions: BTreeMap<String, u64>,
     /// What the picker was asked: the window's number, the serial, and for what.
     asked: Vec<(Option<Win>, u32, Pick)>,
     answers: VecDeque<PickAnswer>,
@@ -48,18 +50,32 @@ impl Disk for Fake {
         self.files.contains_key(path)
     }
 
-    fn read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, DiskError> {
+    fn read(&mut self, path: &str, max: usize) -> Result<(Vec<u8>, Vec<u8>), DiskError> {
         let data = self.files.get(path).ok_or_else(|| DiskError::Failed("not found".into()))?;
-        if data.len() > max { Err(DiskError::TooBig) } else { Ok(data.clone()) }
+        if data.len() > max {
+            return Err(DiskError::TooBig);
+        }
+        let version = self.versions.get(path).copied().unwrap_or(0);
+        Ok((data.clone(), version.to_le_bytes().to_vec()))
     }
 
-    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), DiskError> {
+    fn write(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<Vec<u8>, DiskError> {
         if self.full {
             return Err(DiskError::Failed("the disk is full".into()));
         }
+        let now = self.versions.get(path).copied().unwrap_or(0);
+        if expected.is_some_and(|v| v != now.to_le_bytes()) {
+            return Err(DiskError::Changed);
+        }
         self.writes.push(path.into());
         self.files.insert(path.into(), data.to_vec());
-        Ok(())
+        self.versions.insert(path.into(), now + 1);
+        Ok((now + 1).to_le_bytes().to_vec())
     }
 
     fn pick(&mut self, window: Option<Win>, serial: u32, pick: Pick) -> Result<(), String> {
@@ -420,34 +436,55 @@ fn the_title_says_untitled_or_the_file_and_the_bullet_for_unsaved_changes() {
 
 // ---- Saving. ----
 
-/// What saving the picture as it is should write.
+/// What saving the picture as it is should write, as a BMP.
 fn bytes_of(h: &Test) -> Vec<u8> {
     pbr_bmp::encode(&pbr_bmp::Picture::new(600, 362, h.app().pixels().to_vec()).unwrap())
 }
 
+/// The same as a PNG.
+fn png_of(h: &Test) -> Vec<u8> {
+    let (w, hh) = h.app().size_of_picture();
+    pbr_png::encode_rgb(
+        &pbr_png::Picture::new(w as u32, hh as u32, h.app().pixels().to_vec()).unwrap(),
+    )
+}
+
 #[test]
-fn save_asks_for_drawing_n_and_writes_lib_bmps_bytes() {
+fn save_asks_for_drawing_n_and_writes_lib_pngs_bytes() {
     let mut h = harness();
     stroke(&mut h, &[(10, 10), (60, 40)]);
     menu(&mut h, FILE, "Save");
     // The picker is asked with the first free name, from the window and the press that asked.
     let asked = &h.app().disk().asked;
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].2, Pick::Save { name: "Drawing 1.bmp".into() });
+    assert_eq!(asked[0].2, Pick::Save { name: "Drawing 1.png".into() });
     assert!(asked[0].0.is_some() && asked[0].1 != 0);
     assert!(h.app().disk().writes.is_empty(), "nothing is written before the user chooses");
-    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/Drawing 1.bmp".into()));
-    let want = bytes_of(&h);
-    assert_eq!(h.app().disk().files["/Home/Pictures/Drawing 1.bmp"], want);
-    assert_eq!(h.app().path(), Some("/Home/Pictures/Drawing 1.bmp"));
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/Drawing 1.png".into()));
+    let want = png_of(&h);
+    assert_eq!(h.app().disk().files["/Home/Pictures/Drawing 1.png"], want);
+    assert_eq!(h.app().path(), Some("/Home/Pictures/Drawing 1.png"));
     assert!(!h.app().is_dirty());
     let log = h.app_mut().take_log();
     assert_eq!(
         log.last().unwrap(),
-        &format!("saved /Home/Pictures/Drawing 1.bmp ({} bytes)", want.len())
+        &format!("saved /Home/Pictures/Drawing 1.png ({} bytes)", want.len())
     );
-    // 24-bit, 600 x 362: 54 bytes of header and 1800 a row.
-    assert_eq!(want.len(), 54 + 1800 * 362);
+    // What was saved reads back as the same pixels, and holds nothing but the needed chunks:
+    // no EXIF, no text.
+    let back = pbr_png::decode(&want, 1 << 28).unwrap();
+    assert_eq!((back.width(), back.height()), (600, 362));
+    assert!(back.is_opaque());
+    let back: Vec<u32> = back.pixels().iter().map(|p| p & 0xFF_FFFF).collect();
+    assert!(back == h.app().pixels());
+    let mut at = 8;
+    let mut kinds = Vec::new();
+    while at < want.len() {
+        let len = u32::from_be_bytes(want[at..at + 4].try_into().unwrap()) as usize;
+        kinds.push(String::from_utf8_lossy(&want[at + 4..at + 8]).into_owned());
+        at += 12 + len;
+    }
+    assert!(kinds.iter().all(|k| ["IHDR", "IDAT", "IEND"].contains(&k.as_str())), "{kinds:?}");
 }
 
 #[test]
@@ -481,11 +518,11 @@ fn save_again_writes_without_asking_and_save_as_always_asks() {
 fn the_suggested_name_skips_the_drawings_that_exist() {
     let mut fake = Fake::default();
     for n in [1, 2, 4] {
-        fake.files.insert(format!("/Home/Pictures/Drawing {n}.bmp"), vec![0]);
+        fake.files.insert(format!("/Home/Pictures/Drawing {n}.png"), vec![0]);
     }
     let mut h = harness_scaled(fake, 1);
     h.shortcut(Shortcut::ctrl('s'));
-    assert_eq!(h.app().disk().asked[0].2, Pick::Save { name: "Drawing 3.bmp".into() });
+    assert_eq!(h.app().disk().asked[0].2, Pick::Save { name: "Drawing 3.png".into() });
 }
 
 #[test]
@@ -570,64 +607,300 @@ fn opening_a_picture_1_3_saved_shows_it() {
 }
 
 #[test]
-fn a_smaller_picture_sits_at_the_top_left_on_white_and_a_bigger_one_is_cut() {
+fn the_canvas_is_the_size_of_the_picture_opened() {
     let mut fake = Fake::default();
     let small = pbr_bmp::Picture::new(3, 2, vec![0xff0000, 0x00ff00, 0x0000ff, 1, 2, 3]).unwrap();
     fake.files.insert("/Home/Pictures/small.bmp".into(), pbr_bmp::encode(&small));
-    let (w, h_) = (700u32, 400u32);
-    let big: Vec<u32> = (0..w * h_).map(|i| (i % w) | ((i / w) << 12)).collect();
-    let big = pbr_bmp::Picture::new(w, h_, big).unwrap();
-    fake.files.insert("/Home/Pictures/big.bmp".into(), pbr_bmp::encode(&big));
     let mut h = harness_scaled(fake, 1);
     menu(&mut h, FILE, "Open…");
     answer(&mut h, PickAnswer::Chosen("/Home/Pictures/small.bmp".into()));
-    let px = h.app().pixels();
-    assert_eq!(&px[..3], [0xff0000, 0x00ff00, 0x0000ff]);
-    assert_eq!(&px[3..5], [WHITE, WHITE]);
-    assert_eq!(&px[PICTURE_WIDTH..PICTURE_WIDTH + 4], [1, 2, 3, WHITE]);
-    assert!(px[2 * PICTURE_WIDTH..].iter().all(|&p| p == WHITE));
-    assert!(px[5..PICTURE_WIDTH].iter().all(|&p| p == WHITE));
-    // A bigger one is cut to 600 x 362, from the top left.
+    assert_eq!(h.app().size_of_picture(), (3, 2));
+    assert!(h.app().pixels() == [0xff0000, 0x00ff00, 0x0000ff, 1, 2, 3]);
+    let r = h.find("picture").unwrap().1.rect;
+    assert_eq!((r.width, r.height), (3, 2));
+    assert!(h.app().picture_line().starts_with("picture 3x2 crc "));
+    // Strokes are cut at its edges, not at the old picture's.
+    stroke(&mut h, &[(1, 1)]);
+    assert_eq!(h.app().pixels().len(), 6);
+    // New is the usual size again.
+    menu(&mut h, FILE, "New");
+    assert_eq!(h.app().size_of_picture(), (600, 362));
+    assert!(h.app().pixels() == white());
+}
+
+/// A PNG of `w` x `h` with a pattern, and its pixels (`0x00RRGGBB`).
+fn pattern_png(w: u32, h: u32) -> (Vec<u8>, Vec<u32>) {
+    let pixels: Vec<u32> = (0..w * h)
+        .map(|i| ((((i % w) * 7) & 0xFF) << 16) | ((((i / w) * 5) & 0xFF) << 8) | (i % 251))
+        .collect();
+    let picture = pbr_png::Picture::new(w, h, pixels.clone()).unwrap();
+    (pbr_png::encode_rgb(&picture), pixels)
+}
+
+#[test]
+fn opening_a_png_a_bmp_and_a_jpeg() {
+    let mut fake = Fake::default();
+    let (png, pixels) = pattern_png(40, 30);
+    fake.files.insert("/Home/Pictures/a.png".into(), png);
+    let bmp = pbr_bmp::Picture::new(40, 30, pixels.clone()).unwrap();
+    fake.files.insert("/Home/Pictures/B.BMP".into(), pbr_bmp::encode(&bmp));
+    let jpg =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/data/jpeg/q95-444.jpg"))
+            .unwrap();
+    let want =
+        pbr_jpeg::decode(&jpg, pbr_jpeg::Options::new(pbr_jpeg::Scale::Full, 1 << 28)).unwrap();
+    fake.files.insert("/Home/Pictures/c.jpeg".into(), jpg);
+    let mut h = harness_scaled(fake, 1);
+    for name in ["a.png", "B.BMP"] {
+        menu(&mut h, FILE, "Open…");
+        answer(&mut h, PickAnswer::Chosen(format!("/Home/Pictures/{name}")));
+        assert_eq!(h.app().size_of_picture(), (40, 30), "{name}");
+        assert!(h.app().pixels() == pixels, "{name}");
+        assert_eq!(h.app().title(), name);
+        assert!(!h.app().is_dirty());
+    }
     menu(&mut h, FILE, "Open…");
-    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/big.bmp".into()));
-    for (x, y) in [(0usize, 0usize), (599, 0), (0, 361), (599, 361), (300, 200)] {
-        assert_eq!(h.app().pixels()[y * 600 + x], big.pixels()[y * 700 + x], "({x}, {y})");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/c.jpeg".into()));
+    let (w, hh) = (want.width() as usize, want.height() as usize);
+    assert_eq!(h.app().size_of_picture(), (w, hh));
+    let rgba = want.rgba();
+    for i in [0, w * hh / 2, w * hh - 1] {
+        let p = &rgba[i * 4..i * 4 + 3];
+        assert_eq!(
+            h.app().pixels()[i],
+            u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])
+        );
     }
 }
 
 #[test]
-fn a_file_paint_cant_open_gets_1_3s_words() {
-    let sentence = "bad.bmp isn't a picture Rock Art can open. It opens uncompressed 24- or 32-bit .bmp files.";
+fn transparent_pixels_are_drawn_over_white() {
+    let mut fake = Fake::default();
+    let picture = pbr_png::Picture::new(3, 1, vec![0x00FF_0000, 0xFF00_FF00, 0x8000_0000]).unwrap();
+    fake.files.insert("/Home/Pictures/t.png".into(), pbr_png::encode_rgba(&picture));
+    let mut h = harness_scaled(fake, 1);
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/t.png".into()));
+    // Fully see-through: white. Opaque: itself. Half black: mid grey.
+    assert_eq!(h.app().pixels()[0], WHITE);
+    assert_eq!(h.app().pixels()[1], 0x00FF00);
+    assert_eq!(h.app().pixels()[2], 0x7F7F7F);
+}
+
+#[test]
+fn a_picture_bigger_than_the_window_scrolls_and_can_be_drawn_on() {
+    let mut fake = Fake::default();
+    let (png, _) = pattern_png(1500, 900);
+    fake.files.insert("/Home/Pictures/big.png".into(), png);
+    let mut h = harness_scaled(fake, 1);
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/big.png".into()));
+    assert_eq!(h.app().size_of_picture(), (1500, 900));
+    let (_, off) = scroll_area(&h);
+    assert_eq!(off, (0, 0));
+    assert_eq!(picture_origin(&h), (0, 62));
+    // Page to the bottom right with the bars and the wheel.
+    for _ in 0..4 {
+        let (area, _) = scroll_area(&h);
+        h.click(area.x + area.width - 20, area.y + area.height - 6);
+    }
+    let (area, _) = scroll_area(&h);
+    h.scroll(area.x + 100, area.y + 100, 400);
+    let (_, off) = scroll_area(&h);
+    assert!(off.0 > 0 && off.1 > 0, "scrolled: {off:?}");
+    let origin = picture_origin(&h);
+    assert_eq!(origin, (-off.0, 62 - off.1));
+    // Draw on a part that was far off screen: the pixels are the picture's, not the window's.
+    let before = h.app().pixels().to_vec();
+    let x = (area.width - 100 - origin.0).min(1499);
+    let y = (area.height - 80 + off.1).min(899);
+    stroke_from(&mut h, origin, &[(x, y), (x - 20, y - 20)]);
+    let w = 1500usize;
+    assert_eq!(h.app().pixels()[y as usize * w + x as usize], PALETTE[0]);
+    assert_ne!(before[y as usize * w + x as usize], PALETTE[0]);
+    assert_eq!(h.app().pixels()[0], before[0], "the top left is as it was");
+    assert!(h.app().is_dirty());
+}
+
+#[test]
+fn a_full_screen_screenshot_opens_whole() {
+    for (w, hh) in [(1024u32, 768u32), (3584, 1600)] {
+        let mut fake = Fake::default();
+        let pixels = vec![0x336699; (w * hh) as usize];
+        let picture = pbr_png::Picture::new(w, hh, pixels).unwrap();
+        fake.files.insert("/Home/Pictures/shot.png".into(), pbr_png::encode_rgb(&picture));
+        let mut h = harness_scaled(fake, 1);
+        menu(&mut h, FILE, "Open…");
+        answer(&mut h, PickAnswer::Chosen("/Home/Pictures/shot.png".into()));
+        assert_eq!(h.app().size_of_picture(), (w as usize, hh as usize));
+        assert!(h.app().pixels().iter().all(|&p| p == 0x336699));
+        let r = h.find("picture").unwrap().1.rect;
+        assert_eq!((r.width, r.height), (w as i32, hh as i32));
+    }
+}
+
+#[test]
+fn a_picture_with_too_many_pixels_is_refused_before_it_is_decoded() {
+    let mut fake = Fake::default();
+    // 16,384 x 1,000 is within a side's limit but over the pixel limit, and cheap to make.
+    let picture = pbr_png::Picture::new(16_384, 1_000, vec![0xFFFFFF; 16_384_000]).unwrap();
+    fake.files.insert("/Home/Pictures/long.png".into(), pbr_png::encode_rgb(&picture));
+    let mut h = harness_scaled(fake, 1);
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/long.png".into()));
+    let text = dialog_text(&h).unwrap();
+    assert!(
+        text.starts_with("long.png isn't a picture Rock Art can open: it is 16384 x 1000"),
+        "{text}"
+    );
+    assert_eq!(h.app().size_of_picture(), (600, 362));
+}
+
+#[test]
+fn a_file_paint_cant_open_says_so_and_changes_nothing() {
     let mut fake = Fake::default();
     fake.files.insert("/Home/Pictures/bad.bmp".into(), b"This is not a bitmap.".to_vec());
-    let mut compressed = pbr_bmp::encode(&pbr_bmp::Picture::new(2, 2, vec![0; 4]).unwrap());
-    compressed[30] = 1;
-    fake.files.insert("/Volumes/USB/bad.bmp".into(), compressed);
-    fake.files.insert("/Home/Pictures/huge.bmp".into(), vec![b'B'; MAX_FILE + 1]);
+    fake.files.insert("/Home/Pictures/bad.png".into(), b"This is not a PNG at all.".to_vec());
+    fake.files.insert("/Home/Pictures/bad.jpg".into(), b"This is not a JPEG at all.".to_vec());
+    let (mut cut, _) = pattern_png(50, 50);
+    cut.truncate(cut.len() / 2);
+    fake.files.insert("/Volumes/USB/cut.png".into(), cut);
+    fake.files.insert("/Home/Pictures/notes.txt".into(), b"words".to_vec());
+    fake.files.insert("/Home/Pictures/huge.png".into(), vec![0; MAX_FILE + 1]);
     let mut h = harness_scaled(fake, 1);
     stroke(&mut h, &[(10, 10), (30, 30)]);
     let drawn = h.app().pixels().to_vec();
-    for path in ["/Home/Pictures/bad.bmp", "/Volumes/USB/bad.bmp"] {
+    for path in [
+        "/Home/Pictures/bad.bmp",
+        "/Home/Pictures/bad.png",
+        "/Home/Pictures/bad.jpg",
+        "/Volumes/USB/cut.png",
+    ] {
         menu(&mut h, FILE, "Open…");
         answer(&mut h, PickAnswer::Chosen(path.into()));
-        assert_eq!(dialog_text(&h).as_deref(), Some(sentence), "{path}");
+        let name = base_name(path);
+        let text = dialog_text(&h).unwrap_or_default();
+        assert!(text.starts_with(&format!("{name} isn't a picture Rock Art can open: ")), "{text}");
         // OK closes it; the picture and what it came from are as they were.
         h.click_on("OK");
         assert!(h.dialog().is_none());
         assert!(h.app().pixels() == drawn);
         assert_eq!(h.app().path(), None);
     }
-    // Bigger than 8 MiB is refused without reading, in the same words, naming that file.
+    // Not a kind of picture by its name: refused, naming the kinds.
     menu(&mut h, FILE, "Open…");
-    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/huge.bmp".into()));
-    assert_eq!(dialog_text(&h).as_deref(), Some(&*sentence.replace("bad.bmp", "huge.bmp")));
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/notes.txt".into()));
+    assert_eq!(
+        dialog_text(&h).as_deref(),
+        Some("notes.txt isn't a picture Rock Art can open. It opens .png, .jpg and .bmp files.")
+    );
+    h.click_on("OK");
+    // Bigger than the most it reads: refused without reading.
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/huge.png".into()));
+    assert_eq!(
+        dialog_text(&h).as_deref(),
+        Some("huge.png is too big for Rock Art, which opens files up to 8 MiB.")
+    );
     h.click_on("OK");
     // A file that can't be read at all.
     menu(&mut h, FILE, "Open…");
-    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/gone.bmp".into()));
-    assert_eq!(dialog_text(&h).as_deref(), Some("Couldn't open gone.bmp. not found."));
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/gone.png".into()));
+    assert_eq!(dialog_text(&h).as_deref(), Some("Couldn't open gone.png. not found."));
     let log = h.app_mut().take_log();
-    assert!(log.iter().any(|l| l.starts_with("couldn't open /Home/Pictures/gone.bmp")));
+    assert!(log.iter().any(|l| l.starts_with("couldn't open /Home/Pictures/gone.png")));
+    assert!(h.app().pixels() == drawn);
+}
+
+#[test]
+fn save_as_bmp_and_png_by_the_name_typed() {
+    let mut h = harness();
+    stroke(&mut h, &[(10, 10), (60, 40)]);
+    menu(&mut h, FILE, "Save as…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/pic.bmp".into()));
+    assert_eq!(h.app().disk().files["/Home/Pictures/pic.bmp"], bytes_of(&h));
+    // Save keeps the format of the file now open.
+    stroke(&mut h, &[(70, 70), (90, 90)]);
+    menu(&mut h, FILE, "Save");
+    assert_eq!(h.app().disk().files["/Home/Pictures/pic.bmp"], bytes_of(&h));
+    assert_eq!(h.app().disk().asked.len(), 1);
+    // Another name, as PNG (upper case is fine).
+    menu(&mut h, FILE, "Save as…");
+    assert_eq!(h.app().disk().asked[1].2, Pick::Save { name: "pic.bmp".into() });
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/pic2.PNG".into()));
+    assert_eq!(h.app().disk().files["/Home/Pictures/pic2.PNG"], png_of(&h));
+    // JPEG isn't written: a name that says so is refused, and nothing is created.
+    menu(&mut h, FILE, "Save as…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/pic.jpg".into()));
+    assert!(dialog_text(&h).unwrap().starts_with("Rock Art saves .png or .bmp pictures"));
+    assert!(!h.app().disk().files.contains_key("/Home/Pictures/pic.jpg"));
+    assert_eq!(h.app().path(), Some("/Home/Pictures/pic2.PNG"));
+    assert!(h.app().pixels().len() == 600 * 362, "the picture is still there");
+}
+
+#[test]
+fn a_jpeg_is_saved_as_a_png_beside_it() {
+    let jpg =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/data/jpeg/q95-444.jpg"))
+            .unwrap();
+    let mut fake = Fake::default();
+    fake.files.insert("/Home/Pictures/photo.jpg".into(), jpg.clone());
+    let mut h = harness_scaled(fake, 1);
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/photo.jpg".into()));
+    stroke(&mut h, &[(2, 2), (5, 5)]);
+    menu(&mut h, FILE, "Save");
+    assert_eq!(h.app().disk().asked.len(), 1, "only the Open");
+    assert_eq!(h.app().disk().files["/Home/Pictures/photo.jpg"], jpg, "the JPEG is untouched");
+    assert_eq!(h.app().disk().files["/Home/Pictures/photo.png"], png_of(&h));
+    assert_eq!(h.app().path(), Some("/Home/Pictures/photo.png"));
+    assert_eq!(h.app().title(), "photo.png");
+    // With a photo.png there already, Paint asks (with the name) rather than replacing it.
+    let mut fake = Fake::default();
+    fake.files.insert("/Home/Pictures/photo.jpg".into(), jpg);
+    fake.files.insert("/Home/Pictures/photo.png".into(), vec![1, 2, 3]);
+    let mut h = harness_scaled(fake, 1);
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/photo.jpg".into()));
+    menu(&mut h, FILE, "Save");
+    assert_eq!(h.app().disk().asked[1].2, Pick::Save { name: "photo.png".into() });
+    assert_eq!(h.app().disk().files["/Home/Pictures/photo.png"], [1, 2, 3]);
+}
+
+#[test]
+fn saving_over_a_file_someone_changed_asks_what_to_do() {
+    let path = "/Home/Pictures/pic.png";
+    let mut h = harness();
+    menu(&mut h, FILE, "Save");
+    answer(&mut h, PickAnswer::Chosen(path.into()));
+    stroke(&mut h, &[(10, 10), (60, 40)]);
+    // Something else changes the file.
+    h.app_mut().disk_mut().versions.insert(path.into(), 99);
+    h.app_mut().disk_mut().files.insert(path.into(), vec![9]);
+    menu(&mut h, FILE, "Save");
+    assert!(dialog_text(&h).unwrap().contains("pic.png was changed by something else"));
+    assert_eq!(h.app().disk().files[path], [9], "nothing was written");
+    // Overwrite writes ours.
+    h.click_on("Overwrite");
+    assert_eq!(h.app().disk().files[path], png_of(&h));
+    assert!(!h.app().is_dirty());
+    // Again, then Reload: the file as it is, our changes let go.
+    stroke(&mut h, &[(100, 100), (160, 140)]);
+    let mine = h.app().pixels().to_vec();
+    h.app_mut().disk_mut().versions.insert(path.into(), 500);
+    let (png, theirs) = pattern_png(20, 10);
+    h.app_mut().disk_mut().files.insert(path.into(), png);
+    menu(&mut h, FILE, "Save");
+    h.click_on("Reload");
+    assert!(h.app().pixels() == theirs);
+    assert_ne!(h.app().pixels(), &mine[..]);
+    assert!(!h.app().is_dirty());
+    // And "Save a copy…" goes to the picker.
+    stroke(&mut h, &[(5, 5), (8, 8)]);
+    h.app_mut().disk_mut().versions.insert(path.into(), 600);
+    menu(&mut h, FILE, "Save");
+    h.click_on("Save a copy…");
+    assert_eq!(h.app().disk().asked.last().unwrap().2, Pick::Save { name: "pic.png".into() });
 }
 
 #[test]
@@ -882,4 +1155,25 @@ fn how_it_looks() {
     let origin = picture_origin(&h);
     stroke_from(&mut h, origin, &[(350, 150), (450, 200), (520, 130)]);
     h.check_window_picture_in(WindowId::MAIN, &dir(), "paint-small-1x");
+}
+
+#[test]
+fn how_a_bigger_picture_looks() {
+    // A 1024 x 768 screenshot-sized picture in the usual window: both scroll bars, the top
+    // left showing.
+    let mut fake = Fake::default();
+    let (w, hh) = (1024u32, 768u32);
+    let pixels: Vec<u32> = (0..w * hh)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let grid = if x % 64 == 0 || y % 64 == 0 { 0x20 } else { 0 };
+            ((x * 255 / w) << 16) | ((y * 255 / hh) << 8) | (0x80 + grid)
+        })
+        .collect();
+    let picture = pbr_png::Picture::new(w, hh, pixels).unwrap();
+    fake.files.insert("/Home/Pictures/shot.png".into(), pbr_png::encode_rgb(&picture));
+    let mut h = harness_scaled(fake, 1);
+    menu(&mut h, FILE, "Open…");
+    answer(&mut h, PickAnswer::Chosen("/Home/Pictures/shot.png".into()));
+    h.check_window_picture_in(WindowId::MAIN, &dir(), "paint-bigger-1x");
 }

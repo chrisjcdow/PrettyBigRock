@@ -9,7 +9,7 @@
 //! picker; what the picker chooses is put in Paint's file tree (`FilePicker::mount`), at the
 //! path the user saw, so that Paint opens it like any other file.
 //!
-//! If the program is started with a path as its argument (`/Home/Pictures/rock.bmp`, which is
+//! If the program is started with a path as its argument (`/Home/Pictures/rock.png`, which is
 //! what Files' "Open with…" does), it opens that file first. With `describe` among its
 //! arguments (test boots) it also writes what its window shows to the log, as the gallery does,
 //! and the lines the desktop boot's runner checks: `paint: colour N size N` when they change,
@@ -66,23 +66,33 @@ mod program {
         }
     }
 
+    /// A disk error in the library's terms.
+    fn disk_error(e: Error) -> DiskError {
+        match e {
+            Error::File(FileError::Changed) => DiskError::Changed,
+            e => DiskError::Failed(pbr_files::describe(e)),
+        }
+    }
+
     impl Disk for Disks {
         fn exists(&mut self, path: &str) -> bool {
             self.files.info(path).is_ok()
         }
 
-        fn read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, DiskError> {
-            let failed = |e: Error| DiskError::Failed(pbr_files::describe(e));
-            let file = self.files.open(path, READ).map_err(failed)?;
-            if file.info().map_err(failed)?.size > max as u64 {
+        fn read(&mut self, path: &str, max: usize) -> Result<(Vec<u8>, Vec<u8>), DiskError> {
+            let file = self.files.open(path, READ).map_err(disk_error)?;
+            // The version first: if the file changes while it is read, the version is the
+            // older one, and the next save asks rather than overwriting the newer.
+            let version = file.version().map_err(disk_error)?;
+            if file.info().map_err(disk_error)?.size > max as u64 {
                 return Err(DiskError::TooBig);
             }
             // The size can change between asking and reading: stop at the limit anyway.
             let mut data = Vec::new();
             loop {
-                let chunk = file.read_at(data.len() as u64, 65536).map_err(failed)?;
+                let chunk = file.read_at(data.len() as u64, 65536).map_err(disk_error)?;
                 if chunk.is_empty() {
-                    return Ok(data);
+                    return Ok((data, version));
                 }
                 data.extend_from_slice(&chunk);
                 if data.len() > max {
@@ -91,32 +101,42 @@ mod program {
             }
         }
 
-        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), DiskError> {
-            let failed = |e: Error| DiskError::Failed(pbr_files::describe(e));
+        fn write(
+            &mut self,
+            path: &str,
+            data: &[u8],
+            expected: Option<&[u8]>,
+        ) -> Result<Vec<u8>, DiskError> {
             let file = match self.files.open(path, READ_WRITE) {
                 Ok(f) => f,
-                // Not there yet (the colour file, the first time): make it.
+                // Not there yet (the colour file, a new drawing): make it.
                 Err(Error::NotFound | Error::File(FileError::NotFound)) => {
-                    self.files.create(path, false, READ_WRITE).map_err(failed)?
+                    self.files.create(path, false, READ_WRITE).map_err(disk_error)?
                 }
-                Err(e) => return Err(failed(e)),
+                Err(e) => return Err(disk_error(e)),
             };
-            // All of it, then its size (a shorter picture than the file held), then the sync
-            // that makes it last (note 0014).
-            file.write_at(0, data).map_err(failed)?;
-            file.set_size(data.len() as u64).map_err(failed)?;
-            file.sync().map_err(failed)
+            // Through a draft published in one step (note 0035): only if the file is still the
+            // version read, unless the caller says to overwrite.
+            match expected {
+                Some(v) => file.save(data, v),
+                None => file.overwrite(data),
+            }
+            .map_err(disk_error)
         }
 
         fn pick(&mut self, window: Option<Win>, serial: u32, pick: Pick) -> Result<(), String> {
             let Some(picker) = &mut self.picker else {
                 return Err(String::from("Rock Art has no file picker"));
             };
+            // Saving offers PNG first (the picker adds the filter's first extension to a name
+            // typed without one) and BMP; opening also takes JPEG.
             let ask = match pick {
-                Pick::Open => Ask::open("open a picture"),
-                Pick::Save { name } => Ask::save("save the picture", &name),
+                Pick::Open => Ask::open("open a picture").filter("Pictures", "png jpg jpeg bmp"),
+                Pick::Save { name } => {
+                    Ask::save("save the picture", &name).filter("Pictures", "png bmp")
+                }
             };
-            let ask = ask.start(Place::Pictures).filter("Pictures", "bmp");
+            let ask = ask.start(Place::Pictures);
             picker.open(window, serial, &ask).map_err(|e| format!("{e:?}"))
         }
 

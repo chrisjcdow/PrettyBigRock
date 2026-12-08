@@ -6,11 +6,13 @@
 //!
 //! It does everything 1.3's Paint did (`paint_*` in `classic/kernel/apps.c`): a white picture
 //! 600 x 362 pixels to draw on with a round brush, 13 colours and 4 brush sizes in a toolbar,
-//! **Open**, **Save** and **Clear** (now **New**, in a File menu), saving and opening Windows
-//! bitmaps (`lib/bmp`). On top of that it has what note 0026 adds: the file picker for opening
-//! and saving anywhere the user chooses, Save as, copying and pasting the picture, a "•" in the
-//! title while there are unsaved changes, a file to open when it is started, and the last colour
-//! chosen remembered.
+//! **Open**, **Save** and **Clear** (now **New**, in a File menu). On top of that it has what
+//! note 0026 adds: the file picker for opening and saving anywhere the user chooses, Save as,
+//! copying and pasting the picture, a "•" in the title while there are unsaved changes, a file
+//! to open when it is started, and the last colour chosen remembered. And note 0040 (section
+//! 5): it opens PNG (`lib/png`), JPEG (`lib/jpeg`) and Windows bitmaps (`lib/bmp`), the canvas
+//! is the size of the picture opened, and it saves PNG (or BMP, if the file is one or the user
+//! names it so). It never writes JPEG, and what it writes carries no metadata.
 //!
 //! **Files and the file picker are reached only through the [`Disk`] trait**, so that this
 //! library has no files in it: the program (`main.rs`) implements it over `lib/files` and the
@@ -21,9 +23,11 @@
 //! resized, so it did not fit a small screen. This one opens at the size that shows the whole
 //! picture (a menu bar, the toolbar and the picture, in *logical pixels*, the units sandstone
 //! lays out in), and can be made smaller, down to [`MIN_SIZE`]; the picture is then in a
-//! scrolling area (sandstone's `Scroll`) with scroll bars. On a screen with a scale of 2 each
-//! logical pixel is 2 x 2 real ones, and each pixel of the picture is shown that way too:
-//! **the picture is always 600 x 362 pixels**, so a saved file is the same at any scale. The
+//! scrolling area (sandstone's `Scroll`) with scroll bars and the mouse wheel; the same when a
+//! picture opened is bigger than the window (a screenshot, a photo). On a screen with a scale of
+//! 2 each logical pixel is 2 x 2 real ones, and each pixel of the picture is shown that way too:
+//! **a new picture is always 600 x 362 pixels**, and an opened one is exactly its own size, so
+//! a saved file is the same at any scale. The
 //! buttons Open, Save and Clear of 1.3's toolbar are now the File and Edit menus (which show
 //! the keyboard shortcuts); **New** is 1.3's Clear.
 //!
@@ -53,14 +57,25 @@ use pbr_window::{Cursor, Win};
 // The numbers that make 1.3's Paint
 // ---------------------------------------------------------------------------------------------
 
-/// The picture's width, in picture pixels (1.3's `PW`).
+/// A new picture's width, in picture pixels (1.3's `PW`).
 pub const PICTURE_WIDTH: usize = 600;
-/// The picture's height (1.3's `PH - PTOOL`).
+/// A new picture's height (1.3's `PH - PTOOL`).
 pub const PICTURE_HEIGHT: usize = 362;
+/// The most pixels a picture may be along either side (note 0040), as in `lib/png`.
+pub const MAX_SIDE: usize = 16_384;
+/// The most pixels a picture may have in all: 6 Mi, which holds a 3584 x 1600 screenshot (5.7
+/// million). Each takes 4 bytes while it is drawn on, and opening one needs the decoder's
+/// working memory besides (see [`DECODE_BUDGET`]); it is what fits the manifest's `budget`
+/// (`paint.app`).
+pub const MAX_PIXELS: usize = 6 * 1024 * 1024;
+/// The memory a decoder may use for one picture, in bytes. With the picture already open (up
+/// to 24 MiB), the file being read (up to [`MAX_FILE`]) and this, opening stays within
+/// `paint.app`'s `budget` of 80M.
+pub const DECODE_BUDGET: usize = 44 * 1024 * 1024;
 /// The menu bar's height: sandstone's, the theme's control height.
 const MENU_BAR_HEIGHT: i32 = Theme::STANDARD.control_height;
-/// The window's height when it opens: the menu bar, the toolbar, the line under it, and the
-/// whole picture.
+/// The window's height when it opens: the menu bar, the toolbar, the line under it, and a new
+/// picture.
 const WINDOW_HEIGHT: u32 = (MENU_BAR_HEIGHT + TOOLBAR_HEIGHT + 1) as u32 + PICTURE_HEIGHT as u32;
 /// The smallest the window can be made, in logical pixels: wide enough for the whole toolbar
 /// ([`TOOLS_WIDTH`], 432) and so that, with the title bar, it fits a 512 x 384 screen (a 1024 x
@@ -104,17 +119,18 @@ const SIZE_DOT: Colour = Colour::solid(0x2a2e38);
 /// White, the picture's paper.
 const WHITE: u32 = 0x00FF_FFFF;
 
-/// The most a file may be to be opened, as in 1.3 (8 MiB).
+/// The most a file may be to be opened (8 MiB, as in 1.3; a screenshot or photo as PNG or JPEG
+/// is a few).
 pub const MAX_FILE: usize = 8 * 1024 * 1024;
-/// Where pictures are kept and offered, and what "Drawing N.bmp" is saved as.
+/// Where pictures are kept and offered, and where "Drawing N.png" is saved.
 pub const PICTURES: &str = "/Home/Pictures";
 /// The bit of the event loop's notification that the file picker's answers come through
 /// (sandstone's `FilePicker` is given this number; bits 8 to 63 are the app's own).
 pub const PICKED: u32 = 9;
 
-/// What a stroke can't go beyond, in either direction: a drag that leaves the window still
-/// reports where the pointer is, and a line to somewhere far off would only take longer to
-/// walk. (The picture is 600 wide, so nothing visible changes.)
+/// How far outside the picture a stroke can go, in either direction: a drag that leaves the
+/// window still reports where the pointer is, and a line to somewhere far off would only take
+/// longer to walk. (Nothing visible changes.)
 const REACH: i32 = 4096;
 
 // ---------------------------------------------------------------------------------------------
@@ -126,6 +142,9 @@ const REACH: i32 = 4096;
 pub enum DiskError {
     /// More than the limit given: not a picture Paint will try to open.
     TooBig,
+    /// Saving with a version: the file is not at that version any more, something else changed
+    /// it (note 0035).
+    Changed,
     /// The file system said no, in words ("not found").
     Failed(String),
 }
@@ -133,7 +152,7 @@ pub enum DiskError {
 /// What Paint wants the file picker to ask the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// A `.bmp` file to open, starting in Pictures.
+    /// A `.png`, `.jpg` or `.bmp` file to open, starting in Pictures.
     Open,
     /// Where to save, starting in Pictures and offering `name`.
     Save {
@@ -164,12 +183,21 @@ pub enum PickAnswer {
 pub trait Disk {
     /// Whether a file or folder is at `path`.
     fn exists(&mut self, path: &str) -> bool;
-    /// The whole file, if it is at most `max` bytes.
-    fn read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, DiskError>;
-    /// Makes the file at `path` (made if it isn't there) hold exactly `data`, and makes that
-    /// durable: write it all, set its size, then `sync` (note 0014), so that a power cut leaves
-    /// the old file or the new one, never half of each.
-    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), DiskError>;
+    /// The whole file, if it is at most `max` bytes, and its version (note 0035: opaque bytes
+    /// that change whenever the file does; read before the data, so that a change during the
+    /// read leaves the older version, and the next save asks).
+    fn read(&mut self, path: &str, max: usize) -> Result<(Vec<u8>, Vec<u8>), DiskError>;
+    /// Makes the file at `path` (made if it isn't there) hold exactly `data`, durably and in
+    /// one step (note 0035, section 2): the old file or the new one, never half of each. With
+    /// `expected`, only if the file is still at that version: otherwise nothing is written and
+    /// the answer is [`DiskError::Changed`]. Without, whatever the file is now. Answers the
+    /// file's new version.
+    fn write(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<Vec<u8>, DiskError>;
     /// Asks the file picker. `window` and `serial` are the app's window and the key or button
     /// press that led here (the picker opens only for a recent one). Returns at once; `Err`
     /// says in words why there is no picker to ask.
@@ -247,11 +275,108 @@ fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The kinds of picture file Paint knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// `.png`: what Paint saves by default.
+    Png,
+    /// `.bmp`: Windows bitmaps, 1.3's format.
+    Bmp,
+    /// `.jpg` or `.jpeg`: opened, never saved.
+    Jpeg,
+}
+
+impl Format {
+    /// The format a file's name says it is (by its extension, in either case), if Paint knows
+    /// it.
+    pub fn of(path: &str) -> Option<Format> {
+        let (_, extension) = base_name(path).rsplit_once('.')?;
+        match extension.to_ascii_lowercase().as_str() {
+            "png" => Some(Format::Png),
+            "bmp" => Some(Format::Bmp),
+            "jpg" | "jpeg" => Some(Format::Jpeg),
+            _ => None,
+        }
+    }
+}
+
+/// `path` with its extension (if any) changed to `.png`.
+fn with_png_extension(path: &str) -> String {
+    let name_start = path.len() - base_name(path).len();
+    match base_name(path).rfind('.') {
+        Some(dot) if dot > 0 => format!("{}.png", &path[..name_start + dot]),
+        _ => format!("{path}.png"),
+    }
+}
+
+/// A picture's pixels (`0xAARRGGBB`, straight alpha) laid on white, as `0x00RRGGBB`: Paint has
+/// no transparency, so see-through pixels show the paper. Works in place.
+fn over_white(pixels: &mut [u32]) {
+    for p in pixels {
+        let a = *p >> 24;
+        if a == 0xFF {
+            *p &= 0x00FF_FFFF;
+            continue;
+        }
+        // Each channel: c * a + 255 * (255 - a), over 255, rounded.
+        let mix = |c: u32| (c * a + 255 * (255 - a) + 127) / 255;
+        *p = (mix((*p >> 16) & 0xFF) << 16) | (mix((*p >> 8) & 0xFF) << 8) | mix(*p & 0xFF);
+    }
+}
+
 /// An error from the disk in words (for logs and dialogs).
 fn why_text(e: &DiskError) -> String {
     match e {
         DiskError::TooBig => String::from("it is too big"),
+        DiskError::Changed => String::from("something else changed it meanwhile"),
         DiskError::Failed(why) => why.clone(),
+    }
+}
+
+/// Reads a picture file's bytes: its width, height and pixels (`0xAARRGGBB`, straight alpha),
+/// or why not in words. Refuses a picture of more than [`MAX_PIXELS`] before decoding it, and
+/// the decoders keep to [`DECODE_BUDGET`]. `Result` is Rust's "this or an error" type.
+fn decode(format: Format, bytes: &[u8]) -> Result<(usize, usize, Vec<u32>), String> {
+    let too_big = |w: u32, h: u32| {
+        if w as usize > MAX_SIDE || h as usize > MAX_SIDE || w as usize * h as usize > MAX_PIXELS {
+            Err(format!(
+                "it is {w} x {h} pixels, more than Rock Art holds ({} million)",
+                MAX_PIXELS >> 20
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match format {
+        Format::Png => {
+            let (w, h) = pbr_png::info(bytes).map_err(|e| format!("{e}"))?;
+            too_big(w, h)?;
+            let picture = pbr_png::decode(bytes, DECODE_BUDGET).map_err(|e| format!("{e}"))?;
+            Ok((w as usize, h as usize, picture.into_pixels()))
+        }
+        Format::Jpeg => {
+            let info = pbr_jpeg::info(bytes).map_err(|e| format!("{e}"))?;
+            too_big(info.width, info.height)?;
+            let options = pbr_jpeg::Options::new(pbr_jpeg::Scale::Full, DECODE_BUDGET as u64);
+            let picture = pbr_jpeg::decode(bytes, options).map_err(|e| format!("{e}"))?;
+            let (w, h) = (picture.width() as usize, picture.height() as usize);
+            // The decoder gives bytes R, G, B, A; the picture is a number for each pixel.
+            let pixels = picture
+                .rgba()
+                .chunks_exact(4)
+                .map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]]))
+                .collect();
+            Ok((w, h, pixels))
+        }
+        Format::Bmp => {
+            let picture = pbr_bmp::decode(bytes).map_err(|e| format!("{e}"))?;
+            let (w, h) = (picture.width(), picture.height());
+            too_big(w, h)?;
+            // A bitmap has no transparency: its pixels are `0x00RRGGBB`, which would read as
+            // fully see-through, so they are made opaque.
+            let pixels = picture.pixels().iter().map(|p| p | 0xFF00_0000).collect();
+            Ok((w as usize, h as usize, pixels))
+        }
     }
 }
 
@@ -278,6 +403,12 @@ pub enum Message {
     Copy,
     /// Edit > Paste (Ctrl+V): the clipboard's picture onto the picture's top left.
     Paste,
+    /// A save met a file that something else changed (note 0035): the user chose Overwrite.
+    Overwrite,
+    /// ...chose Reload: the file as it is now, and the changes here let go.
+    Reload,
+    /// ...chose "Save a copy…": the picker, for another name.
+    SaveCopy,
     /// The file picker has answered ([`Disk::answer`]).
     Picked,
 }
@@ -303,8 +434,10 @@ enum Asked {
 /// Paint, over a [`Disk`].
 pub struct Paint<D: Disk> {
     disk: D,
-    /// The picture, `0x00RRGGBB`, row after row.
+    /// The picture, `0x00RRGGBB`, row after row, `width` by `height` pixels.
     pixels: Vec<u32>,
+    width: usize,
+    height: usize,
     /// Changes whenever the pixels do, so that sandstone draws the picture's canvas again
     /// (it can't see what the drawing function would draw).
     version: u64,
@@ -316,7 +449,12 @@ pub struct Paint<D: Disk> {
     last: (i32, i32),
     /// The file the picture came from or was saved to, and whether it has changed since.
     path: Option<String>,
+    /// That file's version when it was read or last saved (note 0035): saving over it is only
+    /// done if it is still that version.
+    file_version: Option<Vec<u8>>,
     dirty: bool,
+    /// The file a save found changed by something else, while the user is asked what to do.
+    conflict: Option<String>,
     /// The file to open when the window opens (the program's argument).
     initial: Option<String>,
     /// What the file picker, if one is open, is for.
@@ -341,19 +479,24 @@ impl<D: Disk> Paint<D> {
         let remembered = disk
             .read(&colour_path, 64)
             .ok()
+            .map(|(bytes, _version)| bytes)
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| text.trim().parse::<usize>().ok())
             .filter(|n| *n < PALETTE.len());
         let mut paint = Paint {
             disk,
             pixels: vec![WHITE; PICTURE_WIDTH * PICTURE_HEIGHT],
+            width: PICTURE_WIDTH,
+            height: PICTURE_HEIGHT,
             version: 1,
             colour: remembered.unwrap_or(FIRST_COLOUR),
             size: FIRST_BRUSH,
             drawing: false,
             last: (0, 0),
             path: None,
+            file_version: None,
             dirty: false,
+            conflict: None,
             initial: None,
             asked: None,
             colour_path,
@@ -375,6 +518,11 @@ impl<D: Disk> Paint<D> {
     /// The picture's pixels, `0x00RRGGBB`, row after row.
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
+    }
+
+    /// The picture's size, in pixels: width, height.
+    pub fn size_of_picture(&self) -> (usize, usize) {
+        (self.width, self.height)
     }
 
     /// The chosen colour's number in [`PALETTE`].
@@ -408,7 +556,7 @@ impl<D: Disk> Paint<D> {
     }
 
     /// The lines for the log since the last call, without the program's prefix: what was
-    /// chosen (`colour 3 size 1`), saved (`saved /Home/Pictures/Drawing 1.bmp (651654 bytes)`),
+    /// chosen (`colour 3 size 1`), saved (`saved /Home/Pictures/Drawing 1.png (4096 bytes)`),
     /// opened, `new`, and what went wrong (`couldn't ...`).
     pub fn take_log(&mut self) -> Vec<String> {
         core::mem::take(&mut self.log)
@@ -425,7 +573,7 @@ impl<D: Disk> Paint<D> {
     /// row. It is what the desktop boot's runner compares with what the picture should be.
     pub fn picture_line(&self) -> String {
         let crc = self.pixels.iter().fold(0, |crc, p| pbr_crc::update(crc, &p.to_le_bytes()));
-        format!("picture {PICTURE_WIDTH}x{PICTURE_HEIGHT} crc {crc:08x}")
+        format!("picture {}x{} crc {crc:08x}", self.width, self.height)
     }
 
     // ---- Drawing. ----
@@ -437,16 +585,16 @@ impl<D: Disk> Paint<D> {
         let colour = PALETTE[self.colour];
         for dy in -r..=r {
             let row = y + dy;
-            if !(0..PICTURE_HEIGHT as i32).contains(&row) {
+            if !(0..self.height as i32).contains(&row) {
                 continue;
             }
             // How far the circle reaches along this row: the whole number at or under the
             // square root, as 1.3's `isqrt` gave.
             let dx = ((r * r - dy * dy) as u32).isqrt() as i32;
             let from = (x - dx).max(0);
-            let to = (x + dx).min(PICTURE_WIDTH as i32 - 1);
+            let to = (x + dx).min(self.width as i32 - 1);
             if from <= to {
-                let start = row as usize * PICTURE_WIDTH;
+                let start = row as usize * self.width;
                 self.pixels[start + from as usize..=start + to as usize].fill(colour);
             }
         }
@@ -479,7 +627,8 @@ impl<D: Disk> Paint<D> {
 
     /// The pointer on the picture.
     fn stroke(&mut self, stroke: Stroke) {
-        let near = |x: i32, y: i32| (x.clamp(-REACH, REACH), y.clamp(-REACH, REACH));
+        let (w, h) = (self.width as i32, self.height as i32);
+        let near = |x: i32, y: i32| (x.clamp(-REACH, w + REACH), y.clamp(-REACH, h + REACH));
         match stroke {
             Stroke::Down(x, y) => {
                 let at = near(x, y);
@@ -517,7 +666,7 @@ impl<D: Disk> Paint<D> {
                 self.colour = i;
                 self.log_tools();
                 let text = format!("{i}\n");
-                if let Err(why) = self.disk.write(&self.colour_path, text.as_bytes()) {
+                if let Err(why) = self.disk.write(&self.colour_path, text.as_bytes(), None) {
                     self.log.push(format!("couldn't keep the colour: {}", why_text(&why)));
                 }
             }
@@ -535,19 +684,24 @@ impl<D: Disk> Paint<D> {
 
     // ---- Files. ----
 
-    /// The name the picker offers for saving: the file the picture came from, or the first
-    /// "Drawing N.bmp" there is no file called yet in Pictures (1.3's).
+    /// The name the picker offers for saving: the file the picture came from (a JPEG's name
+    /// with `.png`, since Paint never writes JPEG), or the first "Drawing N.png" there is no
+    /// file called yet in Pictures (1.3's, with PNG now the default).
     fn suggested_name(&mut self) -> String {
         if let Some(path) = &self.path {
-            return String::from(base_name(path));
+            let name = base_name(path);
+            return match Format::of(path) {
+                Some(Format::Png | Format::Bmp) => String::from(name),
+                _ => String::from(base_name(&with_png_extension(path))),
+            };
         }
         for n in 1..1000 {
-            let name = format!("Drawing {n}.bmp");
+            let name = format!("Drawing {n}.png");
             if !self.disk.exists(&format!("{PICTURES}/{name}")) {
                 return name;
             }
         }
-        String::from("Drawing.bmp")
+        String::from("Drawing.png")
     }
 
     /// Asks the file picker, unless one is open already. The picker opens only for a press
@@ -575,26 +729,97 @@ impl<D: Disk> Paint<D> {
 
     /// Save (`ask_always` false) or Save as.
     fn save(&mut self, ask_always: bool, cx: &mut Context<'_, Message>) {
-        match self.path.clone() {
-            Some(path) if !ask_always => self.write_to(&path, cx),
-            _ => {
-                let name = self.suggested_name();
-                self.ask(Asked::Save, Pick::Save { name }, cx);
+        let Some(path) = self.path.clone().filter(|_| !ask_always) else {
+            let name = self.suggested_name();
+            return self.ask(Asked::Save, Pick::Save { name }, cx);
+        };
+        if Format::of(&path) != Some(Format::Jpeg) {
+            return self.write_to(&path, cx);
+        }
+        // A JPEG is saved as a PNG beside it. If there is one already, which isn't Paint's to
+        // replace unasked, the picker is asked (it checks before replacing a file).
+        let beside = with_png_extension(&path);
+        if self.disk.exists(&beside) {
+            let name = self.suggested_name();
+            self.ask(Asked::Save, Pick::Save { name }, cx);
+        } else {
+            self.write_to(&beside, cx);
+        }
+    }
+
+    /// The picture as the bytes of a PNG or BMP file: nothing but the pixels, no metadata.
+    /// `None` for any other format.
+    fn encode(&mut self, format: Format) -> Option<Vec<u8>> {
+        let (width, height) = (self.width as u32, self.height as u32);
+        // The picture's pixels are lent to the encoder's `Picture` and taken back, rather than
+        // copied: a big picture is tens of megabytes. (`mem::take` leaves an empty `Vec`
+        // behind, which is put back below; `Picture::new` can't refuse, for the size was
+        // checked when the picture was made.)
+        let pixels = core::mem::take(&mut self.pixels);
+        match format {
+            Format::Png => {
+                let picture = pbr_png::Picture::new(width, height, pixels)?;
+                let bytes = pbr_png::encode_rgb(&picture);
+                self.pixels = picture.into_pixels();
+                Some(bytes)
+            }
+            Format::Bmp => {
+                let picture = pbr_bmp::Picture::new(width, height, pixels)?;
+                let bytes = pbr_bmp::encode(&picture);
+                self.pixels = picture.into_pixels();
+                Some(bytes)
+            }
+            Format::Jpeg => {
+                self.pixels = pixels;
+                None
             }
         }
     }
 
-    /// Writes the picture to `path` as a 24-bit bitmap, and remembers it as the file.
+    /// Writes the picture to `path`, in the format its name says, and remembers it as the
+    /// file. Over the file the picture came from, only if nothing else changed it since
+    /// (note 0035); a file chosen with Save as…, or not made yet, is written whatever it holds
+    /// (the picker asked about replacing it).
     fn write_to(&mut self, path: &str, cx: &mut Context<'_, Message>) {
-        let picture =
-            pbr_bmp::Picture::new(PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32, self.pixels.clone());
-        let Some(picture) = picture else { return };
-        let bytes = pbr_bmp::encode(&picture);
-        match self.disk.write(path, &bytes) {
-            Ok(()) => {
+        let same = self.path.as_deref() == Some(path);
+        let expected = if same { self.file_version.clone() } else { None };
+        self.write_checked(path, expected.as_deref(), cx);
+    }
+
+    /// Writes the picture to `path`, only if it is at version `expected` when there is one.
+    fn write_checked(
+        &mut self,
+        path: &str,
+        expected: Option<&[u8]>,
+        cx: &mut Context<'_, Message>,
+    ) {
+        let name = base_name(path);
+        let Some(bytes) = Format::of(path).and_then(|f| self.encode(f)) else {
+            self.log.push(format!("couldn't save {path}: not .png or .bmp"));
+            let words = format!(
+                "Rock Art saves .png or .bmp pictures, and {name} is neither. Choose a name \
+                 ending in .png or .bmp."
+            );
+            cx.show(Dialog::message("Rock Art", &words));
+            return;
+        };
+        match self.disk.write(path, &bytes, expected) {
+            Ok(version) => {
                 self.path = Some(String::from(path));
+                self.file_version = Some(version);
                 self.dirty = false;
                 self.log.push(format!("saved {path} ({} bytes)", bytes.len()));
+            }
+            Err(DiskError::Changed) => {
+                self.log.push(format!("{path} was changed by something else; asking"));
+                self.conflict = Some(String::from(path));
+                cx.show(Dialog::changed(
+                    "Rock Art",
+                    name,
+                    Message::Overwrite,
+                    Message::Reload,
+                    Message::SaveCopy,
+                ));
             }
             Err(why) => {
                 let why = why_text(&why);
@@ -604,38 +829,54 @@ impl<D: Disk> Paint<D> {
         }
     }
 
-    /// Opens the bitmap at `path`. One bigger than the picture is cut to it; a smaller one
-    /// sits at the top left, on white (1.3's).
+    /// Opens the picture at `path`: `.png`, `.jpg`, `.jpeg` or `.bmp` (by its name). The
+    /// canvas becomes the picture's size.
     fn open_file(&mut self, path: &str, cx: &mut Context<'_, Message>) {
         let name = base_name(path);
-        let not_a_picture = format!(
-            "{name} isn't a picture Rock Art can open. It opens uncompressed 24- or 32-bit \
-             .bmp files."
-        );
-        let bytes = match self.disk.read(path, MAX_FILE) {
-            Ok(bytes) => bytes,
+        let Some(format) = Format::of(path) else {
+            self.log.push(format!("couldn't open {path}: not a picture file"));
+            let words = format!(
+                "{name} isn't a picture Rock Art can open. It opens .png, .jpg and .bmp files."
+            );
+            cx.show(Dialog::message("Rock Art", &words));
+            return;
+        };
+        let (bytes, version) = match self.disk.read(path, MAX_FILE) {
+            Ok(read) => read,
             Err(DiskError::TooBig) => {
                 self.log.push(format!("couldn't open {path}: it is too big"));
-                cx.show(Dialog::message("Rock Art", &not_a_picture));
+                let words = format!(
+                    "{name} is too big for Rock Art, which opens files up to {} MiB.",
+                    MAX_FILE >> 20
+                );
+                cx.show(Dialog::message("Rock Art", &words));
                 return;
             }
-            Err(DiskError::Failed(why)) => {
+            Err(e) => {
+                let why = why_text(&e);
                 self.log.push(format!("couldn't open {path}: {why}"));
                 cx.show(Dialog::message("Rock Art", &format!("Couldn't open {name}. {why}.")));
                 return;
             }
         };
-        let picture = match pbr_bmp::decode(&bytes) {
+        let (width, height, mut pixels) = match decode(format, &bytes) {
             Ok(picture) => picture,
-            Err(e) => {
-                self.log.push(format!("couldn't open {path}: {e}"));
-                cx.show(Dialog::message("Rock Art", &not_a_picture));
+            Err(why) => {
+                self.log.push(format!("couldn't open {path}: {why}"));
+                let words = format!("{name} isn't a picture Rock Art can open: {why}.");
+                cx.show(Dialog::message("Rock Art", &words));
                 return;
             }
         };
-        self.pixels.fill(WHITE);
-        self.paste_pixels(picture.width(), picture.height(), picture.pixels());
+        // The file's bytes aren't needed any more; free them before anything else is made.
+        drop(bytes);
+        over_white(&mut pixels);
+        self.pixels = pixels;
+        self.width = width;
+        self.height = height;
+        self.drawing = false;
         self.path = Some(String::from(path));
+        self.file_version = Some(version);
         self.dirty = false;
         self.version += 1;
         self.picture_changed = true;
@@ -646,10 +887,10 @@ impl<D: Disk> Paint<D> {
     /// `pixels` must be exactly that many.
     fn paste_pixels(&mut self, width: u32, height: u32, pixels: &[u32]) {
         let width = (width as usize).max(1);
-        let across = width.min(PICTURE_WIDTH);
-        let rows = (height as usize).min(PICTURE_HEIGHT);
+        let across = width.min(self.width);
+        let rows = (height as usize).min(self.height);
         for (y, row) in pixels.chunks_exact(width).take(rows).enumerate() {
-            let start = y * PICTURE_WIDTH;
+            let start = y * self.width;
             for (dest, &p) in self.pixels[start..start + across].iter_mut().zip(row) {
                 *dest = p & 0x00FF_FFFF;
             }
@@ -722,23 +963,15 @@ impl<D: Disk> Paint<D> {
     fn picture(&self) -> Element<'_, Message> {
         let pixels = &self.pixels;
         let drawing = self.drawing;
-        Canvas::new(
-            PICTURE_WIDTH as i32,
-            PICTURE_HEIGHT as i32,
-            move |c: &mut DrawCanvas<'_>, area: Rect| {
-                // Each pixel of the picture is one logical pixel, so at a scale of 2 it is
-                // shown 2 x 2: `picture_fit` draws whole-number sizes crisp.
-                let all = pbr_draw::Picture::new(
-                    pixels,
-                    PICTURE_WIDTH as u32,
-                    PICTURE_HEIGHT as u32,
-                    PICTURE_WIDTH as u32,
-                );
-                if let Some(all) = all {
-                    c.picture_fit(&all, area);
-                }
-            },
-        )
+        let (width, height) = (self.width, self.height);
+        Canvas::new(width as i32, height as i32, move |c: &mut DrawCanvas<'_>, area: Rect| {
+            // Each pixel of the picture is one logical pixel, so at a scale of 2 it is
+            // shown 2 x 2: `picture_fit` draws whole-number sizes crisp.
+            let all = pbr_draw::Picture::new(pixels, width as u32, height as u32, width as u32);
+            if let Some(all) = all {
+                c.picture_fit(&all, area);
+            }
+        })
         .version(self.version)
         .cursor(Cursor::Crosshair)
         // Moves and the release matter only to a stroke begun on the picture, so that moving
@@ -812,15 +1045,21 @@ impl<D: Disk> App for Paint<D> {
             Message::Save => self.save(false, cx),
             Message::SaveAs => self.save(true, cx),
             Message::New => {
-                self.pixels.fill(WHITE);
+                // A new picture is the usual size, whatever was open.
+                self.pixels.clear();
+                self.pixels.resize(PICTURE_WIDTH * PICTURE_HEIGHT, WHITE);
+                self.width = PICTURE_WIDTH;
+                self.height = PICTURE_HEIGHT;
+                self.drawing = false;
                 self.path = None;
+                self.file_version = None;
                 self.dirty = false;
                 self.version += 1;
                 self.picture_changed = true;
                 self.log.push(String::from("new"));
             }
             Message::Copy => {
-                cx.copy_picture(PICTURE_WIDTH as u32, PICTURE_HEIGHT as u32, &self.pixels);
+                cx.copy_picture(self.width as u32, self.height as u32, &self.pixels);
             }
             Message::Paste => {
                 // The clipboard is another app's doing, so it is checked: the picture's size
@@ -836,6 +1075,20 @@ impl<D: Disk> App for Paint<D> {
                 }
             }
             Message::Picked => self.picked(cx),
+            Message::Overwrite => {
+                if let Some(path) = self.conflict.take() {
+                    self.write_checked(&path, None, cx);
+                }
+            }
+            Message::Reload => {
+                if let Some(path) = self.conflict.take() {
+                    self.open_file(&path, cx);
+                }
+            }
+            Message::SaveCopy => {
+                self.conflict = None;
+                self.save(true, cx);
+            }
         }
     }
 
