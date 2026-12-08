@@ -26,6 +26,7 @@
 
 pub mod chacha20;
 pub mod sha2;
+pub mod sha3;
 pub mod wipe;
 
 #[cfg(test)]

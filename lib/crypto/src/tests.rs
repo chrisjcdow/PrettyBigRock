@@ -7,6 +7,7 @@
 
 use crate::chacha20;
 use crate::sha2::{Sha256, Sha384, Sha512};
+use crate::sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
 use std::format;
 use std::process::{Command, Stdio};
 use std::string::String;
@@ -45,8 +46,15 @@ fn run(program: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
         .stderr(Stdio::inherit())
         .spawn()
         .ok()?;
-    child.stdin.take()?.write_all(input).ok()?;
+    // The input is written from a thread of its own: a program that answers as it reads would
+    // otherwise fill its output pipe while this side is still writing, and both would wait.
+    let mut stdin = child.stdin.take()?;
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
     let out = child.wait_with_output().ok()?;
+    writer.join().ok()?;
     assert!(out.status.success(), "{program} {args:?} failed");
     Some(out.stdout)
 }
@@ -236,6 +244,66 @@ fn sha512_and_sha384_against_python_at_every_length_near_the_padding() {
         }
         assert_eq!(hex(&h.finish()), w512, "SHA-512 of {} bytes", input.len());
         assert_eq!(hex(&Sha384::digest(input)), w384, "SHA-384 of {} bytes", input.len());
+    }
+    assert_eq!(answers.lines().count(), inputs.len());
+}
+
+#[test]
+fn sha3_and_shake_known_answers() {
+    // FIPS 202's examples (NIST's "SHA-3 example values").
+    assert_eq!(
+        hex(&Sha3_256::digest(b"")),
+        "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    );
+    assert_eq!(
+        hex(&Sha3_256::digest(b"abc")),
+        "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+    );
+    assert_eq!(
+        hex(&Sha3_512::digest(b"abc")),
+        "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+    );
+    let mut out = [0u8; 32];
+    Shake128::digest(b"", &mut out);
+    assert_eq!(hex(&out), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
+    let mut out = [0u8; 64];
+    Shake256::digest(b"", &mut out);
+    assert_eq!(
+        hex(&out),
+        "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be"
+    );
+}
+
+#[test]
+fn sha3_and_shake_against_python() {
+    let mut rng = Rng(0x53a3_0001);
+    let data = rng.bytes(700);
+    // Lengths around every rate (72, 136, 168) and their multiples.
+    let inputs: Vec<Vec<u8>> = (0..=350).step_by(1).map(|n| data[..n].to_vec()).collect();
+    let script = "import sys,hashlib\nfor l in sys.stdin:\n b=bytes.fromhex(l.strip()); print(hashlib.sha3_256(b).hexdigest(), hashlib.sha3_512(b).hexdigest(), hashlib.shake_128(b).hexdigest(200), hashlib.shake_256(b).hexdigest(300))";
+    let lines: String = inputs.iter().map(|i| hex(i) + "\n").collect();
+    let Some(out) = run("python3", &["-I", "-c", script], lines.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let answers = String::from_utf8(out).unwrap();
+    for (input, line) in inputs.iter().zip(answers.lines()) {
+        let w: Vec<&str> = line.split(' ').collect();
+        assert_eq!(hex(&Sha3_256::digest(input)), w[0], "SHA3-256 of {}", input.len());
+        assert_eq!(hex(&Sha3_512::digest(input)), w[1], "SHA3-512 of {}", input.len());
+        // SHAKE squeezed in uneven pieces, which must join up into the same stream.
+        let mut s = Shake128::new();
+        for piece in input.chunks(1 + input.len() % 11) {
+            s.update(piece);
+        }
+        let mut got = std::vec![0u8; 200];
+        let (a, b) = got.split_at_mut(77);
+        s.squeeze(a);
+        s.squeeze(b);
+        assert_eq!(hex(&got), w[2], "SHAKE128 of {}", input.len());
+        let mut got = std::vec![0u8; 300];
+        Shake256::digest(input, &mut got);
+        assert_eq!(hex(&got), w[3], "SHAKE256 of {}", input.len());
     }
     assert_eq!(answers.lines().count(), inputs.len());
 }
