@@ -12,6 +12,19 @@ a goal (docs/DESIGN.md, section 17, 8 December 2026): version 1 still is what 1.
 but a later version may change the format in ways 1.3 can't follow, if that is the better
 design.
 
+**When the format changes incompatibly**, the rule is (Chris, 8 December 2026):
+- the new format sets a `features_incompat` bit (or raises `version`) on every volume it makes,
+  so older readers, 1.3 among them, refuse it rather than misread it (1.3 already refuses any
+  `features_incompat` bit it doesn't know);
+- a volume in an older format is recognised by its version and flags, and **opened read-only**,
+  by a separate, frozen reader kept for it (still fuzzed and tested), never written in the old
+  format;
+- the user is offered **"Upgrade this disk"**: a one-way conversion of its structures to the new
+  format, after which it is an ordinary new-format volume;
+- new volumes are always made in the newest format, designed freely.
+
+So keeping old disks readable costs a frozen reader, never a compromise in the new design.
+
 ## Goals
 
 - **Simple enough to understand in one sitting**, and to implement without heroics.
