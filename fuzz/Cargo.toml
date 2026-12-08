@@ -23,9 +23,22 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+pbr-aml = { path = "../lib/aml" }
 pbr-archive = { path = "../lib/archive" }
+pbr-bmp = { path = "../lib/bmp" }
 pbr-crc = { path = "../lib/crc" }
+pbr-elf = { path = "../lib/elf", features = ["alloc"] }
+pbr-fat = { path = "../lib/fat" }
+pbr-fs = { path = "../lib/fs" }
+pbr-granite = { path = "../lib/granite" }
+pbr-hid = { path = "../lib/hid" }
+pbr-interfaces = { path = "../lib/interfaces" }
+pbr-keymap = { path = "../lib/keymap" }
+pbr-logring = { path = "../lib/logring" }
 pbr-manifest = { path = "../lib/manifest" }
+pbr-partition = { path = "../lib/partition" }
+pbr-rockfs = { path = "../lib/rockfs" }
+pbr-shell = { path = "../lib/shell" }
 pbr-usb = { path = "../lib/usb" }
 
 # Fuzzers are built with optimisation but keep debug assertions and overflow checks, so an
@@ -52,6 +65,83 @@ bench = false
 [[bin]]
 name = "usb_descriptors"
 path = "fuzz_targets/usb_descriptors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aml"
+path = "fuzz_targets/aml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bmp"
+path = "fuzz_targets/bmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fat"
+path = "fuzz_targets/fat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hid"
+path = "fuzz_targets/hid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interfaces"
+path = "fuzz_targets/interfaces.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keymap"
+path = "fuzz_targets/keymap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "logring"
+path = "fuzz_targets/logring.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "partition"
+path = "fuzz_targets/partition.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rockfs"
+path = "fuzz_targets/rockfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell"
+path = "fuzz_targets/shell.rs"
 test = false
 doc = false
 bench = false

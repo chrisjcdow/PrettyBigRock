@@ -70,7 +70,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-aml"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-archive"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-bmp"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-calc"
 version = "0.0.0"
 
 [[package]]
@@ -78,7 +90,38 @@ name = "pbr-crc"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-devices"
+version = "0.0.0"
+dependencies = [
+ "pbr-manifest",
+]
+
+[[package]]
+name = "pbr-elf"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-fat"
+version = "0.0.0"
+dependencies = [
+ "pbr-fs",
+]
+
+[[package]]
+name = "pbr-files"
+version = "0.0.0"
+dependencies = [
+ "pbr-filetree",
+ "pbr-granite",
+ "pbr-interfaces",
+]
+
+[[package]]
 name = "pbr-filetree"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-fs"
 version = "0.0.0"
 
 [[package]]
@@ -86,17 +129,93 @@ name = "pbr-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "pbr-aml",
  "pbr-archive",
+ "pbr-bmp",
  "pbr-crc",
+ "pbr-elf",
+ "pbr-fat",
+ "pbr-fs",
+ "pbr-granite",
+ "pbr-hid",
+ "pbr-interfaces",
+ "pbr-keymap",
+ "pbr-logring",
  "pbr-manifest",
+ "pbr-partition",
+ "pbr-rockfs",
+ "pbr-shell",
  "pbr-usb",
 ]
+
+[[package]]
+name = "pbr-granite"
+version = "0.0.0"
+dependencies = [
+ "pbr-elf",
+ "pbr-filetree",
+ "pbr-logring",
+]
+
+[[package]]
+name = "pbr-hid"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-interface-compiler"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-interfaces"
+version = "0.0.0"
+dependencies = [
+ "pbr-granite",
+ "pbr-interface-compiler",
+]
+
+[[package]]
+name = "pbr-keymap"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+]
+
+[[package]]
+name = "pbr-logring"
+version = "0.0.0"
 
 [[package]]
 name = "pbr-manifest"
 version = "0.0.0"
 dependencies = [
  "pbr-filetree",
+]
+
+[[package]]
+name = "pbr-partition"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+]
+
+[[package]]
+name = "pbr-rockfs"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+ "pbr-fs",
+]
+
+[[package]]
+name = "pbr-shell"
+version = "0.0.0"
+dependencies = [
+ "pbr-calc",
+ "pbr-files",
+ "pbr-filetree",
+ "pbr-granite",
+ "pbr-interfaces",
+ "pbr-manifest",
 ]
 
 [[package]]
