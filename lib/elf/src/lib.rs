@@ -251,7 +251,14 @@ impl<'a> Elf<'a> {
             if fend > self.file.len() as u64 {
                 return Err(ElfError::Truncated);
             }
-            prev_end = h.vaddr.checked_add(h.mem_len).ok_or(ElfError::BadSegments)?;
+            // Where it ends, rounded up to a whole page as `Segment::pages` gives it. Both
+            // steps must fit in 64 bits: a segment in the address space's last page ends
+            // within it, but its rounded end doesn't (the `elf` fuzzer's first find).
+            prev_end = h
+                .vaddr
+                .checked_add(h.mem_len)
+                .and_then(|end| end.checked_next_multiple_of(PAGE))
+                .ok_or(ElfError::BadSegments)?;
         }
         if count == 0 {
             return Err(ElfError::BadSegments);
@@ -775,6 +782,15 @@ mod tests {
         let mut f = good.clone();
         f[16] = 2;
         assert_eq!(p(&f), Some(ElfError::NotElf));
+        // A segment ending in the last page of the address space: its end fits in 64 bits,
+        // but rounding it up to a whole page doesn't (found by the `elf` fuzzer).
+        let top = !(PAGE - 1); // where the address space's last page starts
+        let f = make(3, EM_X86_64, 0, &[(LOAD, PF_R, top, b"x", 2)]);
+        assert_eq!(p(&f), Some(ElfError::BadSegments));
+        assert_eq!(
+            Kernel::parse(&make(2, EM_X86_64, top, &[(LOAD, PF_R, top, b"x", 2)]), EM_X86_64).err(),
+            Some(ElfError::BadSegments)
+        );
         let n = note((1, 0), None);
         let stack = (GNU_STACK, PF_R | PF_W, 0, &[][..], 0);
         let code = (LOAD, PF_R | PF_X, 0, &[0x90u8; 16][..], 16);
