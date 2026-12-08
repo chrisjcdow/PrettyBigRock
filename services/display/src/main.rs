@@ -671,6 +671,47 @@ impl window_if::Server for WindowCalls<'_> {
         });
     }
 
+    /// A screenshot (note 0040, section 4): allowed by the desk's rules (the `Capture` flag, one
+    /// Print Screen press, within 5 seconds), then drawn without the pointer and given as new
+    /// memory the app may only read.
+    fn capture(&mut self, kind: window_if::CaptureKind, reply: window_if::capture::Reply) {
+        let now = time::now();
+        let kind = match kind {
+            window_if::CaptureKind::Desktop => pbr_compositor::capture::Kind::Desktop,
+            window_if::CaptureKind::Window => pbr_compositor::capture::Kind::Window,
+        };
+        let what = match self.0.desk.allow_capture(self.1, kind, now) {
+            Ok(w) => w,
+            Err(e) => {
+                granite::warn!("display: a capture by client {} was refused", self.1);
+                return answered(reply.err(e));
+            }
+        };
+        let Some(picture) = pbr_compositor::capture::capture(&self.0.desk, &self.0.clients, what)
+        else {
+            return answered(reply.err(WindowError::NoMemory));
+        };
+        granite::info!(
+            "display: captured {}x{} for client {}",
+            picture.width,
+            picture.height,
+            self.1
+        );
+        let made = || -> granite::Result<Memory> {
+            let bytes = picture.pixels.len() as u64 * 4;
+            let m = Memory::create(bytes.max(1))?;
+            for (i, chunk) in picture.pixels.chunks(16384).enumerate() {
+                let raw: Vec<u8> = chunk.iter().flat_map(|p| p.to_le_bytes()).collect();
+                m.write(i as u64 * 16384 * 4, &raw)?;
+            }
+            Ok(Memory(m.0.duplicate(rights::READ | rights::MAP | rights::TRANSFER)?))
+        };
+        answered(match made() {
+            Ok(m) => reply.ok(m, picture.width, picture.height),
+            Err(_) => reply.err(WindowError::NoMemory),
+        });
+    }
+
     fn screens(&mut self, reply: window_if::screens::Reply) {
         let list = match self.0.desk.screens_for(self.1) {
             Ok(l) => l,

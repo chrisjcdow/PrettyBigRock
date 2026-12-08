@@ -271,6 +271,9 @@ struct Extras {
     sysinfo: bool,
     /// `users welcome`.
     welcome: bool,
+    /// `screenshot` (note 0040, section 4): the display server marks its window client with
+    /// `Capture`.
+    screenshot: bool,
     /// Its own folder: whether, and why.
     data: Option<GrantReason>,
 }
@@ -810,6 +813,7 @@ impl Sandbox {
                 picker: d.picker,
                 sysinfo: d.sysinfo,
                 welcome: d.users_welcome,
+                screenshot: d.screenshot,
                 data: d.data.map(|(_, why)| reason(why)),
             },
             grants,
@@ -1170,6 +1174,9 @@ impl Sandbox {
         }
         if extras.trusted {
             flags |= display::ClientFlags::TRUSTED.0;
+        }
+        if extras.screenshot {
+            flags |= display::ClientFlags::CAPTURE.0;
         }
         // Launched by the user just now, so that its first window may take the focus (note
         // 0022, section 4); the apps this program starts itself weren't.

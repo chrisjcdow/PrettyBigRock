@@ -9,6 +9,7 @@
 //!
 //! - **Keys** go to the window with the focus and nowhere else. A few combinations are kept and
 //!   never sent to an app: the Windows key and Ctrl+Esc (the start menu, told to the desktop),
+//!   Print Screen and Alt+Print Screen (a screenshot, told to the desktop; `capture.rs`),
 //!   Alt+Tab (switching windows) and Ctrl+W (close the focused window). A key's release goes
 //!   where its press went, so no app is left thinking a key is held.
 //! - **The pointer** goes to the window under it. While a button is held everything goes to the
@@ -231,6 +232,10 @@ impl Desk {
             }
             key::ESCAPE if ctrl && !others => {
                 self.start_menu(now);
+                true
+            }
+            key::PRINT_SCREEN => {
+                self.print_screen(alt, now);
                 true
             }
             key::TAB if alt && !ctrl => {

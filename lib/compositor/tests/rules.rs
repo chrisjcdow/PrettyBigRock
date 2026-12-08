@@ -199,7 +199,7 @@ impl H {
 
 #[test]
 fn the_events_constants_match_the_interface() {
-    let pairs: [(u16, u32); 18] = [
+    let pairs: [(u16, u32); 19] = [
         (kind::LOST, win::EVENT_LOST),
         (kind::CONFIGURE, win::EVENT_CONFIGURE),
         (kind::CLOSE, win::EVENT_CLOSE),
@@ -217,6 +217,7 @@ fn the_events_constants_match_the_interface() {
         (kind::START_MENU, win::EVENT_START_MENU),
         (kind::WINDOW_MENU, win::EVENT_WINDOW_MENU),
         (kind::SCREENS, win::EVENT_SCREENS),
+        (kind::SCREENSHOT, win::EVENT_SCREENSHOT),
         (pbr_compositor::event::VALUE_SECOND as u16, win::VALUE_SECOND),
     ];
     for (a, b) in pairs {
@@ -1264,4 +1265,47 @@ fn describing_the_screens() {
     assert_eq!(lines[3], "clipboard empty");
     assert_eq!(lines[4], "pointer at 100,100 screen 1");
     assert_eq!(lines.last().unwrap(), "view 5 done");
+}
+
+/// Screenshots (note 0040, section 4): only a client with `Capture`, only after a Print Screen
+/// press (which no app sees), only for the kind pressed, once, within 5 seconds.
+#[test]
+fn a_screenshot_is_one_picture_for_one_press_and_only_for_the_tool() {
+    use pbr_compositor::capture::{Kind, WITHIN, What};
+    let mut h = H::one();
+    let desk = h.client(1, "Desktop", flags::DESKTOP, false);
+    let tool = h.client(2, "Screenshot", flags::CAPTURE, false);
+    let app = h.client(3, "Paint", 0, true);
+    let wa = h.window(app, (300, 200));
+    h.events(app);
+    h.events(desk);
+    // Before any press: refused, even for the tool.
+    assert_eq!(h.d.allow_capture(tool, Kind::Desktop, h.now), Err(WindowError::NotAllowed));
+    // Print Screen: kept (the app sees nothing), and the desktop is told.
+    h.press_key(key::PRINT_SCREEN, 0, '\0');
+    assert!(!h.events(app).iter().any(|e| e.kind == kind::KEY), "Print Screen reaches no app");
+    let told = h.events(desk).into_iter().find(|e| e.kind == kind::SCREENSHOT).unwrap();
+    assert_eq!(told.a, 1, "the whole desktop");
+    // Only the tool may, only for that kind, and once.
+    assert_eq!(h.d.allow_capture(app, Kind::Desktop, h.now), Err(WindowError::NotAllowed));
+    assert_eq!(h.d.allow_capture(desk, Kind::Desktop, h.now), Err(WindowError::NotAllowed));
+    assert_eq!(h.d.allow_capture(tool, Kind::Window, h.now), Err(WindowError::NotAllowed));
+    assert_eq!(h.d.allow_capture(tool, Kind::Desktop, h.now), Ok(What::Desktop));
+    assert_eq!(
+        h.d.allow_capture(tool, Kind::Desktop, h.now),
+        Err(WindowError::NotAllowed),
+        "a second capture for one press"
+    );
+    // Alt+Print Screen: the window that had the focus.
+    h.press_key(key::PRINT_SCREEN, mods::ALT, '\0');
+    let told = h.events(desk).into_iter().find(|e| e.kind == kind::SCREENSHOT).unwrap();
+    assert_eq!(told.a, 2, "the focused window");
+    match h.d.allow_capture(tool, Kind::Window, h.now) {
+        Ok(What::Window(w)) => assert_eq!((w.client, w.number), (app, wa)),
+        other => panic!("{other:?}"),
+    }
+    // Too late: more than 5 seconds after the press.
+    h.press_key(key::PRINT_SCREEN, 0, '\0');
+    h.later(WITHIN + SEC);
+    assert_eq!(h.d.allow_capture(tool, Kind::Desktop, h.now), Err(WindowError::NotAllowed));
 }

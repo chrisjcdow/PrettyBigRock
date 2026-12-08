@@ -25,7 +25,7 @@ use granite::ring::{Consumer, RingError};
 use granite::sys::{perm, rights};
 use granite::time;
 use pbr_draw::{Canvas, Damage};
-use pbr_interfaces::pbr_window::{self as wire, ClipForm, Cursor, Edge, Point, Size};
+use pbr_interfaces::pbr_window::{self as wire, CaptureKind, ClipForm, Cursor, Edge, Point, Size};
 
 pub use wire::{WindowFlags, WindowKind};
 
@@ -719,6 +719,23 @@ impl Connection {
             return Err(Error::Protocol);
         }
         let bytes = read_all(&r.data, r.length)?;
+        Ok((r.width, r.height, clip::bytes_to_pixels(&bytes)))
+    }
+
+    /// A screenshot (docs/design/0040-pictures-screenshots-wallpapers.md, section 4): the whole
+    /// desktop, or with `window` the window that had the focus at the last Print Screen press.
+    /// Only the screenshot tool may, once for each press (otherwise `NotAllowed`). Width,
+    /// height and pixels, as the clipboard's picture.
+    pub fn capture(&self, window: bool) -> Result<(u32, u32, Vec<u32>), Error> {
+        let kind = if window { CaptureKind::Window } else { CaptureKind::Desktop };
+        let r = self.client.capture(kind)?;
+        // At most 64 Mi pixels: what `lib/png` takes (the display server makes no more).
+        let length = u64::from(r.width) * u64::from(r.height) * 4;
+        if length == 0 || length > (64 << 20) * 4 || length > r.picture.size()? {
+            return Err(Error::Protocol);
+        }
+        let mut bytes = alloc::vec![0u8; length as usize];
+        r.picture.read(0, &mut bytes)?;
         Ok((r.width, r.height, clip::bytes_to_pixels(&bytes)))
     }
 }

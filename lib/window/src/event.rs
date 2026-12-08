@@ -155,6 +155,12 @@ pub enum Event {
         /// Quote it to `create_child`.
         serial: u32,
     },
+    /// To the desktop: Print Screen was pressed: start the screenshot tool (note 0040,
+    /// section 4). `window` for Alt+Print Screen (the focused window), else the whole desktop.
+    Screenshot {
+        /// Alt was held.
+        window: bool,
+    },
     /// To the desktop: a window menu choice (`pbr_window::CHOICE_*`).
     WindowMenu {
         /// The client's number (high 32 bits) and the window's (low 32), as `WindowInfo`.
@@ -277,6 +283,7 @@ pub fn decode(b: &[u8; 32]) -> Option<Incoming> {
         }),
         wire::EVENT_WINDOWS => Incoming::App(Event::Windows),
         wire::EVENT_START_MENU => Incoming::App(Event::StartMenu { serial }),
+        wire::EVENT_SCREENSHOT => Incoming::App(Event::Screenshot { window: a == 2 }),
         wire::EVENT_WINDOW_MENU => Incoming::App(Event::WindowMenu {
             window: u64::from(a) | u64::from(bb) << 32,
             choice: c,

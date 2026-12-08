@@ -78,6 +78,9 @@ pub struct App {
     /// `users welcome`: a `pbr.users` capability for the Welcome window (note 0024, section
     /// 6a).
     pub users_welcome: bool,
+    /// `screenshot`: it may capture the screen, once for each Print Screen press (the screenshot
+    /// tool; docs/design/0040-pictures-screenshots-wallpapers.md, section 4). System apps only.
+    pub screenshot: bool,
     /// `hidden`: not listed in the start menu or on the desktop.
     pub hidden: bool,
     /// `icon NAME`: which of the system's icons to show for it.
@@ -126,6 +129,7 @@ impl App {
         // The keys that are just a word: each at most once.
         let (mut windows, mut data, mut picker, mut sysinfo) = (None, None, None, None);
         let (mut system, mut desktop, mut hidden, mut sandbox_view) = (None, None, None, None);
+        let mut screenshot = None;
         let (mut icon, mut opens, mut users_welcome) = (None, None, None);
         let mut places: Vec<(Place, Rights)> = Vec::new();
         for line in lines::read(text, LIMITS)? {
@@ -161,7 +165,7 @@ impl App {
                     places.push((place, rights));
                 }
                 "trusted" | "terminal" | "windows" | "data" | "picker" | "sysinfo" | "system"
-                | "desktop" | "hidden" => {
+                | "desktop" | "hidden" | "screenshot" => {
                     if !line.rest.is_empty() {
                         return Err(Error::BadValue);
                     }
@@ -174,6 +178,7 @@ impl App {
                         "sysinfo" => &mut sysinfo,
                         "system" => &mut system,
                         "desktop" => &mut desktop,
+                        "screenshot" => &mut screenshot,
                         _ => &mut hidden,
                     };
                     once(slot, ())?;
@@ -254,6 +259,7 @@ impl App {
                 sysinfo: sysinfo.is_some(),
                 system: system.is_some(),
                 desktop: desktop.is_some(),
+                screenshot: screenshot.is_some(),
                 sandbox_view: sandbox_view.is_some(),
                 users_welcome: users_welcome.is_some(),
                 hidden: hidden.is_some(),

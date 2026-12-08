@@ -1342,6 +1342,11 @@ impl Desktop {
             }
             Event::Pointer(p) => self.pointer(p),
             Event::StartMenu { serial } => self.toggle_menu(serial),
+            // Print Screen (note 0040, section 4): the screenshot tool takes the picture itself,
+            // since only it may; it is started with what the press asked for.
+            Event::Screenshot { window } => {
+                self.launch_with("screenshot", if window { "window" } else { "desktop" });
+            }
             Event::Windows => self.windows_changed(),
             Event::WindowMenu { window, choice } => self.window_menu(window, choice),
             Event::Screens => {

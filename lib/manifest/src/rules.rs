@@ -42,12 +42,19 @@ pub enum Target {
     Place(Place),
     /// `data`: the app's own folder, `/Home/Apps/<app>` (note 0024, section 4).
     Data,
+    /// `screenshot`: capturing the screen (note 0040, section 4). Only ever denied: a rule
+    /// can't give what only system apps may have, so `allow APP screenshot` is refused.
+    Screenshot,
 }
 
 impl Target {
     /// The target a word in a rule names.
     pub fn from_word(w: &str) -> Option<Target> {
-        if w == "data" { Some(Target::Data) } else { Place::from_word(w).map(Target::Place) }
+        match w {
+            "data" => Some(Target::Data),
+            "screenshot" => Some(Target::Screenshot),
+            _ => Place::from_word(w).map(Target::Place),
+        }
     }
 }
 
@@ -56,6 +63,7 @@ impl fmt::Display for Target {
         match self {
             Target::Place(p) => f.write_str(p.word()),
             Target::Data => f.write_str("data"),
+            Target::Screenshot => f.write_str("screenshot"),
         }
     }
 }
@@ -143,6 +151,8 @@ impl Rules {
                 |s: &str| if is_name(s) { Ok(String::from(s)) } else { Err(at(Error::BadValue)) };
             let place = |s: &str| Target::from_word(s).ok_or(at(Error::BadValue));
             let rule = match (line.key, w.as_slice()) {
+                // Screenshots can be denied, never allowed (see `Target::Screenshot`).
+                ("allow", [_, p, ..]) if *p == "screenshot" => return Err(at(Error::BadValue)),
                 ("allow", [a, p, rights @ ..]) => Rule::Allow(
                     app(a)?,
                     place(p)?,

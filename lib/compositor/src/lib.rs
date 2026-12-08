@@ -20,6 +20,7 @@
 
 extern crate alloc;
 
+pub mod capture;
 pub mod decor;
 pub mod desk;
 pub mod draw;

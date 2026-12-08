@@ -31,6 +31,7 @@ pub mod kind {
     pub const START_MENU: u16 = 101;
     pub const WINDOW_MENU: u16 = 102;
     pub const SCREENS: u16 = 103;
+    pub const SCREENSHOT: u16 = 104;
 }
 
 /// Window states, in the high 16 bits of a configure event's third value.

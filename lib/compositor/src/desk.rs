@@ -68,6 +68,8 @@ pub mod flags {
     pub const DESKTOP: u32 = 2;
     /// Can reach all the user's files: its title bars say so.
     pub const TRUSTED: u32 = 4;
+    /// May capture the screen, once for each Print Screen press (`capture.rs`).
+    pub const CAPTURE: u32 = 8;
 }
 
 /// What the desktop's `act` does (`ACT_*`).
@@ -468,6 +470,8 @@ pub struct Desk {
     pub(crate) last_press: u64,
     /// Shutting down (`farewell`, `halted`).
     pub(crate) farewell: Option<Farewell>,
+    /// The last Print Screen press, until a capture uses it (`capture.rs`).
+    pub(crate) screenshot: Option<crate::capture::Press>,
     damage: Damage,
     full_damage: bool,
     out: Vec<Out>,
@@ -515,6 +519,7 @@ impl Desk {
             switching: None,
             last_press: 0,
             farewell: None,
+            screenshot: None,
             damage: Damage::new(),
             full_damage: true,
             out: Vec::new(),
@@ -808,7 +813,7 @@ impl Desk {
                 session,
                 app,
                 title: clean_title(title),
-                flags: flags & (flags::SYSTEM | flags::DESKTOP | flags::TRUSTED),
+                flags: flags & (flags::SYSTEM | flags::DESKTOP | flags::TRUSTED | flags::CAPTURE),
                 launched,
                 windows: 0,
                 next_window: 1,

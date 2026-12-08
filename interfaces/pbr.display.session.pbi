@@ -15,6 +15,9 @@ bits ClientFlags: u32 {
     Desktop @1,
     /// It can reach all the user's files, and its title bars say so.
     Trusted @2,
+    /// It may capture the screen with `pbr.window`'s `capture`, once for each Print Screen
+    /// press (the screenshot tool; docs/design/0040-pictures-screenshots-wallpapers.md, section 4).
+    Capture @3,
 }
 
 /// A `pbr.window` capability for one app, derived from this one: revoking this one takes it

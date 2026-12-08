@@ -176,13 +176,15 @@ pub struct Decision {
     pub sandbox_view: bool,
     /// A `pbr.users` capability for the Welcome window.
     pub users_welcome: bool,
+    /// It may capture the screen once for each Print Screen press.
+    pub screenshot: bool,
 }
 
 /// Why an app may not be launched at all, whatever the rules say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// It isn't a system app, and asks for something only system apps may have (`system`,
-    /// `desktop`, `sandbox view`, `users welcome`): an app installed later that asks to be the desktop is either
+    /// `desktop`, `sandbox view`, `users welcome`, `screenshot`): an app installed later that asks to be the desktop is either
     /// broken or up to something.
     SystemOnly,
 }
@@ -201,8 +203,9 @@ pub enum Refused {
 ///   session has the display); `picker` only with `windows`.
 /// - `data`, the app's own folder, read and write, is granted like a place: if a rule allows
 ///   it (with the rights it allows), or the app is a system app and no rule denies it.
-/// - `sysinfo` only to system apps; `system`, `desktop`, `sandbox view` and `users welcome`
-///   only to system apps, and an app that isn't one but asks for them is refused altogether
+/// - `screenshot` only to system apps, unless a rule denies it (`deny APP screenshot`).
+/// - `sysinfo` only to system apps; `system`, `desktop`, `sandbox view`, `users welcome` and
+///   `screenshot` only to system apps, and an app that isn't one but asks for them is refused altogether
 ///   ([`Refused::SystemOnly`]). No rule can give them: rules can't name them.
 ///
 /// Nothing is granted that the manifest didn't ask for: rules only ever take away, or let an
@@ -213,7 +216,9 @@ pub fn decide(
     rules: &rules::Rules,
     system: bool,
 ) -> Result<Decision, Refused> {
-    if !system && (app.system || app.desktop || app.sandbox_view || app.users_welcome) {
+    if !system
+        && (app.system || app.desktop || app.sandbox_view || app.users_welcome || app.screenshot)
+    {
         return Err(Refused::SystemOnly);
     }
     let mut places = Vec::new();
@@ -249,6 +254,7 @@ pub fn decide(
         desktop: app.desktop,
         sandbox_view: app.sandbox_view,
         users_welcome: app.users_welcome,
+        screenshot: app.screenshot && !rules.denies(name, rules::Target::Screenshot),
     })
 }
 
@@ -430,7 +436,7 @@ mod tests {
         assert_eq!(d.data, Some((Rights::ReadWrite, Reason::Rule)));
         // `system`, `desktop`, `sandbox view` and `users welcome` refuse an app that isn't a
         // system app, whatever the rules say (no rule can name them; `trust` doesn't give them).
-        for key in ["system", "desktop", "sandbox view", "users welcome"] {
+        for key in ["system", "desktop", "sandbox view", "users welcome", "screenshot"] {
             let a = app(&alloc::format!("title \"X\"\nbudget 1M\nwindows\ntrusted\n{key}\n"));
             let r = rules("trust x\nallow x data read write\n");
             assert_eq!(super::decide("x", &a, &r, false), Err(Refused::SystemOnly), "{key}");
@@ -438,6 +444,16 @@ mod tests {
         }
         assert!(rules::Rules::parse(b"allow x system read").is_err());
         assert!(rules::Rules::parse(b"allow x desktop").is_err());
+        // `screenshot` (note 0040, section 4): a system app asking has it, unless a rule denies
+        // it; a rule can never give it.
+        let shot = app("title \"Screenshot\"\nbudget 1M\nwindows\nhidden\nscreenshot\n");
+        assert!(decide("screenshot", &shot, &rules(""), true).screenshot);
+        assert!(
+            !decide("screenshot", &shot, &rules("deny screenshot screenshot\n"), true).screenshot
+        );
+        assert!(!decide("paint", &p, &rules(""), true).screenshot, "only when asked for");
+        assert!(rules::Rules::parse(b"allow x screenshot read").is_err());
+        assert!(rules::Rules::parse(b"allow x screenshot").is_err());
         let v = app("title \"V\"\nbudget 1M\nwindows\nsystem\nsandbox view\n");
         let d = decide("v", &v, &rules(""), true);
         assert!(d.system && d.sandbox_view && !d.desktop && !d.users_welcome);

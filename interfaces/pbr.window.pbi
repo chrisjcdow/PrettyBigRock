@@ -68,6 +68,10 @@ const EVENT_START_MENU: u32 = 101;
 const EVENT_WINDOW_MENU: u32 = 102;
 /// To the desktop: screens came, went or changed (ask `screens()` again).
 const EVENT_SCREENS: u32 = 103;
+/// To the desktop: Print Screen was pressed. `a` is 1 for the whole desktop, 2 for the focused
+/// window (Alt+Print Screen): the desktop starts the screenshot tool, which calls `capture`
+/// (docs/design/0040-pictures-screenshots-wallpapers.md, section 4).
+const EVENT_SCREENSHOT: u32 = 104;
 
 /// The value of a key event that carries a key's second character.
 const VALUE_SECOND: u32 = 4;
@@ -194,6 +198,21 @@ enum ClipForm { Text @1, Picture @2 }
 /// serial from the last second.
 @31 fn paste(serial: u32, form: ClipForm)
         -> (data: handle<memory>, length: u64, width: u32, height: u32) error WindowError;
+
+/// What a screenshot takes.
+enum CaptureKind {
+    /// Every screen, as arranged.
+    Desktop @1,
+    /// The window that had the focus when Print Screen was pressed (with Alt).
+    Window @2,
+}
+
+/// A picture of the desktop or the focused window, `width` x `height` pixels in new memory to
+/// read, as frames are (note 0040, section 4). Only for a client with the `Capture` flag (the
+/// screenshot tool), only for the kind of the last Print Screen press, within 5 seconds of it,
+/// and once for each press: otherwise `NotAllowed`. The pointer isn't in it.
+@32 fn capture(kind: CaptureKind)
+        -> (picture: handle<memory>, width: u32, height: u32) error WindowError;
 
 /// One screen's place in the desktop (the `Desktop` client only).
 struct ScreenPlace {
