@@ -1,6 +1,6 @@
 # 0035: Files that change
 
-Status: Accepted · 7 December 2026, accepted 7 December 2026 (from its key decisions) · Related: DESIGN.md sections 7 and 8, notes 0014 (`pbr.file`,
+Status: Accepted · 7 December 2026, accepted 7 December 2026 (from its key decisions); sections 1 to 4 built in M8 stage 2 · Related: DESIGN.md sections 7 and 8, notes 0014 (`pbr.file`,
 section 6's durability), 0016 (RockFS and FAT32), 0025 (Changes: a file isn't opened twice),
 0033 (built to last; updates), 0034 (watching); milestones M8, M9, M14
 
@@ -184,6 +184,27 @@ way open.
 
 ## Changes
 
+- 8 December 2026 (M8 stage 2, built): sections 1 to 4. What building settled:
+  - **RockFS's change count** is ROCKFS.md's first feature flag, `change_counts` (compatible),
+    in inode bytes 40 to 47, kept by the Rust and Python implementations (Chris chose it on the
+    disk now rather than in memory). The version token is the inode number, generation,
+    count, modification time and size.
+  - **RockFS drafts** are a second extent list sharing the file's blocks copy-on-write; blocks an
+    older version used are kept as the file's *orphans* while a draft points at them. Drafts
+    live in memory: a crash loses an unpublished draft, never the file.
+  - **Filesystems without drafts (FAT32)**: the server keeps the draft in memory, at most
+    16 MiB for all drafts together (`TooBig` beyond), and publishes by writing the whole file
+    and committing: as safe as FAT32's commit. Versions are counted per start of the server.
+    (Settles the open question: FAT32 drafts start as the file's contents.)
+  - **A draft has its maker's rights, no more**: the server's hostile-client test found a draft
+    that could read the file through a write-only capability.
+  - A publish is also refused while the file has changes not yet committed through another
+    capability, unless forced.
+  - `lib/files`: `save(data, version)` is conditional and `overwrite(data)` is the plainly named
+    unconditional save; both go through a draft. Programs saving their own files (settings,
+    history, scores) and the shell's `write` overwrite.
+  - Sandstone's `Dialog::changed` asks **Overwrite**, **Reload**, **Save a copy…** (Enter's
+    choice, since it loses nothing) or Cancel.
 - 7 December 2026: accepted by Chris from its key decisions.
 - 7 December 2026: first draft, from Chris's questions after Roxy's visit 4 (two Notepads on one
   file; then two apps; then many people, and servers).

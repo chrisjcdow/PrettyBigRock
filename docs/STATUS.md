@@ -22,8 +22,13 @@ algorithms replaceable, 256-bit keys, and a review stage that tries to break our
 have their levels (`f616517`). **Stage 1, fuzzing**, is under way: `fuzz/` (its own workspace,
 nightly `nightly-2026-12-01`, `cargo fuzz` 0.13.2 installed on Impala), `cargo xtask fuzz`
 (`PBR_FUZZ_SECONDS`, `PBR_FUZZ_ONLY`), a `fuzz` job in CI and `fuzz-nightly.yml`; 14 fuzzers
-cover every existing parser (`a335647`); the first find, an overflow in `lib/elf`, is fixed. Left
-in stage 1: CI's first fuzz runs, then the stage report.
+cover every existing parser (`a335647`); the first find, an overflow in `lib/elf`, is fixed
+(stage 1 done). **Stage 2, files that change (note 0035), is built**: RockFS's
+`change_counts`, versions, drafts (`lib/rockfs/src/drafts.rs`), `pbr.file`'s `version`,
+`draft` and `publish`, watching files, `lib/files`' `save`/`overwrite`, `Dialog::changed`, and
+Notepad; x86-64 UEFI passes both boots locally. Chris (8 December): nothing before 2.0.0 binds
+PrettyBigRock 2's design, 1.x included (DESIGN.md section 17; ROCKFS.md's rule for older
+formats). **Next**: stage 3, kernel 1.6 (random numbers) and `lib/crypto`'s first parts.
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2

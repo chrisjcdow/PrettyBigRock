@@ -1857,3 +1857,12 @@ Chris settled compatibility: nothing before 2.0.0 binds PrettyBigRock 2's design
 alphas nor 1.x, which was a test of whether Claude could write an operating system at all.
 Matching 1.3 was a yardstick for M5 and M6, never a standard. DESIGN.md (section 17) and
 ROCKFS.md say so; what already reads 1.3's disks stays while it costs nothing.
+
+Stage 2, files that change (note 0035, sections 1 to 4), built. RockFS's first feature flag,
+`change_counts`, in Rust and Python; versions; drafts as copy-on-write extent lists sharing the
+file's blocks, with orphans for blocks a draft still uses (two tests were checked by breaking
+that protection on purpose); `pbr.file` 14 to 16 and `Changed`; drafts in memory for FAT32;
+file watches. The hostile-client test found a draft that could read through a write-only
+capability: drafts now have exactly their maker's rights. Apps save through drafts
+(`save`/`overwrite`), and Notepad reloads or warns when the file it shows changes, and asks
+Overwrite, Reload or Save a copy. The desktop boot checks it with Terminal's `write`.
