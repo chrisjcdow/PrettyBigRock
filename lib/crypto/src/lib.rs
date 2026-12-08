@@ -24,11 +24,14 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod chacha20;
 pub mod ed25519;
 pub mod poly1305;
 pub mod sha2;
 pub mod sha3;
+pub mod slhdsa;
 pub mod wipe;
 
 #[cfg(test)]

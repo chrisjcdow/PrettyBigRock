@@ -551,3 +551,101 @@ fn ed25519_against_openssl() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- SLH-DSA-SHAKE-256s ------------------------------------------------------------------
+
+use crate::slhdsa;
+
+/// The PKCS #8 wrapping OpenSSL uses for an SLH-DSA-SHAKE-256s private key (OID
+/// 2.16.840.1.101.3.4.3.30), before the 128 raw bytes.
+const SLH_PKCS8: &str = "308193020100300b060960864801650304031e048180";
+
+/// OpenSSL makes a key; ours, from the same seeds, must find the same PK.root; signing is
+/// deterministic in both, so the signatures must be the same bytes; each checks the other's;
+/// and any change is refused.
+#[test]
+fn slhdsa_against_openssl() {
+    let dir = std::env::temp_dir().join(format!("pbr-slhdsa-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key_path = dir.join("key.der");
+    let made = Command::new("openssl")
+        .args(["genpkey", "-algorithm", "SLH-DSA-SHAKE-256s", "-outform", "DER", "-out"])
+        .arg(&key_path)
+        .status();
+    match made {
+        Ok(s) if s.success() => {}
+        _ => {
+            std::eprintln!("skipped: no openssl with SLH-DSA (3.5 or later)");
+            return;
+        }
+    }
+    let der = std::fs::read(&key_path).unwrap();
+    assert_eq!(hex(&der[..22]), SLH_PKCS8);
+    let raw: [u8; slhdsa::SECRET_KEY_BYTES] = der[22..].try_into().unwrap();
+    let key = slhdsa::SecretKey::from_bytes(&raw).expect("our PK.root differs from OpenSSL's");
+    let public = key.public();
+
+    let msg = b"PrettyBigRock 2.0.0-beta.1 release manifest";
+    let msg_path = dir.join("msg");
+    let sig_path = dir.join("sig");
+    std::fs::write(&msg_path, msg).unwrap();
+    let ok = Command::new("openssl")
+        .args([
+            "pkeyutl",
+            "-sign",
+            "-rawin",
+            "-keyform",
+            "DER",
+            "-pkeyopt",
+            "deterministic:1",
+            "-inkey",
+        ])
+        .arg(&key_path)
+        .arg("-in")
+        .arg(&msg_path)
+        .arg("-out")
+        .arg(&sig_path)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "openssl couldn't sign");
+    let theirs = std::fs::read(&sig_path).unwrap();
+    assert_eq!(theirs.len(), slhdsa::SIGNATURE_BYTES);
+    let ours = key.sign(msg, &[]).unwrap();
+    assert!(ours == theirs, "our signature differs from OpenSSL's");
+    assert!(slhdsa::verify(&public, msg, &[], &theirs));
+
+    // OpenSSL checks ours, with a context too.
+    let with_context = key.sign(msg, b"pbr").unwrap();
+    assert!(slhdsa::verify(&public, msg, b"pbr", &with_context));
+    assert!(!slhdsa::verify(&public, msg, &[], &with_context), "context ignored");
+    std::fs::write(&sig_path, &ours).unwrap();
+    let ok = Command::new("openssl")
+        .args(["pkeyutl", "-verify", "-rawin", "-keyform", "DER", "-inkey"])
+        .arg(&key_path)
+        .arg("-in")
+        .arg(&msg_path)
+        .arg("-sigfile")
+        .arg(&sig_path)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ok.success(), "OpenSSL refused our signature");
+
+    // One bit changed anywhere is refused: in R, in the FORS signature, in each layer of the
+    // hypertree's.
+    assert!(!slhdsa::verify(&public, b"another message", &[], &ours));
+    for at in [0, 32 + 100, 32 + 22 * 15 * 32 + 5, slhdsa::SIGNATURE_BYTES - 1] {
+        let mut bad = ours.clone();
+        bad[at] ^= 1;
+        assert!(!slhdsa::verify(&public, msg, &[], &bad), "a change at byte {at} was accepted");
+    }
+    assert!(!slhdsa::verify(&public, msg, &[], &ours[..ours.len() - 1]), "a short signature");
+    let mut other = public;
+    other[40] ^= 1;
+    assert!(!slhdsa::verify(&other, msg, &[], &ours), "another key");
+    // A key file whose PK.root doesn't match its seeds is refused.
+    let mut damaged = raw;
+    damaged[100] ^= 1;
+    assert!(slhdsa::SecretKey::from_bytes(&damaged).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

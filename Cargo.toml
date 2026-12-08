@@ -33,6 +33,7 @@ members = [
     "drivers/virtio-blk",
     "drivers/virtio-gpu",
     "drivers/virtio-input",
+    "drivers/virtio-rng",
     "kernel",
     "lib/aml",
     "lib/archive",
@@ -140,6 +141,11 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.pbr-compositor]
+opt-level = 2
+
+# Cryptography too: SLH-DSA builds millions of hashes to sign, and the kernel's random
+# generator runs ChaCha20 on every request.
+[profile.dev.package.pbr-crypto]
 opt-level = 2
 
 # Sandstone builds, lays out and compares every window's view after each event, and its text
