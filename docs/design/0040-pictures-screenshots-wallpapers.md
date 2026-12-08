@@ -217,5 +217,22 @@ Note 0026's Paint changes (recorded there under Changes when built):
 
 ## Changes
 
+- 8 December 2026 (M8 stage 4, being built). What building settled so far:
+  - `lib/jpeg` decodes to exactly `djpeg -dct int`'s pixels at every scale, on the photo and 44
+    test files: the allowance of 1 for upsampling was never needed. `lib/png` and `lib/deflate`
+    forbid `unsafe` code; PNG reading is strict about chunk order (PngSuite agrees).
+  - **Capture** was added to `pbr.window` version 1 as a compatible addition (`@32`), not a
+    version 2: nothing before 2.0.0 needs the older version kept. `screenshot` can only be
+    denied by a rule; `allow APP screenshot` is refused, as rules can't give system-only things.
+  - **The screenshot's name** uses the local time, which the desktop passes to the tool (with
+    `desktop` or `window`), so the tool needs no `pbr.users`. A two-screen desktop (3584 x 1600
+    in the boot test) needed the tool's copies cut to one; its budget is 64 MiB.
+  - **The photo is built into the desktop program** rather than kept as `wallpapers/*.txt` and a
+    picture in the archive: the list of wallpapers is `lib/desktop/src/wallpapers.rs`. Its focal
+    point starts at (0.51, 0.50), the table's middle, for Chris to adjust. The reference pictures
+    are 1024 x 768, 960 x 540 and 540 x 960 (half of 1920 x 1080: the same code, a quarter of the
+    repository's space); the desktop boot compares the photo pixel for pixel at the test's size.
+  - **Budgets**: the desktop 40 MiB; a session 160 MiB (96 until now); the users service 512 MiB;
+    the display server 192 MiB.
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.

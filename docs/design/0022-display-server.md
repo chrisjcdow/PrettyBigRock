@@ -218,7 +218,8 @@ Against an app that is hostile, the display server makes sure that it:
 
 | Guarantee | How |
 |-----------|-----|
-| can't see another window's pixels | Each client's buffers are its own memory objects; nothing gives a client another's; there is no screenshot operation for apps (a trusted screenshot tool later would be a flag of its own) |
+| can't see another window's pixels | Each client's buffers are its own memory objects; nothing gives a client another's; there is no screenshot operation for apps |
+| only a trusted tool sees other windows, only when asked (M8, note 0040) | `capture` answers only a client with the `Capture` flag, which the sandbox manager sets for a system app whose manifest says `screenshot` and no rule denies it; only for the kind of the last Print Screen press, within 5 seconds of it, and once for each press. The display server keeps Print Screen, so no app can fake one |
 | can't receive input meant for another window | Keys go only to the focused window, the pointer only to the window under it or the one pressed in (section 4) |
 | can't grab the keyboard or pointer, or take the focus | No grab operation; the focus rule in section 4 |
 | can't paste on its own, or copy in the background | Section 5 |
@@ -463,6 +464,9 @@ descriptors (the front end turns them into capabilities).
 - Accessibility: a screen reader needs a way to read windows' contents that the sandbox allows.
 
 ## Changes
+- 8 December 2026 (M8, note 0040): the screenshot row of the security table; Print Screen joins
+  the kept keys; `pbr.window` gains `capture` and `EVENT_SCREENSHOT`, the session's client flags
+  `Capture`.
 - 7 December 2026 (M7 stage 7): `pbr.window` gains `@7 set_document(window, path)`, the file a
   normal window shows (empty for none), and `pbr.display.session` gains
   `@3 bring_document_forward(app, path)`, which brings forward that app's topmost normal
