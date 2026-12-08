@@ -1247,11 +1247,21 @@ fn licence_for(rel: &Path) -> &'static str {
     }
 }
 
+/// Calls `f` for every file under `dir`, leaving out what builds and fuzzers make: `target`
+/// folders anywhere (the fuzz workspace has its own), and the fuzzers' `corpus`, `artifacts`
+/// and `coverage` (which aren't ours to check, and are outside git).
 fn walk(dir: &Path, f: &mut dyn FnMut(&Path)) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
+            let name = entry.file_name();
+            let in_fuzz = dir.file_name().is_some_and(|d| d == "fuzz");
+            if name == "target"
+                || (in_fuzz && ["corpus", "artifacts", "coverage"].iter().any(|n| name == *n))
+            {
+                continue;
+            }
             walk(&path, f);
         } else {
             f(&path);

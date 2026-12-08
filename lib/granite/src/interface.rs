@@ -497,6 +497,34 @@ pub fn check_kind(h: &Handle, kind: u32, endpoint: bool) -> Result<(), Malformed
     Ok(())
 }
 
+/// One entry of a generated interface's `DECODERS`: decodes a message and drops it.
+pub type FuzzDecode = fn(Decoder<'_>);
+/// One entry of a generated interface's `ROUND_TRIPS`: [`round_trip`] for one struct.
+pub type FuzzRoundTrip = fn(&[u8], &[u8]);
+
+/// The fuzzers' check for a struct an interface defines (docs/design/
+/// 0043-m8-tests-stages-and-release.md, section 1; each interface's generated `ROUND_TRIPS`):
+/// decodes a value from a message's two parts and, if it is accepted, lays it out again and
+/// checks that it reads back as the same value. It panics if not, which is how a fuzzer is told.
+///
+/// `T: PartialEq + fmt::Debug` says `T` can be compared and printed, which every generated
+/// struct can.
+pub fn round_trip<T: PartialEq + fmt::Debug>(
+    fixed: &[u8],
+    var: &[u8],
+    decode: fn(&mut Decoder<'_>) -> Result<T, Malformed>,
+    encode: fn(&T, &mut Encoder),
+) {
+    let none = [None, None, None, None];
+    let Ok(value) = decode(&mut Decoder::new(fixed, var, none)) else { return };
+    let mut e = Encoder::new();
+    encode(&value, &mut e);
+    let (fixed, var, caps) = e.finish(0);
+    assert!(caps.is_empty(), "a struct sent a capability");
+    let again = decode(&mut Decoder::new(&fixed, &var, [None, None, None, None]));
+    assert_eq!(again.as_ref(), Ok(&value), "a value doesn't survive being written again");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

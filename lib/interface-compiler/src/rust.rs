@@ -868,9 +868,48 @@ impl Gen<'_> {
         for op in self.i.ops.clone() {
             self.op_module(&op);
         }
+        self.fuzz_tables();
         self.client();
         self.server();
         self.close("}");
+    }
+}
+
+impl Gen<'_> {
+    /// Two lists for the fuzzers (docs/design/0043-m8-tests-stages-and-release.md, section 1),
+    /// made here so that a new operation or struct is fuzzed without anyone remembering to add
+    /// it: every request and reply decoder, and every struct's round trip. A closure that
+    /// captures nothing (`|m_| …`) can stand where a plain function pointer (`fn`) is wanted.
+    fn fuzz_tables(&mut self) {
+        self.line("");
+        self.line(
+            "/// Every message this interface's programs read, by name: each entry decodes a",
+        );
+        self.line(
+            "/// request or a reply and drops it. For the fuzzers, which must reach every decoder.",
+        );
+        self.open(&format!("pub const DECODERS: &[(&str, {GI}::FuzzDecode)] = &["));
+        for op in self.i.ops.clone() {
+            for which in ["request", "reply"] {
+                self.line(&format!(
+                    "(\"{} {which}\", |m_| {{ let _ = {}::decode_{which}(m_); }}),",
+                    op.name, op.name
+                ));
+            }
+        }
+        self.close("];");
+        self.line("");
+        self.line("/// Every struct of this interface with its round trip ([`granite::interface::round_trip`]),");
+        self.line("/// by name. For the fuzzers.");
+        self.open(&format!("pub const ROUND_TRIPS: &[(&str, {GI}::FuzzRoundTrip)] = &["));
+        for t in self.i.types.clone() {
+            if let TypeDef::Struct { name, .. } = t {
+                self.line(&format!(
+                    "(\"{name}\", |f_, v_| {GI}::round_trip(f_, v_, {name}::decode, {name}::encode)),"
+                ));
+            }
+        }
+        self.close("];");
     }
 }
 
