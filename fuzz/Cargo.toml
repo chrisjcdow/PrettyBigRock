@@ -27,6 +27,7 @@ pbr-aml = { path = "../lib/aml" }
 pbr-archive = { path = "../lib/archive" }
 pbr-bmp = { path = "../lib/bmp" }
 pbr-crc = { path = "../lib/crc" }
+pbr-deflate = { path = "../lib/deflate" }
 pbr-elf = { path = "../lib/elf", features = ["alloc"] }
 pbr-fat = { path = "../lib/fat" }
 pbr-fs = { path = "../lib/fs" }
@@ -38,6 +39,7 @@ pbr-keymap = { path = "../lib/keymap" }
 pbr-logring = { path = "../lib/logring" }
 pbr-manifest = { path = "../lib/manifest" }
 pbr-partition = { path = "../lib/partition" }
+pbr-png = { path = "../lib/png" }
 pbr-rockfs = { path = "../lib/rockfs" }
 pbr-shell = { path = "../lib/shell" }
 pbr-usb = { path = "../lib/usb" }
@@ -150,6 +152,20 @@ bench = false
 [[bin]]
 name = "shell"
 path = "fuzz_targets/shell.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deflate"
+path = "fuzz_targets/deflate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png"
+path = "fuzz_targets/png.rs"
 test = false
 doc = false
 bench = false

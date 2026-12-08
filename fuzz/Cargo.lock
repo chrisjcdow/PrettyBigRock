@@ -90,6 +90,13 @@ name = "pbr-crc"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-deflate"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+]
+
+[[package]]
 name = "pbr-devices"
 version = "0.0.0"
 dependencies = [
@@ -133,16 +140,19 @@ dependencies = [
  "pbr-archive",
  "pbr-bmp",
  "pbr-crc",
+ "pbr-deflate",
  "pbr-elf",
  "pbr-fat",
  "pbr-fs",
  "pbr-granite",
  "pbr-hid",
  "pbr-interfaces",
+ "pbr-jpeg",
  "pbr-keymap",
  "pbr-logring",
  "pbr-manifest",
  "pbr-partition",
+ "pbr-png",
  "pbr-rockfs",
  "pbr-shell",
  "pbr-usb",
@@ -174,6 +184,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-jpeg"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-keymap"
 version = "0.0.0"
 dependencies = [
@@ -196,6 +210,14 @@ name = "pbr-partition"
 version = "0.0.0"
 dependencies = [
  "pbr-crc",
+]
+
+[[package]]
+name = "pbr-png"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+ "pbr-deflate",
 ]
 
 [[package]]

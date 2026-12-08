@@ -142,12 +142,20 @@ name = "pbr-crypto"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-deflate"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+]
+
+[[package]]
 name = "pbr-desktop"
 version = "0.0.0"
 dependencies = [
  "pbr-draw",
  "pbr-font",
  "pbr-interfaces",
+ "pbr-jpeg",
  "pbr-manifest",
  "pbr-sandstone",
  "pbr-testpng",
@@ -445,6 +453,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-jpeg"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-kernel"
 version = "0.0.0"
 dependencies = [
@@ -543,6 +555,14 @@ name = "pbr-platform"
 version = "0.0.0"
 dependencies = [
  "pbr-bootinfo",
+]
+
+[[package]]
+name = "pbr-png"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+ "pbr-deflate",
 ]
 
 [[package]]

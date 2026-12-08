@@ -46,6 +46,7 @@ members = [
     "lib/compositor",
     "lib/crc",
     "lib/crypto",
+    "lib/deflate",
     "lib/desktop",
     "lib/devices",
     "lib/draw",
@@ -68,6 +69,7 @@ members = [
     "lib/microcode",
     "lib/partition",
     "lib/platform",
+    "lib/png",
     "lib/ranges",
     "lib/rockfs",
     "lib/sandstone",
@@ -151,6 +153,14 @@ opt-level = 2
 
 # JPEG decoding runs a transform on every block of a 4000 by 2252 photo in the host tests.
 [profile.dev.package.pbr-jpeg]
+opt-level = 2
+
+# Compression and picture decoding work through whole pictures byte by byte, and the tests
+# compress and inflate megabytes in many sizes and levels (note 0040).
+[profile.dev.package.pbr-deflate]
+opt-level = 2
+
+[profile.dev.package.pbr-png]
 opt-level = 2
 
 # Sandstone builds, lays out and compares every window's view after each event, and its text
