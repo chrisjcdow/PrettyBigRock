@@ -1,6 +1,6 @@
 # 0036: Kernel interface 1.6: random numbers
 
-Status: Accepted · 7 December 2026, accepted 7 December 2026 (from its key decisions) · Related: DESIGN.md section 16 (Q5), notes 0003 (the boot
+Status: Accepted · 7 December 2026, accepted 7 December 2026 (from its key decisions); built in M8 stage 3 · Related: DESIGN.md section 16 (Q5), notes 0003 (the boot
 information's `random_seed`), 0004 (where the loaders find it), 0007 (system calls, section 7's
 versions), 0010 (device access), 0027 (kernel 1.4), 0033 (built to last); `docs/m8-plan.md`;
 milestone M8
@@ -197,6 +197,21 @@ ARM64 EL1, so a machine with it and one without are both tested.
 
 ## Changes
 
+- 8 December 2026 (M8 stage 3, built). What building settled:
+  - **Which drivers get `ENTROPY`** is decided by their class, not a separate key: a driver of
+    the new `class random` (and only one) is given it, at driver role 1080. One fact instead of
+    two that must agree. `pbr.devices`' `DeviceClass` gains `Random @10` (note 0037 keeps
+    `Network @9`).
+  - **The generator's step**, ChaCha20 with fast key erasure, lives in `lib/crypto`
+    (`chacha20::fast_key_erasure`), where host tests check it; the pool, reseeding and the
+    per-core keys stay in `kernel/src/rng.rs`.
+  - **Interrupt timings** are gathered by `irq::fired` into a per-core word with atomic
+    operations only, and fed to the pool when a program next asks for random bytes, so an
+    interrupt handler never takes a lock here.
+  - **The report's line** is `Random:` with the sources, e.g. `Random:        firmware seed,
+    RDSEED, jitter`. virtio-rng is on x86-64 UEFI and ARM64 EL1 only; the Roxy-like machine (no
+    RDRAND, like Roxy) starts on jitter alone, and EL2 on RNDRRS and jitter.
+  - The program self-test is `services/root/src/kernel16.rs`.
 - 7 December 2026: accepted by Chris from its key decisions. Its 256-bit keys already meet
   `docs/m8-plan.md`'s Q14 (cryptography that lasts).
 - 7 December 2026: first draft.
