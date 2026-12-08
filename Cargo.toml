@@ -33,6 +33,7 @@ members = [
     "drivers/virtio-blk",
     "drivers/virtio-gpu",
     "drivers/virtio-input",
+    "drivers/virtio-rng",
     "kernel",
     "lib/aml",
     "lib/archive",

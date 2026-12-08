@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# Virtio random-number generator: feeds the kernel's random pool (docs/design/0036-kernel-1.6-random-numbers.md).
+class random
+match pci 1af4:1044
+match pci 1af4:1005 # transitional
+budget 1M
+dma 4K
+irqs 1

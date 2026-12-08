@@ -107,6 +107,7 @@ pub const TESTS: &[Config] = &[
             // The loader's seed (from the virtio generator, through UEFI), and jitter always.
             "Random:        firmware seed",
             ", jitter\n",
+            "virtio-rng: the generator gave",
             "XSAVE, SMEP, SMAP",
             "Meltdown:      ",
             "System calls: 100000 in",
@@ -191,6 +192,7 @@ pub const TESTS: &[Config] = &[
             "on ARM64, started by UEFI.",
             // The Cortex-A72 has no RNDR; the firmware's seed comes from the virtio generator.
             "Random:        firmware seed, jitter\n",
+            "virtio-rng: the generator gave",
             "exception level 1",
             "USB self-test passed: 1 controllers;",
             "Cores:         4 found, 4 running",

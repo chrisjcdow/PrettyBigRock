@@ -263,6 +263,16 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
     if tablets > 2 {
         return Err(format!("{tablets} tablets, expected at most 2; the list is {list:?}"));
     }
+    // A hardware random generator (note 0036, section 5): the self-test image is the same for
+    // every configuration, and only some have a virtio-rng device, so there are none or one.
+    // That each configuration that should have one does is checked by the boot test, which
+    // looks for the driver's log line.
+    let generators = count(DeviceClass::Random, "virtio-rng");
+    if generators > 1 {
+        return Err(format!(
+            "{generators} random generators, expected at most 1; the list is {list:?}"
+        ));
+    }
     // AHCI (note 0031, section 3): q35 always has its controller, with the boot disk on port 0
     // (QEMU's plain `-drive`) and, on the Roxy-like configuration, the foreign disk on port 2;
     // ARM64 EL1 has one added, with the test GPT disk moved to it from virtio. Each disk is the
@@ -310,6 +320,7 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
             usize::from(m.screen.is_some()),
         ),
         ("virtio-gpus", count(DeviceClass::Display, "virtio-gpu"), usize::from(m.screen.is_none())),
+        ("random generators", generators, generators),
         ("USB host controllers", usb.0, usb.0),
         ("USB devices", usb.1, usb.1),
     ];
