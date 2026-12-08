@@ -1844,3 +1844,11 @@ runs every fuzzer for 30 seconds on each push and a nightly workflow that runs e
 (keeping corpora, opening an issue on failure). The first three fuzzers (archive, manifests,
 USB descriptors) found nothing in their first runs; the archive's fuzzer builds real archives,
 changes bytes and puts the checksum right, which took its coverage from 46 to 359 edges.
+
+Fuzzers for every existing parser (Sonnet, reviewed by Opus): 14 in all, each clean for 30
+seconds. The `elf` fuzzer found a real bug within seconds: a segment in the address space's
+last page passed `check_segments`, but rounding its end up to a page overflowed in
+`Segment::pages`, so a hostile program file crashed `Program::parse`; a test, then the fix
+(`a2cfb24`). The interfaces fuzzer's hand-kept list of 334 decoders was replaced by tables the
+interface compiler now generates (`DECODERS`, `ROUND_TRIPS`, gathered in `pbr_interfaces::ALL`),
+so nothing new goes unfuzzed. The licence check no longer walks build output.
