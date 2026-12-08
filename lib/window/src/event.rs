@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn unknown_and_never_sent_kinds_are_skipped() {
-        for kind in [12u16, 13, 50, 99, 104, 1000, u16::MAX] {
+        for kind in [12u16, 13, 50, 99, 105, 1000, u16::MAX] {
             assert_eq!(decode(&raw(kind, 1, 1, [1, 2, 3])), None, "kind {kind}");
         }
     }
