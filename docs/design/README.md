@@ -54,7 +54,7 @@ written to be read cold.
 | [0040](0040-pictures-screenshots-wallpapers.md) | Pictures: PNG, JPEG, screenshots and photo wallpapers | Accepted |
 | [0041](0041-time-zones-and-kinds-of-file.md) | Time zones by place, and kinds of file | Accepted |
 | [0042](0042-releases-people-can-trust.md) | Releases people can trust: reproducible builds, signing, updates that fall back, Secure Boot and the image writer | Accepted |
-| [0043](0043-m8-tests-stages-and-release.md) | How M8 is tested, the order of building, and the release | Draft |
+| [0043](0043-m8-tests-stages-and-release.md) | How M8 is tested, the order of building, and the release | Accepted |
 
 ## Writing a note
 

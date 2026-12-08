@@ -1823,3 +1823,9 @@ and root keys, verified boot, two slots with one try, Secure Boot with our own k
 writer) accepted. At Chris's request the release keys are a passphrase-locked file kept in his
 password manager or cloud drive rather than on a USB stick; a hardware security key is an open
 question.
+
+Note 0043 (fuzzing first and always, `tools/testnet.py` as a pretend router with a hostile
+mode, the configurations' networks, a 72-hour soak, the two reviews, four Roxy and two Harriet
+visits, the stages, `2.0.0-beta.1`) accepted. Caught afterwards: Harriet's Secure Boot test must
+not enroll the published test key (anyone could sign with it); it gets a key of its own,
+removed after the test.

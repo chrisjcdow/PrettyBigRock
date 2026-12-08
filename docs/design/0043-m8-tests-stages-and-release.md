@@ -1,6 +1,6 @@
 # 0043: How M8 is tested, the order of building, and the release
 
-Status: Draft · 8 December 2026 · Related: notes 0026 (the boot tests), 0031 (M7's
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: notes 0026 (the boot tests), 0031 (M7's
 configurations, stages and release), 0032 (log levels), 0033 (fuzzing and soak tests), 0035 to
 0042 and 0044 (what M8 builds); `docs/m8-plan.md` Q2, Q7, Q12, Q13 and Q14; milestone M8
 
@@ -124,8 +124,13 @@ Section 3 of the key decisions' table, plus:
 | Roxy 2 | 7 | Start, then `net`, `ping` the router, `lookup` a name, `date` | An address from his router, IPv6 on the local network, the clock from NTP |
 | Roxy 3 | 8 | `fetch` three real websites; Print Screen; Paint; the wallpaper | M8's "done when", on real hardware and the real internet |
 | Roxy 4 | 11 | The release candidate, written with the image writer; an update installed from a stick, then one that fails and falls back; the 24-hour soak | The release as people will get it |
-| Harriet 1 | 9 | Add our test key to the firmware's Secure Boot list; start the stick | The firmware accepts our signed loader |
+| Harriet 1 | 9 | Add a Secure Boot key made for this test alone to the firmware's list (never the published test key), start the stick, then remove the key | The firmware accepts our signed loader |
 | Harriet 2 | 9 | The image writer's window | It lists only removable drives, writes, checks, and the stick starts on Roxy |
+
+**Never enroll the published test key in a real machine's firmware**: its private half is in
+the repository, so anyone could sign something that machine would then trust. QEMU's
+configuration uses it because QEMU's firmware is thrown away after each boot. A real machine
+gets a key whose private half stays on Impala, and loses it again after the test.
 
 Each visit has a short sheet of steps in `docs/roxy/` (as M7's did), and its results go into
 DEVLOG and the notes.
@@ -202,4 +207,6 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
 
 ## Changes
 
+- 8 December 2026: accepted by Chris from its key decisions. Corrected the same day: Harriet's
+  Secure Boot test uses a key of its own, never the published test key.
 - 8 December 2026: first draft.
