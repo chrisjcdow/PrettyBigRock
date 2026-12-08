@@ -1817,3 +1817,9 @@ At Chris's request note 0041 gained clocks for Mars (Mars Coordinated Time and l
 time by NASA's Mars24 method, sols counted by the Mars Sol Date) and a `clocks` setting showing
 up to four extra zones of any world on the taskbar; fixed offsets are now also recorded as what
 ships at sea keep.
+
+Note 0042 (reproducible builds, a release manifest signed with Ed25519 and SLH-DSA, release
+and root keys, verified boot, two slots with one try, Secure Boot with our own key, the image
+writer) accepted. At Chris's request the release keys are a passphrase-locked file kept in his
+password manager or cloud drive rather than on a USB stick; a hardware security key is an open
+question.
