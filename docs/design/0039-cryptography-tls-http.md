@@ -1,0 +1,211 @@
+# 0039: Cryptography, TLS 1.3 and HTTP
+
+Status: Draft · 8 December 2026 · Related: DESIGN.md sections 14 and 16 (Q5, which this
+settles), notes 0002 (coding rules), 0033 (built to last), 0036 (random numbers), 0038 (the
+network stack), 0042 (signing and updates); `docs/m8-plan.md` (Q4, Q6, Q14); milestone M8
+
+## The problem
+
+M8's "done when" fetches a page from a web server, and nearly every web server today speaks only
+HTTPS: HTTP inside **TLS**, the protocol that encrypts a connection and proves which server is at
+the other end. TLS rests on cryptography: hash functions, ciphers, key exchange and signatures.
+The same cryptography signs releases and updates (note 0042) and, later, encrypts disks.
+
+DESIGN.md's Q5 planned to write it ourselves, carefully, against published test vectors, as
+high-stakes code. Chris agreed (plan Q4), and after asking whether AI's progress in cryptanalysis
+should change anything, agreed plan Q14: post-quantum key exchange from the start, two signatures
+on releases, algorithms that can be replaced, 256-bit keys where we choose, and a stage whose only
+job is to break what we've written.
+
+Cryptography fails quietly. A cipher with a bug still produces output that looks random; a
+certificate check with a hole still accepts the right certificate. So this note is mostly about
+how we know it's right.
+
+## Key decisions
+
+1. **Our own cryptography, in `lib/crypto`**, `no_std`, used by the kernel (note 0036), services,
+   apps and host tools alike. Only standard, long-studied algorithms (section 1); nothing of our
+   own invention, ever.
+2. **Secrets never steer the program**: code handling a secret key takes the same time and touches
+   the same memory whatever the key is ("constant time"), so it can't be learned by timing. Checked
+   by tests that measure it (section 6), not just by reading.
+3. **The processor's own instructions where it has them** (AES and carry-less multiplication on
+   x86-64, including Roxy's i5-2300; ARMv8's cryptography extensions), with a constant-time
+   software version beside each, and the two compared on every test vector.
+4. **TLS 1.3 only, as a client first** (plan Q4), in `lib/tls`: a library inside the app, so an
+   app's keys and data never pass through any other program. The server side comes in M14.
+5. **Post-quantum key exchange first** (plan Q14): every connection offers **X25519MLKEM768**
+   (RFC 10024) and uses it when the server agrees; plain X25519 and P-256 otherwise, which TLS
+   1.3 requires.
+6. **Certificates are checked strictly** (RFC 5280 and 9525) against **Mozilla's root store**,
+   converted at build time from a pinned copy kept in the repository (plan Q4), honouring
+   Mozilla's "distrust after" dates. A wrong clock is reported as "the clock isn't set", not as
+   a bad certificate.
+7. **Every format names its algorithms** (plan Q14): nothing in `lib/crypto`'s callers assumes
+   one algorithm, so retiring one is an update, not a redesign.
+8. **No resumption, no early data in M8**: each connection does a full handshake. Session
+   resumption and 0-RTT (whose data can be replayed by an attacker) save a round trip, and are
+   left until measured to matter.
+9. **HTTP/1.1 as a client** in `lib/http`, enough for `fetch` and for downloads; HTTPS never
+   redirected to plain HTTP. HTTP/2 and HTTP/3 wait for the browser (M15).
+10. **A review whose only job is to break it** (plan Q14), before anything relies on `lib/crypto`
+    or `lib/tls`: separate Claude sessions given the code and told to attack it; everything found
+    is fixed and becomes a test. Outside review is still wanted before 2.0.
+
+## The design
+
+### 1. What `lib/crypto` has
+
+| Kind | Algorithms | Standard | Used by |
+|------|-----------|----------|---------|
+| Hashes | SHA-256, SHA-384, SHA-512 | FIPS 180-4 | TLS, signatures, note 0036's pool, image checks |
+| | SHA3-256, SHA3-512, SHAKE128, SHAKE256 | FIPS 202 | ML-KEM, SLH-DSA |
+| Keyed hashes, key derivation | HMAC, HKDF | RFC 2104, 5869 | TLS's key schedule |
+| Ciphers with authentication | AES-128-GCM, AES-256-GCM | FIPS 197, SP 800-38D | TLS (AES-128-GCM is TLS 1.3's one required suite) |
+| | ChaCha20-Poly1305 | RFC 8439 | TLS; ChaCha20 also note 0036's generator |
+| | AES-SIV-CMAC-256 | RFC 5297 | NTS (RFC 8915 requires it) |
+| Key exchange | X25519 | RFC 7748 | TLS |
+| | P-256 (ECDH) | SP 800-56A, FIPS 186-5 | TLS (required by RFC 8446) |
+| | ML-KEM-768, ML-KEM-1024 | FIPS 203 | TLS (in X25519MLKEM768); our own long-lived uses (1024) |
+| Signatures, checking | ECDSA P-256 and P-384; RSA (PKCS #1 v1.5 and PSS, 2048 to 8192 bits); Ed25519 | FIPS 186-5, RFC 8017, RFC 8032 | Certificates; TLS handshakes |
+| Signatures, making and checking | Ed25519; SLH-DSA at its 256-bit level (SLH-DSA-SHAKE-256s) | RFC 8032, FIPS 205 | Releases and updates (note 0042) |
+
+**Not included**, deliberately: anything TLS 1.3 removed (RSA key exchange, CBC ciphers, SHA-1
+and MD5 in signatures, RC4, 3DES); our own variants of anything; RSA private-key operations
+(nothing in M8 needs to sign with RSA, and it is the hardest to make constant-time).
+**Considered next**: ML-DSA (FIPS 204), for post-quantum certificates when the web adopts them.
+
+**Shape of the library**: each algorithm a small module with a plain interface (`Sha256::new`,
+`update`, `finish`; `Aes256Gcm::seal(key, nonce, aad, data)`); keys are types of their own that
+wipe themselves when dropped (written with volatile writes, so the compiler can't remove them) and
+can't be printed. Every public function is named by what it does, and the low-level pieces stay
+private.
+
+### 2. Constant time
+
+The rules, for any code that touches a secret (a key, a private value, a plaintext being compared):
+
+- no `if`, `match` or loop whose condition depends on a secret; no array index that depends on one
+  (AES's usual lookup tables are therefore out: the software AES is "bitsliced", working on all
+  bits at once with logic operations);
+- comparisons of secrets (a tag, a MAC) with `ct_eq`, which looks at every byte;
+- selection with masks (`ct_select`), and a "value barrier" (an empty `asm!` the compiler can't see
+  through) so the optimiser can't turn the masks back into branches;
+- big-number arithmetic for elliptic curves in fixed-size limbs with no early exits; RSA
+  *checking* uses public values only, so it may use ordinary arithmetic.
+
+Checked by section 6's timing tests, and by review.
+
+### 3. Certificates (`lib/x509`)
+
+- **DER**, the binary encoding certificates use, parsed strictly: lengths in the shortest form,
+  nothing trailing, sizes bounded (a certificate at most 16 KiB, a chain at most 8 certificates,
+  a name at most 64 parts), every field we don't understand in a "critical" extension refusing the
+  certificate. Fuzzed.
+- **Path building** (RFC 5280, section 6): from the server's certificate to a root in the store,
+  trying alternatives when a server sends an incomplete or odd chain, within bounded work;
+  checking dates, basic constraints, key usage, the `serverAuth` purpose, name constraints, and the
+  signature algorithms allowed (no SHA-1, RSA at least 2048 bits).
+- **The name**: the host asked for must match the certificate's subject alternative names (RFC
+  9525); wildcards only as a whole left-most label; IP addresses only against IP entries.
+- **The clock**: a certificate's dates are checked against the wall clock. Before NTP (note 0038)
+  has set it, if the battery clock is earlier than the release's build date, the error is
+  `ClockNotSet`, so a person is told the real problem.
+- **The root store**: `data/roots/` holds Mozilla's list (`certdata.txt`, from the Mozilla
+  source, MPL-2.0), with its date and SHA-256 recorded; `cargo xtask roots` converts the roots
+  trusted for websites into a compact table built into `lib/tls`'s users, with Mozilla's
+  "distrust after" dates. It is refreshed with each release, and listed in DESIGN.md section 14
+  as data.
+- **Revocation** (a certificate withdrawn before it expires): in M8, nothing beyond short-lived
+  certificates and Mozilla's removals, as Let's Encrypt has moved away from OCSP. CRLite-style
+  lists (Mozilla's compact revocation data) and Certificate Transparency checks are open
+  questions.
+
+### 4. TLS 1.3 (`lib/tls`)
+
+A **client** following RFC 8446 strictly, built "sans-I/O" like `lib/net` (note 0038): it is given
+bytes received and asked for bytes to send, so it is tested and fuzzed without a network.
+
+- **Offered**: cipher suites `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`,
+  `TLS_CHACHA20_POLY1305_SHA256` (AES first where the processor has AES instructions, ChaCha20
+  first where it doesn't); groups X25519MLKEM768, X25519, secp256r1, with key shares sent for
+  X25519MLKEM768 and X25519 (about 1.2 KB, so the first message stays in one packet or two);
+  signature algorithms ECDSA P-256/P-384 with SHA-256/384, RSA-PSS with SHA-256/384/512, Ed25519,
+  and RSA PKCS #1 v1.5 only inside certificates.
+- **Extensions**: server name (RFC 6066), ALPN (RFC 7301, `http/1.1`), supported versions, key
+  share, signature algorithms, record size limit (RFC 8449). A HelloRetryRequest is handled
+  once.
+- **Never**: TLS 1.2 or older (the connection fails with a clear error), renegotiation,
+  compression, 0-RTT, resumption (decision 8).
+- **Failing closed**: any unexpected message, field, length, extension or alert ends the
+  connection with the alert the RFC names, and the app gets an error saying which (`Certificate`,
+  `Protocol`, `Version`, `ClockNotSet`, `Closed`).
+- **Key update** (RFC 8446, section 4.6.3) honoured, and asked for after 2^24 records with one key.
+- **Encrypted Client Hello** (hiding which website is asked for from anyone watching) is an open
+  question; it needs DNS's HTTPS records.
+
+`lib/socket` (note 0038) gains `TlsStream`, which wraps a connected socket: `TlsStream::connect(
+network, host, port)` does the TCP connection, the handshake and the certificate check in one
+call, and then reads and writes like the socket.
+
+### 5. HTTP/1.1 (`lib/http`)
+
+A client following RFC 9110 and 9112: `GET` and `HEAD` in M8 (`POST` when something needs it);
+`Content-Length` and chunked bodies; redirects followed up to 10 times, never from `https` to
+`http`, and never to a different port's plain HTTP; time limits for connecting, for the headers
+and between bytes of the body; limits on header size (64 KiB) and count (100). Bodies are streamed
+to the caller, so a download of any size uses fixed memory. Compression (`gzip`, with note 0040's
+inflate) once that exists. HTTP's parsers are fuzzed.
+
+The shell's **`fetch URL [FILE]`** prints the page or saves it.
+
+### 6. How we know it's right
+
+- **Test vectors**: NIST's (CAVP and ACVP, for SHA-2, SHA-3, AES, GCM, ECDSA, RSA, ML-KEM, SLH-DSA),
+  the RFCs' own (7748, 8032, 8439, 5869, 5297, 8448 for whole TLS handshakes), and **Wycheproof**
+  (Google and the C2SP project: thousands of tricky inputs that broke other libraries), kept in
+  `tests/data/crypto/` with their licences. Every vector passes in both the hardware and software
+  versions.
+- **Cross-checks** against OpenSSL on the host (as RockFS is checked against `tools/rockfs.py`):
+  random inputs, hashed, encrypted, signed and checked by both, answers compared.
+- **Timing tests** (decision 2): for each secret-handling function, a host test in the style of
+  "dudect" runs it millions of times with two classes of secret (fixed and random) and checks the
+  timings can't be told apart statistically; run nightly, since they are slow.
+- **Fuzzing**: DER, certificates, every TLS message, HTTP; and differential fuzzing, where the
+  same random input goes to our code and to OpenSSL and the answers must agree.
+- **TLS against real servers**: in the tests, OpenSSL's test server (`openssl s_server`) on the
+  host with a test certificate authority, in every suite and group, with certificates that are
+  wrong in every way section 3 checks (expired, wrong name, wrong purpose, untrusted root,
+  truncated chain); on Roxy, real websites.
+- **The review that tries to break it** (decision 10): after `lib/crypto`, `lib/x509` and `lib/tls`
+  pass all of the above, separate Opus sessions, each given one part and the instruction to find a
+  way to make it accept what it should refuse, leak a secret, or crash. Each finding becomes a
+  test before it is fixed. The stage isn't done until a round finds nothing new.
+
+## Alternatives considered
+
+- **Borrowing a library** (BoringSSL, rustls with its cryptography): far better tested than ours
+  will be at first; but D13, and the borrowed code would be the largest piece of the system we
+  didn't write. Q5's plan stands, with section 6 as the price.
+- **TLS 1.2 as well**: about twice the protocol, with older, riskier choices; nearly every server
+  offers 1.3.
+- **A TLS service** that every app connects through: one place for certificates and keys, but
+  then every app's plaintext passes through one process, which becomes the best target in the
+  system. A library keeps each app's secrets in the app.
+- **Only post-quantum key exchange**: many servers don't offer it yet, and ML-KEM is young; the
+  hybrid keeps X25519's protection if ML-KEM falls.
+- **Lookup-table AES**: faster in software, but leaks the key through the cache's timing.
+
+## Open questions
+
+- Certificate Transparency and compact revocation lists (CRLite).
+- Encrypted Client Hello, after DNS HTTPS records.
+- ML-DSA, when post-quantum certificates arrive.
+- Session resumption, if handshakes are measured to cost too much.
+- A shared root store for every app (a service, or a file in the system volume), instead of one
+  built into each program that uses TLS, when there are more than a few.
+- Who outside the project could review `lib/crypto` before 2.0.
+
+## Changes
+
+- 8 December 2026: first draft.
