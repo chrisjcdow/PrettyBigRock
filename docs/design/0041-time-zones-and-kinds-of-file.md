@@ -1,6 +1,6 @@
 # 0041: Time zones by place, and kinds of file
 
-Status: Draft · 8 December 2026 · Related: notes 0013 (the wall clock is UTC), 0016 (FAT's local
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: notes 0013 (the wall clock is UTC), 0016 (FAT's local
 times), 0017 (manifests), 0024 (the `timezone` setting, section 4), 0025 (Open with…, section 3),
 0026 (the shell's `date` and `tz`), 0034 (being told, not polling), 0038 (the clock set by NTP;
 the clock-change notification), 0039 (HTTP's `Content-Type`), 0040 (PNG and JPEG);
@@ -27,8 +27,10 @@ should all use it.
 ## Key decisions
 
 1. **The `timezone` setting becomes a place name**: `timezone Africa/Johannesburg`. Summer time
-   and every past change follow by themselves. The old `±HH:MM` form stays valid (a fixed
-   offset, for people who want one), so existing settings files keep working. Absent means
+   and every past change follow by themselves. The old `±HH:MM` form stays valid as a fixed
+   offset, typed with `set timezone`, so existing settings files keep working, and so that
+   someone who would rather not name where they live needn't: an offset is shared by many
+   places, while a zone such as `Africa/Johannesburg` narrows it down (section 3). Absent means
    UTC, as now.
 2. **The IANA tzdb's source files are kept in the repository** (`data/tzdata/`, release 2026f,
    with its version and SHA-512 recorded), and **our own compiler** (`cargo xtask tzdata`, in
@@ -44,7 +46,9 @@ should all use it.
    again.
 5. **Choosing a zone**: `set timezone Europe/London` and a new `zones TEXT` command in the shell,
    and a **Time zone…** dialog from the desktop clock's right-click menu (a list of places
-   grouped by region, with a search box). Old names (`Asia/Calcutta`) are accepted and
+   grouped by region, with a search box). The dialog and `zones` offer **places and UTC only**,
+   as Windows, macOS, GNOME and the phones do, so nobody picks `+00:00` in London by mistake
+   and is an hour wrong all summer; a fixed offset is for those who type it. Old names (`Asia/Calcutta`) are accepted and
    understood as the new ones (`Asia/Kolkata`). **PrettyBigRock never guesses the zone from
    the network**: that would tell a server where you are.
 6. **Kinds of file are media types** (`image/png`), in a new small library, **`lib/mime`**: a
@@ -107,11 +111,19 @@ the caller must say which it wants; nothing silently picks.
 
 - `lib/manifest`'s settings accept `timezone NAME` (any name `lib/tz` knows) or `±HH:MM`;
   `timezone()` gives a `Zone`. The users service checks the value when it is set, as now.
+- **Fixed offsets, and what the setting reveals.** The system never sends the time zone
+  anywhere, but an app that shows times can read it, and an app with the network could pass it
+  on; a place name tells it roughly where you live, an offset only a band of the world. Other
+  systems' fixed offsets are awkward (Linux's `TZ='<+02>-2'` and IANA's `Etc/GMT-2` both mean
+  +02:00, with the sign backwards, and cover whole hours only); ours reads as it looks and
+  covers +05:30 and +05:45. `zones` ends with a line saying an offset such as
+  `set timezone +02:00` can be used instead, without summer time.
 - **The desktop's clock** shows local time and the abbreviation on hover, and sets its timer to
   the next minute or the next change, whichever comes first. **Files** shows each file's time
   in the zone in force at that time (a file saved in July shows its summer time).
-- **The shell**: `date` prints `Tue 8 Dec 2026 10:52:36 SAST`; `tz` keeps working with hours,
-  and `set timezone Africa/Johannesburg` sets a place; `zones afr` lists matching zones.
+- **The shell**: `date` prints `Tue 8 Dec 2026 10:52:36 SAST` (or `+02:00` for a fixed
+  offset); `set timezone Africa/Johannesburg` sets a place, `set timezone +02:00` an offset;
+  `zones afr` lists matching zones. `tz HOURS` goes: it says to use `set timezone` and `zones`.
 - **The Time zone… dialog** (sandstone, in the desktop): regions down the side, places within
   one, a search box; choosing one calls `pbr.users`' `set` as the shell does.
 - **Leap seconds** are not shown: the clock counts POSIX seconds (note 0013), as every system
@@ -180,4 +192,7 @@ the caller must say which it wants; nothing silently picks.
 
 ## Changes
 
+- 8 December 2026: accepted by Chris from its key decisions, after asking whether to drop
+  the `±HH:MM` form: kept, typed only, for those who don't want to name a place; the dialog and
+  `zones` offer places and UTC.
 - 8 December 2026: first draft.

@@ -1807,3 +1807,8 @@ Notes 0037 (network devices, the RTL8168E with its link retried and logged), 003
 the network as a capability, kernel 1.7's clock adjustment), 0039 (cryptography, TLS 1.3 and
 HTTP) and 0040 (PNG and JPEG, screenshots on Print Screen only, the photo wallpaper cropped
 around a focal point) drafted and accepted from their key decisions.
+
+Note 0041 (time zones by place from the IANA tzdb, compiled by our own `cargo xtask tzdata`
+and checked against `zic`; kinds of file as media types in `lib/mime`) accepted. Chris asked
+whether to drop the `+HH:MM` form: kept, typed only, since an offset doesn't name where the user
+lives; the dialog and `zones` offer places and UTC, as other systems do.
