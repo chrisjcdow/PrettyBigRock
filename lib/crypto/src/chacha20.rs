@@ -73,3 +73,35 @@ pub fn xor(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8]) {
         crate::wipe::wipe(&mut stream);
     }
 }
+
+/// The most a run of [`fast_key_erasure`]'s output can be: 4 KiB of stream, less the 32 bytes
+/// that become the next key.
+pub const RUN: usize = 4096 - 32;
+
+/// A random-number generator's step, with **fast key erasure** (Bernstein, 2017): fills `out`
+/// from ChaCha20 under `key`, in runs of at most [`RUN`] bytes, each run's first 32 bytes
+/// replacing `key` before anything is given out. Someone who later learns `key` can't work out
+/// anything this gave out before, since the key that made it is gone. The kernel's generator
+/// (note 0036) is this, per core.
+pub fn fast_key_erasure(key: &mut [u8; 32], out: &mut [u8]) {
+    for run in out.chunks_mut(RUN) {
+        let blocks = (32 + run.len()).div_ceil(64);
+        let mut next_key = [0u8; 32];
+        let mut filled = 0usize;
+        for b in 0..blocks {
+            let mut stream = block(key, b as u32, &[0; 12]);
+            for (i, byte) in stream.iter().enumerate() {
+                let at = b * 64 + i;
+                if at < 32 {
+                    next_key[at] = *byte;
+                } else if filled < run.len() {
+                    run[filled] = *byte;
+                    filled += 1;
+                }
+            }
+            crate::wipe::wipe(&mut stream);
+        }
+        key.copy_from_slice(&next_key);
+        crate::wipe::wipe(&mut next_key);
+    }
+}

@@ -161,3 +161,40 @@ fn chacha20_against_openssl() {
         assert_eq!(got, want, "round {round}");
     }
 }
+
+#[test]
+fn fast_key_erasure_gives_the_stream_after_the_next_key_and_forgets_the_old() {
+    let start = [7u8; 32];
+    let mut key = start;
+    let mut out = [0u8; 100];
+    chacha20::fast_key_erasure(&mut key, &mut out);
+    // The output is the stream under the old key, after the 32 bytes that became the new key.
+    let mut stream = std::vec::Vec::new();
+    for b in 0..3 {
+        stream.extend_from_slice(&chacha20::block(&start, b, &[0; 12]));
+    }
+    assert_eq!(&key[..], &stream[..32]);
+    assert_eq!(&out[..], &stream[32..132]);
+    // The next call uses the new key: nothing repeats.
+    let mut again = [0u8; 100];
+    chacha20::fast_key_erasure(&mut key, &mut again);
+    assert_ne!(out, again);
+    assert_ne!(&key[..], &stream[..32]);
+}
+
+#[test]
+fn fast_key_erasure_rekeys_every_run_and_never_repeats_a_block() {
+    let mut key = [1u8; 32];
+    let mut out = std::vec![0u8; chacha20::RUN * 3 + 10];
+    chacha20::fast_key_erasure(&mut key, &mut out);
+    // Each run is the stream of a different key, so no 16-byte piece of the output repeats.
+    let mut seen = std::collections::BTreeSet::new();
+    for piece in out.chunks_exact(16) {
+        assert!(seen.insert(piece.to_vec()), "a 16-byte piece repeated");
+    }
+    // The first run is the same however much more was asked for.
+    let mut key2 = [1u8; 32];
+    let mut first = std::vec![0u8; chacha20::RUN];
+    chacha20::fast_key_erasure(&mut key2, &mut first);
+    assert_eq!(first, out[..chacha20::RUN]);
+}

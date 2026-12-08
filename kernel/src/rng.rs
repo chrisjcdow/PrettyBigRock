@@ -51,8 +51,6 @@ pub enum Source {
 
 /// Seconds between reseeds, when the pool has had new input.
 const RESEED_SECONDS: u64 = 60;
-/// The most a run of output can be: 4 KiB of stream, less the 32 bytes that become the next key.
-const RUN: usize = 4096 - 32;
 /// The most bytes drivers may add, all together, each second (note 0036, section 3).
 const DRIVER_BYTES_PER_SECOND: u64 = 64 * 1024;
 
@@ -258,7 +256,7 @@ pub fn fill(out: &mut [u8]) {
     let Some(cores) = CORES.get() else {
         // Before `start` (nothing uses it then): a generator keyed straight from the pool.
         let mut key = POOL.lock().hash.clone().finish();
-        stream(&mut key, out);
+        chacha20::fast_key_erasure(&mut key, out);
         wipe(&mut key);
         return;
     };
@@ -281,32 +279,7 @@ pub fn fill(out: &mut [u8]) {
         wipe(&mut base);
     }
     let mut g = core.lock();
-    stream(&mut g.key, out);
-}
-
-/// Fast key erasure (Bernstein, 2017): fills `out` from ChaCha20 under `key`, in runs of at
-/// most [`RUN`] bytes, each run's first 32 bytes replacing `key` before anything is given out.
-fn stream(key: &mut [u8; 32], out: &mut [u8]) {
-    for run in out.chunks_mut(RUN) {
-        let blocks = (32 + run.len()).div_ceil(64);
-        let mut filled = 0usize;
-        let mut next_key = [0u8; 32];
-        for b in 0..blocks {
-            let mut block = chacha20::block(key, b as u32, &[0; 12]);
-            for (i, byte) in block.iter().enumerate() {
-                let at = b * 64 + i;
-                if at < 32 {
-                    next_key[at] = *byte;
-                } else if filled < run.len() {
-                    run[filled] = *byte;
-                    filled += 1;
-                }
-            }
-            wipe(&mut block);
-        }
-        key.copy_from_slice(&next_key);
-        wipe(&mut next_key);
-    }
+    chacha20::fast_key_erasure(&mut g.key, out);
 }
 
 /// A random `u64`, for the kernel's own uses (where programs are placed in their address

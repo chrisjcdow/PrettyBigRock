@@ -104,6 +104,8 @@ fn all(
         crate::kernel13::run(f, &echo_ep, start.peek(granite::process::role::POWER)),
     )?;
     done.push("receiver watches and the machine capability");
+    step("kernel interface 1.6", crate::kernel16::run(start.peek(granite::process::role::POWER)))?;
+    done.push("random numbers");
     call_cost();
     let files = crate::filestest::run(archive);
     if let Ok(summary) = &files {
