@@ -5,7 +5,7 @@
 # which only it may (`screenshot`, a system app's alone, and only once for each press), saves it
 # to Pictures as PNG, and ends. It sees no files but Pictures.
 title "Screenshot"
-budget 64M
+budget 56M
 screenshot
 files pictures read write
 windows

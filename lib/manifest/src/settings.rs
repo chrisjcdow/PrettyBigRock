@@ -144,8 +144,12 @@ fn good_value(key: &str, value: &str) -> bool {
     match key {
         LAYOUT => good_layout_name(value),
         TIMEZONE => timezone_minutes(value).is_some(),
-        // Lower-case letters, digits and `-`, as a wallpaper's name is.
-        WALLPAPER => good_layout_name(value) && value.len() <= 64,
+        // 1 to 64 lower-case letters, digits and `-`, as a wallpaper's name is (a layout's name
+        // is at most 32, too short for `table-mountain-from-bloubergstrand`).
+        WALLPAPER => {
+            (1..=64).contains(&value.len())
+                && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }
         WELCOME => value == WELCOME_DONE,
         // No `#` (it would be read back as the start of a comment) and nothing but printable
         // ASCII, with no space at either end (which reading back would trim).
@@ -274,6 +278,17 @@ mod tests {
             .unwrap();
         assert_eq!(s.layout(), "us-intl");
         assert_eq!(s.timezone(), -210);
+    }
+
+    #[test]
+    fn wallpaper_names_are_checked_for_their_shape() {
+        let mut s = parse("").unwrap();
+        // The photo's own name, 34 characters: a check made for layouts (32) refused it once.
+        s.set("wallpaper", "table-mountain-from-bloubergstrand").unwrap();
+        s.set("wallpaper", "table-mountain-at-dusk").unwrap();
+        for bad in ["", "Table", "a b", "../x", &"x".repeat(65)] {
+            assert!(s.set("wallpaper", bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

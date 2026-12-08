@@ -109,7 +109,7 @@ impl Kind {
     /// storage service's its 16 MiB cache, volumes in memory and 8 MiB for each filesystem
     /// server (with room to start one again while the one it replaces still holds its own;
     /// from M7 the AHCI disks' volumes have servers too, read-only ones included);
-    /// the users service's three sessions of 160 MiB at once, and its own. The console's holds
+    /// the users service's three sessions of 192 MiB at once, and its own. The console's holds
     /// its text grid and its threads (the buffer it draws in is the display driver's memory).
     /// The input service's holds its layouts, a thread for each device and the consumer's
     /// ring. The display server's holds every window's buffers (96 MiB a session, note 0022,
@@ -123,7 +123,7 @@ impl Kind {
         match self {
             Kind::Devmgr => 192 * MIB,
             Kind::Storage => 176 * MIB,
-            Kind::Users => 512 * MIB,
+            Kind::Users => 608 * MIB,
             Kind::Console => 8 * MIB,
             Kind::Input => 8 * MIB,
             Kind::Display => 192 * MIB,

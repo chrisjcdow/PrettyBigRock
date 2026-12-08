@@ -132,10 +132,13 @@ const SANDBOX_WELCOME_USERS: u32 = 1008;
 /// app's number below, 0 for these, minted here for the self-test.
 const SANDBOX_KIND_SHIFT: u32 = 56;
 const SANDBOX_TRUSTED: u64 = 1 << SANDBOX_KIND_SHIFT;
-/// A session's budget: the sandbox manager and every app it starts are paid from it. 160 MiB
-/// holds the desktop with a photo wallpaper (40 MiB), the screenshot tool while it runs (64 MiB;
-/// note 0040), the picker and every app at once. (96 MiB until M8; note 0026, Changes.)
-const SESSION_BUDGET: u64 = 160 << 20;
+/// A session's budget: the sandbox manager and every app it starts are paid from it. 192 MiB
+/// holds the desktop with a photo wallpaper (40 MiB), Paint opening a full-screen screenshot
+/// (80 MiB), the screenshot tool while it runs (56 MiB; note 0040), the picker and the sandbox
+/// manager at once; with Paint closed, the other apps fit beside them. It is set aside from this
+/// service's own budget, which holds three sessions (the self-test runs several users at once).
+/// (96 MiB until M8; note 0026, Changes.)
+const SESSION_BUDGET: u64 = 192 << 20;
 /// Sandbox managers run at the priority of services.
 const SESSION_PRIORITY: u8 = 2;
 /// The volume in memory used when there is no system volume.
@@ -1787,7 +1790,10 @@ impl Calls<'_> {
         }
         // Only the settings this version knows can be set through here. (Others in the file
         // are kept: a later version may have put them there.)
-        if key != settings::LAYOUT && key != settings::TIMEZONE && key != settings::WELCOME {
+        // `wallpaper` (note 0040) is checked for its shape only: the desktop knows which
+        // wallpapers there are, and shows the default for a name it doesn't know.
+        let known = [settings::LAYOUT, settings::TIMEZONE, settings::WELCOME, settings::WALLPAPER];
+        if !known.contains(&key) {
             return Err(UsersError::BadSetting);
         }
         // The Welcome window may only say it has been answered.

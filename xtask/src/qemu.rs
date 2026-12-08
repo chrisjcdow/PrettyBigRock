@@ -1225,15 +1225,17 @@ const TABLET_Y: u32 = 3000;
 /// (note 0020), and a service being restarted needs its budget free while the one it replaces
 /// still holds its own, which 512 MiB no longer left room for. It was 1024 until M6's stage
 /// 10, when a session's budget grew to 96 MiB (note 0026, Changes) and the users service's with
-/// it, leaving too little to start the display server again in 1 GiB.
-const MEMORY_MIB: &str = "2048";
+/// it, leaving too little to start the display server again in 1 GiB. It was 2048 until M8,
+/// when a session grew to 192 MiB for photos, screenshots and Paint's large pictures (note
+/// 0040), and the users service's three sessions with it.
+const MEMORY_MIB: &str = "2560";
 
 /// The x86-64 machines have a little more, for a different reason: with less than 2.75 GiB,
 /// QEMU's PC keeps all of it below 4 GiB, so the firmware puts its ACPI tables near the top,
 /// above 2 GiB, as a real PC with more memory does (near 3 GiB on Roxy). With 2048 MiB they
 /// were just below 2 GiB, and a BIOS loader that mapped only 2 GiB passed every test and reset
-/// Roxy (M7, visit 2).
-const MEMORY_MIB_X86: &str = "2560";
+/// Roxy (M7, visit 2). 2688 since M8 (see `MEMORY_MIB`): still below 2.75 GiB.
+const MEMORY_MIB_X86: &str = "2688";
 
 /// The first picture the guest has asked the runner to look at that it hasn't yet: the
 /// picture's number and the display device's name.
