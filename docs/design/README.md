@@ -52,6 +52,7 @@ written to be read cold.
 | [0038](0038-network-stack.md) | The network stack, and the network as a capability (kernel interface 1.7: setting the clock) | Accepted |
 | [0039](0039-cryptography-tls-http.md) | Cryptography, TLS 1.3 and HTTP | Accepted |
 | [0040](0040-pictures-screenshots-wallpapers.md) | Pictures: PNG, JPEG, screenshots and photo wallpapers | Accepted |
+| [0041](0041-time-zones-and-kinds-of-file.md) | Time zones by place, and kinds of file | Draft |
 
 ## Writing a note
 
