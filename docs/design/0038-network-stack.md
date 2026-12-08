@@ -1,6 +1,6 @@
 # 0038: The network stack, and the network as a capability
 
-Status: Draft · 8 December 2026 · Related: DESIGN.md sections 7.1, 8 and 9, notes 0008 (rings),
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: DESIGN.md sections 7.1, 8 and 9, notes 0008 (rings),
 0013 (the wall clock), 0017 (manifests and rules), 0025 (the permissions viewer), 0032 (the
 log), 0033 (built to last), 0034 (being told), 0036 (random numbers), 0037 (network devices),
 0039 (TLS and HTTP); `docs/m8-plan.md` (Q3, Q5, Q6, Q7); milestone M8
@@ -298,4 +298,5 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.
