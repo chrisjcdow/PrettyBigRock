@@ -106,8 +106,9 @@ impl Fs for Disk {
     }
 
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), Reason> {
-        // `save` empties the file, writes, and makes it durable (note 0014, section 6).
-        let save = || self.open_or_create(path)?.save(data);
+        // `write` says it replaces the file, whatever it holds now: `overwrite` does, in one
+        // step and durably, and a program showing the file is told (note 0035).
+        let save = || self.open_or_create(path)?.overwrite(data).map(|_| ());
         save().map_err(files_reason)
     }
 
