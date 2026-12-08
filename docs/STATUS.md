@@ -15,8 +15,8 @@ Realtek's `r8168`. Roxy has no global IPv6. Fuzzing with `cargo fuzz` is allowed
 in its own `fuzz/` workspace (plan Q2). Plan Q14 (Chris, after asking about AI and
 encryption): hybrid post-quantum TLS (X25519MLKEM768), releases signed with Ed25519 and SLH-DSA,
 algorithms replaceable, 256-bit keys, and a review stage that tries to break our cryptography.
-**Notes 0036 to 0043 are accepted.** **Next**: note 0044 (clocks for other worlds, added at Chris's request); meanwhile stage 0,
-log levels (note 0032, section 2).
+**Every M8 note, 0036 to 0044, is accepted** (stage 0's notes are done). **Next**: stage 0's
+log levels (note 0032, section 2), then stage 1, fuzzing (note 0043, section 1).
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2

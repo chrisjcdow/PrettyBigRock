@@ -1829,3 +1829,7 @@ mode, the configurations' networks, a 72-hour soak, the two reviews, four Roxy a
 visits, the stages, `2.0.0-beta.1`) accepted. Caught afterwards: Harriet's Secure Boot test must
 not enroll the published test key (anyone could sign with it); it gets a key of its own,
 removed after the test.
+
+Note 0044 (clocks for other worlds: a sourced catalogue of planets, moons, small bodies,
+spacecraft and worlds beyond, showing only what is known) accepted. Every M8 note is now
+agreed; building starts with stage 0's log levels.
