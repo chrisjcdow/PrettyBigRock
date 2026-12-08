@@ -8,6 +8,7 @@
 //!
 //! - [`look`]: 1.3's colours;
 //! - [`wallpaper`]: Table Mountain at dusk;
+//! - [`photo`] and [`wallpapers`]: the photo wallpaper, and which wallpaper a user has;
 //! - [`icons`]: the 16 x 16 pictures;
 //! - [`shortcuts`]: the app icons down the desktop's left edge;
 //! - [`taskbar`]: the start button, a button for each window, and the clock;
@@ -37,12 +38,14 @@ pub mod confirm;
 pub mod icons;
 pub mod look;
 pub mod menu;
+pub mod photo;
 pub mod screens;
 pub mod screens_window;
 pub mod shortcuts;
 pub mod taskbar;
 pub mod wallmenu;
 pub mod wallpaper;
+pub mod wallpapers;
 
 use pbr_draw::{Canvas, Colour, TextStyle};
 use pbr_font::ABOVE;

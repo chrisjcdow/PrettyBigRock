@@ -45,6 +45,9 @@ pub const LAYOUT: &str = "layout";
 pub const TIMEZONE: &str = "timezone";
 /// The key the Welcome window sets once it has been answered, and its only value.
 pub const WELCOME: &str = "welcome";
+/// The wallpaper, by name (`table-mountain-from-bloubergstrand`, the photo, if absent; note
+/// 0040, section 6). The desktop knows the names; a name it doesn't know gives the default.
+pub const WALLPAPER: &str = "wallpaper";
 /// See [`WELCOME`].
 pub const WELCOME_DONE: &str = "done";
 /// The layout when the file names none.
@@ -141,6 +144,8 @@ fn good_value(key: &str, value: &str) -> bool {
     match key {
         LAYOUT => good_layout_name(value),
         TIMEZONE => timezone_minutes(value).is_some(),
+        // Lower-case letters, digits and `-`, as a wallpaper's name is.
+        WALLPAPER => good_layout_name(value) && value.len() <= 64,
         WELCOME => value == WELCOME_DONE,
         // No `#` (it would be read back as the start of a comment) and nothing but printable
         // ASCII, with no space at either end (which reading back would trim).
@@ -273,14 +278,14 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_kept_and_survive_a_rewrite() {
-        let text = "wallpaper mountain at dusk\nlayout gb\nclock-24h yes\n";
+        let text = "sounds quiet please\nlayout gb\nclock-24h yes\n";
         let mut s = parse(text).unwrap();
-        assert_eq!(s.get("wallpaper"), Some("mountain at dusk"));
+        assert_eq!(s.get("sounds"), Some("quiet please"));
         assert_eq!(s.get("clock-24h"), Some("yes"));
         assert_eq!(s.get("nothing"), None);
         // Changing one setting keeps the others, and their order.
         s.set("layout", "us").unwrap();
-        assert_eq!(s.to_text(), "wallpaper mountain at dusk\nlayout us\nclock-24h yes\n");
+        assert_eq!(s.to_text(), "sounds quiet please\nlayout us\nclock-24h yes\n");
         // A new one goes at the end.
         s.set("timezone", "+02:00").unwrap();
         assert!(s.to_text().ends_with("clock-24h yes\ntimezone +02:00\n"));

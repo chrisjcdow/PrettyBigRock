@@ -132,9 +132,10 @@ const SANDBOX_WELCOME_USERS: u32 = 1008;
 /// app's number below, 0 for these, minted here for the self-test.
 const SANDBOX_KIND_SHIFT: u32 = 56;
 const SANDBOX_TRUSTED: u64 = 1 << SANDBOX_KIND_SHIFT;
-/// A session's budget: the sandbox manager and every app it starts are paid from it. 96 MiB
-/// holds the desktop, the picker and every M6 app at once (note 0026, Changes).
-const SESSION_BUDGET: u64 = 96 << 20;
+/// A session's budget: the sandbox manager and every app it starts are paid from it. 160 MiB
+/// holds the desktop with a photo wallpaper (40 MiB), the screenshot tool while it runs (64 MiB;
+/// note 0040), the picker and every app at once. (96 MiB until M8; note 0026, Changes.)
+const SESSION_BUDGET: u64 = 160 << 20;
 /// Sandbox managers run at the priority of services.
 const SESSION_PRIORITY: u8 = 2;
 /// The volume in memory used when there is no system volume.

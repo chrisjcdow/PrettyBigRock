@@ -109,11 +109,12 @@ impl Kind {
     /// storage service's its 16 MiB cache, volumes in memory and 8 MiB for each filesystem
     /// server (with room to start one again while the one it replaces still holds its own;
     /// from M7 the AHCI disks' volumes have servers too, read-only ones included);
-    /// the users service's three sessions of 96 MiB at once, and its own. The console's holds
+    /// the users service's three sessions of 160 MiB at once, and its own. The console's holds
     /// its text grid and its threads (the buffer it draws in is the display driver's memory).
     /// The input service's holds its layouts, a thread for each device and the consumer's
     /// ring. The display server's holds every window's buffers (96 MiB a session, note 0022,
-    /// section 3), the clipboard (16 MiB) and its own; a screen's buffers are its driver's.
+    /// section 3), the clipboard (16 MiB), a screenshot being made (two copies of the desktop,
+    /// note 0040) and its own; a screen's buffers are its driver's.
     /// The power service's is next to nothing. The ACPI service's holds the tables, the
     /// namespace and what one evaluation may create (16 MiB, note 0028, section 2), and its 4 MiB
     /// stack.
@@ -122,10 +123,10 @@ impl Kind {
         match self {
             Kind::Devmgr => 192 * MIB,
             Kind::Storage => 176 * MIB,
-            Kind::Users => 320 * MIB,
+            Kind::Users => 512 * MIB,
             Kind::Console => 8 * MIB,
             Kind::Input => 8 * MIB,
-            Kind::Display => 160 * MIB,
+            Kind::Display => 192 * MIB,
             Kind::Power => MIB,
             Kind::Acpi => 24 * MIB,
         }

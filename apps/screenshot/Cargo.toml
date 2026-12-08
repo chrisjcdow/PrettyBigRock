@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-screenshot"
+description = "The screenshot tool: one picture of the desktop or a window for each Print Screen press, saved to Pictures as PNG (note 0040, section 4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Naming the file and making the PNG are a library, tested on the host; the program asks the
+# display server for the picture and saves it.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "screenshot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+pbr-png = { path = "../../lib/png" }
+
+[target.'cfg(target_os = "prettybigrock")'.dependencies]
+pbr-files = { path = "../../lib/files" }
+pbr-granite = { path = "../../lib/granite" }
+pbr-window = { path = "../../lib/window" }
+
+[lints]
+workspace = true

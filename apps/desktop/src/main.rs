@@ -45,6 +45,7 @@ use pbr_desktop::screens_window::{self, Pending, SETTLED, ScreensWindow};
 use pbr_desktop::shortcuts::{self, Shortcut};
 use pbr_desktop::taskbar::{self, Part, TaskButton, Taskbar};
 use pbr_desktop::wallmenu::WallMenu;
+use pbr_desktop::wallpapers::{self, Kind};
 use pbr_desktop::{clock, wallpaper};
 use pbr_draw::Damage;
 use pbr_files::{Files, READ, READ_WRITE};
@@ -103,6 +104,9 @@ macro_rules! say {
 struct Background {
     screen: u32,
     win: Win,
+    /// The photo, made to cover this window (note 0040, section 6): which wallpaper, its size,
+    /// and the pixels. Made once, and again only when the size or the wallpaper changes.
+    photo: Option<(&'static str, u32, u32, Vec<u32>)>,
 }
 
 /// The start menu, while it is open.
@@ -134,6 +138,8 @@ struct Desktop {
     name: String,
     /// Minutes east of UTC.
     timezone: i32,
+    /// The `wallpaper` setting (none: the default, the photo).
+    wallpaper: Option<String>,
     /// The Welcome window hasn't been answered: it is opened at start.
     welcome: bool,
     /// The apps the start menu and the icons list.
@@ -243,6 +249,7 @@ fn main(mut start: granite::Start) -> i32 {
         files,
         name: String::new(),
         timezone: 0,
+        wallpaper: None,
         welcome: false,
         apps: Vec::new(),
         screens: Vec::new(),
@@ -316,6 +323,10 @@ impl Desktop {
             if let Some(tz) = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE) {
                 self.timezone = pbr_manifest::settings::timezone_minutes(&tz.value).unwrap_or(0);
             }
+            self.wallpaper = list
+                .iter()
+                .find(|s| s.key == pbr_manifest::settings::WALLPAPER)
+                .map(|s| s.value.clone());
             use pbr_manifest::settings::{WELCOME, WELCOME_DONE};
             self.welcome = !list.iter().any(|s| s.key == WELCOME && s.value == WELCOME_DONE);
         }
@@ -441,7 +452,7 @@ impl Desktop {
                 at,
                 0,
             ) {
-                Ok(win) => self.backgrounds.push(Background { screen, win }),
+                Ok(win) => self.backgrounds.push(Background { screen, win, photo: None }),
                 Err(e) => say!("a wallpaper for screen {screen}: {e:?}"),
             }
         }
@@ -492,10 +503,38 @@ impl Desktop {
             Vec::new()
         };
         let selected = self.selected;
+        let chosen = wallpapers::named(self.wallpaper.as_deref());
+        let Some(bg) = self.backgrounds.iter_mut().find(|b| b.win == win) else { return };
+        let photo = &mut bg.photo;
         let r = self.conn.draw(win, |canvas| {
             let scale = canvas.scale();
             let (pixels, w, h, stride) = canvas.whole();
-            wallpaper::draw(pixels, w, h, stride, scale);
+            match chosen.kind {
+                Kind::Drawn => wallpaper::draw(pixels, w, h, stride, scale),
+                Kind::Photo(p) => {
+                    let made = photo
+                        .as_ref()
+                        .is_some_and(|(n, pw, ph, _)| *n == chosen.name && (*pw, *ph) == (w, h));
+                    if !made {
+                        *photo = match pbr_desktop::photo::cover(&p, w, h) {
+                            Ok(px) => Some((chosen.name, w, h, px)),
+                            Err(e) => {
+                                say!("the photo wallpaper: {e:?}; drawing Table Mountain at dusk");
+                                None
+                            }
+                        };
+                    }
+                    match photo {
+                        Some((_, _, _, px)) => {
+                            for (row, src) in px.chunks_exact(w as usize).enumerate() {
+                                let at = row * stride as usize;
+                                pixels[at..at + w as usize].copy_from_slice(src);
+                            }
+                        }
+                        None => wallpaper::draw(pixels, w, h, stride, scale),
+                    }
+                }
+            }
             let list: Vec<Shortcut<'_>> =
                 labels.iter().map(|(icon, label)| Shortcut { icon: *icon, label }).collect();
             shortcuts::draw(canvas, &list, selected, height);
@@ -596,6 +635,17 @@ impl Desktop {
             let tz = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE);
             self.timezone =
                 tz.and_then(|s| pbr_manifest::settings::timezone_minutes(&s.value)).unwrap_or(0);
+            let wallpaper = list
+                .iter()
+                .find(|s| s.key == pbr_manifest::settings::WALLPAPER)
+                .map(|s| s.value.clone());
+            if wallpaper != self.wallpaper {
+                self.wallpaper = wallpaper;
+                let wins: Vec<Win> = self.backgrounds.iter().map(|b| b.win).collect();
+                for w in wins {
+                    self.draw_background(w);
+                }
+            }
         }
         self.tick();
     }
@@ -1345,7 +1395,11 @@ impl Desktop {
             // Print Screen (note 0040, section 4): the screenshot tool takes the picture itself,
             // since only it may; it is started with what the press asked for.
             Event::Screenshot { window } => {
-                self.launch_with("screenshot", if window { "window" } else { "desktop" });
+                // The local time names the file; the desktop knows the time zone, so the tool
+                // needn't ask the users service.
+                let stamp = clock::stamp(time::wall_seconds(), self.timezone);
+                let kind = if window { "window" } else { "desktop" };
+                self.launch_with("screenshot", &alloc::format!("{kind} {stamp}"));
             }
             Event::Windows => self.windows_changed(),
             Event::WindowMenu { window, choice } => self.window_menu(window, choice),

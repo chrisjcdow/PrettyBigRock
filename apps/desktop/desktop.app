@@ -5,7 +5,7 @@
 # through the sandbox manager, and asks the users service only who the user is, their settings,
 # and to restart or turn off.
 title "Desktop"
-budget 8M
+budget 40M
 windows
 desktop
 data

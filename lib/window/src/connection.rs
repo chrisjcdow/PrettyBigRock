@@ -734,9 +734,20 @@ impl Connection {
         if length == 0 || length > (64 << 20) * 4 || length > r.picture.size()? {
             return Err(Error::Protocol);
         }
-        let mut bytes = alloc::vec![0u8; length as usize];
-        r.picture.read(0, &mut bytes)?;
-        Ok((r.width, r.height, clip::bytes_to_pixels(&bytes)))
+        // Read in pieces straight into the pixels: a desktop of two large screens is tens of
+        // megabytes, and a whole second copy as bytes would double what the tool needs.
+        let mut pixels = alloc::vec![0u32; (length / 4) as usize];
+        let mut piece = [0u8; 65536];
+        let mut at = 0u64;
+        while at < length {
+            let n = (length - at).min(piece.len() as u64) as usize;
+            r.picture.read(at, &mut piece[..n])?;
+            for (i, px) in piece[..n].chunks_exact(4).enumerate() {
+                pixels[at as usize / 4 + i] = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+            }
+            at += n as u64;
+        }
+        Ok((r.width, r.height, pixels))
     }
 }
 

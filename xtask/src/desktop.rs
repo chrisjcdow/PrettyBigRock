@@ -1172,8 +1172,18 @@ impl Run<'_> {
         for s in &shown {
             let f = (s.scale / 100).max(1);
             let (pw, ph) = (s.width as u32 * f, s.height as u32 * f);
-            let mut want = vec![0u32; (pw * ph) as usize];
-            pbr_desktop::wallpaper::draw(&mut want, pw, ph, pw, f);
+            // The default wallpaper, the photo (note 0040, section 6), made by the same code
+            // the desktop uses, so every pixel must match.
+            use pbr_desktop::wallpapers::{self, Kind};
+            let mut want = match wallpapers::named(None).kind {
+                Kind::Photo(p) => pbr_desktop::photo::cover(&p, pw, ph)
+                    .map_err(|e| format!("the photo wallpaper on the host: {e:?}"))?,
+                Kind::Drawn => {
+                    let mut px = vec![0u32; (pw * ph) as usize];
+                    pbr_desktop::wallpaper::draw(&mut px, pw, ph, pw, f);
+                    px
+                }
+            };
             let mut skip = None;
             if s.number == main.number {
                 let mut canvas =
@@ -3151,6 +3161,17 @@ impl Run<'_> {
             .map(|_| ())
     }
 
+    /// Print Screen (docs/design/0040-pictures-screenshots-wallpapers.md, Testing): the display
+    /// server keeps the key and tells the desktop, which starts the screenshot tool; the tool
+    /// takes one picture of the whole desktop and saves it in Pictures as a PNG. (That only the
+    /// tool may, once for each press within 5 seconds, is the compositor's rule tests' part.)
+    fn screenshot(&mut self) -> Result<(), String> {
+        let before = self.count("screenshot: saved /Home/Pictures/Screenshot ");
+        self.chord(&["print"])?;
+        self.lines("display: captured ", 1)?;
+        self.lines("screenshot: saved /Home/Pictures/Screenshot ", before + 1).map(|_| ())
+    }
+
     /// Files that change (docs/design/0035-files-that-change.md, Testing): Terminal's `write`
     /// changes a file Notepad shows. With nothing unsaved Notepad shows the new version; with
     /// a change unsaved it says so, and its save asks, and Overwrite keeps Notepad's text.
@@ -3242,6 +3263,7 @@ impl Run<'_> {
         self.chord(&["ret"])?;
         self.line(&format!("terminal: [console] {}", text.replace('\n', " ")))?;
         self.files_that_change()?;
+        self.screenshot()?;
         self.close_app("Terminal", "terminal")
     }
 

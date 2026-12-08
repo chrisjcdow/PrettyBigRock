@@ -641,6 +641,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-screenshot"
+version = "0.0.0"
+dependencies = [
+ "pbr-files",
+ "pbr-granite",
+ "pbr-png",
+ "pbr-window",
+]
+
+[[package]]
 name = "pbr-seat"
 version = "0.0.0"
 dependencies = [

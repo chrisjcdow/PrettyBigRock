@@ -37,6 +37,20 @@ pub fn local(seconds: u64, offset: i32) -> (String, String) {
     (time, format!("{d} {} {y}", MONTHS[(m - 1) as usize % 12]))
 }
 
+/// The local date and time as a screenshot's name has them, "2026-12-08 08.52.36" (dots, since a
+/// file name can't have colons on Windows), `seconds` after 1970 (UTC), `offset` minutes east.
+pub fn stamp(seconds: u64, offset: i32) -> String {
+    let t = i64::try_from(seconds).unwrap_or(i64::MAX / 2) + i64::from(offset) * 60;
+    let (days, of_day) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let (y, m, d) = date(days);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}.{:02}.{:02}",
+        of_day / 3600,
+        of_day % 3600 / 60,
+        of_day % 60
+    )
+}
+
 /// Seconds until the next whole minute, `seconds` after 1970: when the clock next changes.
 pub fn until_next_minute(seconds: u64) -> u64 {
     60 - seconds % 60
@@ -44,6 +58,12 @@ pub fn until_next_minute(seconds: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_screenshots_stamp() {
+        // 8 December 2026, 06:52:36 UTC, in South Africa (UTC+2).
+        assert_eq!(super::stamp(1_796_712_756, 120), "2026-12-08 08.52.36");
+    }
+
     use super::*;
 
     #[test]

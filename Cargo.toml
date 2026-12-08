@@ -8,6 +8,7 @@
 resolver = "3"
 members = [
     "apps/about",
+    "apps/screenshot",
     "apps/calculator",
     "apps/desktop",
     "apps/notepad",

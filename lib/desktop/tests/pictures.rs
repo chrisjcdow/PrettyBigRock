@@ -39,6 +39,23 @@ fn table_mountain_at_dusk_at_full_size() {
     wall(1024, 768, 1).check("wallpaper-table-mountain-at-dusk-1024x768");
 }
 
+/// The photo wallpaper (note 0040, section 6), cropped around its focal point to cover three
+/// shapes of screen: the usual 4:3 and 16:9, and a portrait screen, which must still show the
+/// table. (The 16:9 and portrait ones are kept at half of 1920 x 1080: the same cropping and
+/// averaging, at a quarter of the repository's space.)
+#[test]
+fn the_photo_covers_every_shape_of_screen() {
+    use pbr_desktop::wallpapers::{self, Kind};
+    let Kind::Photo(photo) = wallpapers::named(None).kind else { panic!("the default is a photo") };
+    for (w, h) in [(1024, 768), (960, 540), (540, 960)] {
+        let pixels = pbr_desktop::photo::cover(&photo, w, h).unwrap();
+        assert_eq!(pixels.len(), (w * h) as usize);
+        let mut sheet = Sheet::new(w, h, 0);
+        sheet.pixels = pixels;
+        sheet.check(&format!("wallpaper-photo-{w}x{h}"));
+    }
+}
+
 #[test]
 fn wallpaper_at_2x_is_the_same_picture_but_for_the_sea() {
     let big = wall(640, 400, 2);

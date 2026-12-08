@@ -13,6 +13,7 @@ publish.workspace = true
 pbr-draw = { path = "../draw" }
 pbr-font = { path = "../font" }
 pbr-interfaces = { path = "../interfaces" }
+pbr-jpeg = { path = "../jpeg" }
 pbr-manifest = { path = "../manifest" }
 pbr-sandstone = { path = "../sandstone" }
 
