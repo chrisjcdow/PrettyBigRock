@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! PrettyBigRock's own cryptography (docs/design/0039-cryptography-tls-http.md, section 1).
+//!
+//! Cryptography is the mathematics that keeps secrets secret and proves who wrote what. A
+//! **hash** turns any amount of data into a short fingerprint that nobody can find a second
+//! input for; a **cipher** scrambles data so only the holder of a key can read it; a
+//! **signature** proves a message came from the holder of a private key and wasn't changed.
+//!
+//! Every algorithm here is written from its published standard and checked against that
+//! standard's own test vectors, then against an independent implementation (Python's
+//! `hashlib`, OpenSSL) on many random inputs. Each is a small module with a plain interface;
+//! the pieces they're made of stay private.
+//!
+//! Secrets are handled with two rules (note 0039, section 2): nothing that takes longer or
+//! shorter depending on a secret's value (no branches or table look-ups on secret data), and
+//! keys wiped from memory when they are dropped ([`wipe`]).
+//!
+//! `#![no_std]` means this library uses only Rust's `core` library, not the standard library
+//! (which needs an operating system underneath), so the kernel, programs and the host can all
+//! use it: the kernel's random-number generator (note 0036) is built on [`chacha20`] and
+//! [`sha2`].
+
+#![no_std]
+
+pub mod chacha20;
+pub mod sha2;
+pub mod wipe;
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests;

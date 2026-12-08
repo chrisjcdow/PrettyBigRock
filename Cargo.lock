@@ -138,6 +138,10 @@ name = "pbr-crc"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-crypto"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-desktop"
 version = "0.0.0"
 dependencies = [

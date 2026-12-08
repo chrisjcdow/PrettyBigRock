@@ -44,6 +44,7 @@ members = [
     "lib/captree",
     "lib/compositor",
     "lib/crc",
+    "lib/crypto",
     "lib/desktop",
     "lib/devices",
     "lib/draw",

@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! Each algorithm against its standard's own test vectors, then against an independent
+//! implementation on many random inputs: Python's `hashlib` for hashes, OpenSSL for ciphers
+//! (note 0039, section 6). A cross-check whose tool isn't installed says so and is skipped.
+
+use crate::chacha20;
+use crate::sha2::Sha256;
+use std::format;
+use std::process::{Command, Stdio};
+use std::string::String;
+use std::vec::Vec;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    let s: String = s.split_whitespace().collect();
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+/// A small, fixed-seed generator for test inputs (not for anything secret).
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.next() as u8).collect()
+    }
+}
+
+/// Runs `program` with `args`, giving it `input`; its output, or `None` if it isn't installed.
+fn run(program: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(input).ok()?;
+    let out = child.wait_with_output().ok()?;
+    assert!(out.status.success(), "{program} {args:?} failed");
+    Some(out.stdout)
+}
+
+// ---- SHA-256 -----------------------------------------------------------------------------
+
+#[test]
+fn sha256_known_answers() {
+    // FIPS 180-4's examples (from NIST's "Cryptographic Standards and Guidelines" pages).
+    let cases: [(&[u8], &str); 3] = [
+        (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        (
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+    ];
+    for (msg, want) in cases {
+        assert_eq!(hex(&Sha256::digest(msg)), want);
+    }
+    // A million "a"s, given in uneven pieces.
+    let mut h = Sha256::new();
+    let piece = [b'a'; 997];
+    let mut left = 1_000_000;
+    while left > 0 {
+        let n = left.min(piece.len());
+        h.update(&piece[..n]);
+        left -= n;
+    }
+    assert_eq!(
+        hex(&h.finish()),
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+    );
+}
+
+#[test]
+fn sha256_every_length_around_the_padding_and_in_pieces() {
+    let mut rng = Rng(0x5eed_51a2);
+    let data = rng.bytes(300);
+    for len in 0..=200 {
+        let whole = Sha256::digest(&data[..len]);
+        let mut h = Sha256::new();
+        for chunk in data[..len].chunks(1 + len % 7) {
+            h.update(chunk);
+        }
+        assert_eq!(h.finish(), whole, "length {len} in pieces");
+    }
+}
+
+#[test]
+fn sha256_against_python() {
+    let mut rng = Rng(0xc0ff_ee11);
+    let inputs: Vec<Vec<u8>> = (0..200).map(|i| rng.bytes((i * 37) % 2000)).collect();
+    // One Python run hashes them all: each input as a hex line, each answer a hex line.
+    let script = "import sys,hashlib\nfor l in sys.stdin:\n print(hashlib.sha256(bytes.fromhex(l.strip())).hexdigest())";
+    let lines: String = inputs.iter().map(|i| hex(i) + "\n").collect();
+    let Some(out) = run("python3", &["-I", "-c", script], lines.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let answers = String::from_utf8(out).unwrap();
+    for (input, want) in inputs.iter().zip(answers.lines()) {
+        assert_eq!(hex(&Sha256::digest(input)), want);
+    }
+    assert_eq!(answers.lines().count(), inputs.len());
+}
+
+// ---- ChaCha20 ----------------------------------------------------------------------------
+
+#[test]
+fn chacha20_known_answers() {
+    // RFC 8439, section 2.3.2: the block function.
+    let key: [u8; 32] = core::array::from_fn(|i| i as u8);
+    let nonce = [0, 0, 0, 9, 0, 0, 0, 0x4a, 0, 0, 0, 0];
+    let want = unhex(
+        "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e
+         d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e",
+    );
+    assert_eq!(&chacha20::block(&key, 1, &nonce)[..], &want[..]);
+    // Section 2.4.2: encrypting the "sunscreen" text, from block 1.
+    let nonce = [0, 0, 0, 0, 0, 0, 0, 0x4a, 0, 0, 0, 0];
+    let mut text = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".to_vec();
+    chacha20::xor(&key, 1, &nonce, &mut text);
+    let want = unhex(
+        "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b
+         f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8
+         07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736
+         5af90bbf74a35be6b40b8eedf2785e42874d",
+    );
+    assert_eq!(text, want);
+}
+
+#[test]
+fn chacha20_against_openssl() {
+    let mut rng = Rng(0x0dd_ba11);
+    for round in 0..40 {
+        let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+        let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
+        let counter = (rng.next() as u32) % 1000;
+        let data = rng.bytes((round * 53) % 1500 + 1);
+        // OpenSSL's ChaCha20 takes a 16-byte "IV": the 32-bit counter (little-endian), then the
+        // nonce.
+        let mut iv = counter.to_le_bytes().to_vec();
+        iv.extend_from_slice(&nonce);
+        let args = ["enc", "-chacha20", "-K", &hex(&key), "-iv", &hex(&iv)];
+        let Some(want) = run("openssl", &args, &data) else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        let mut got = data.clone();
+        chacha20::xor(&key, counter, &nonce, &mut got);
+        assert_eq!(got, want, "round {round}");
+    }
+}

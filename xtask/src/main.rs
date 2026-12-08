@@ -242,6 +242,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-captree",
     "pbr-compositor",
     "pbr-crc",
+    "pbr-crypto",
     "pbr-desktop",
     "pbr-devices",
     "pbr-draw",
