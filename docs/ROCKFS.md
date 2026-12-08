@@ -7,6 +7,11 @@ reader) can read and write it.
 Status: **version 1**. Implemented in PrettyBigRock 1.3 (`kernel/rockfs.c`) and, independently, in
 `tools/rockfs.py`.
 
+Keeping PrettyBigRock 1.3 able to read and write the volumes PrettyBigRock 2 makes is no longer
+a goal (docs/DESIGN.md, section 17, 8 December 2026): version 1 still is what 1.3 understands,
+but a later version may change the format in ways 1.3 can't follow, if that is the better
+design.
+
 ## Goals
 
 - **Simple enough to understand in one sitting**, and to implement without heroics.

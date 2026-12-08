@@ -353,8 +353,10 @@ the file picker, the clipboard and the permissions viewer.
 - **Drivers**: one program each, using a shared driver framework.
 - **File layer**: joins filesystems, builds each app's file tree, and caches.
 - **Filesystem servers**:
-  - **RockFS**, the native filesystem, carried over from 1.x. Disks made by 1.3 stay
-    readable, and `tools/rockfs.py` keeps working as the reference.
+  - **RockFS**, the native filesystem, which began in 1.x. `tools/rockfs.py` keeps working
+    as an independent second implementation. Disks made by 1.3 still open today, but that is
+    no longer a requirement: RockFS changes in whatever way is the better design (section 17,
+    8 December 2026).
   - FAT32, exFAT and ISO 9660, then NTFS and ext4, read-only first.
 - **Network stack**: Ethernet, IPv4 and IPv6, TCP, UDP, DHCP and DNS, then TLS.
 - **Display server and compositor**:
@@ -674,5 +676,10 @@ Q8 was settled on 9 November 2026 (below).
   question was asked.
 - 25 November 2026: section 14's rule for firmware, and Intel's microcode (note 0027).
 - 4 December 2026: principle 8 (built to last, note 0033); logging as M7 built it (note 0032).
+- 8 December 2026: compatibility with PrettyBigRock 1.x is no longer a goal (Chris: 1.x was
+  a test of whether Claude could write an operating system at all; PrettyBigRock 2 is the real
+  thing, and nothing before 2.0.0, alphas included, binds its design). Matching 1.3 was a
+  yardstick for M5 and M6, never a standard. What already reads 1.3's disks stays while it
+  costs nothing.
 - 8 December 2026 (M8 stage 1): `cargo fuzz` listed in section 14 as a test tool, the one place
   outside crates are allowed (`docs/m8-plan.md`, Q2).

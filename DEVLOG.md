@@ -1852,3 +1852,8 @@ last page passed `check_segments`, but rounding its end up to a page overflowed 
 (`a2cfb24`). The interfaces fuzzer's hand-kept list of 334 decoders was replaced by tables the
 interface compiler now generates (`DECODERS`, `ROUND_TRIPS`, gathered in `pbr_interfaces::ALL`),
 so nothing new goes unfuzzed. The licence check no longer walks build output.
+
+Chris settled compatibility: nothing before 2.0.0 binds PrettyBigRock 2's design, neither its
+alphas nor 1.x, which was a test of whether Claude could write an operating system at all.
+Matching 1.3 was a yardstick for M5 and M6, never a standard. DESIGN.md (section 17) and
+ROCKFS.md say so; what already reads 1.3's disks stays while it costs nothing.
