@@ -30,6 +30,7 @@ mod classicdisk;
 mod datadisk;
 mod desktop;
 mod elf;
+mod fuzz;
 mod image;
 mod microcode;
 mod pictures;
@@ -323,6 +324,7 @@ fn run(args: &[String]) -> Result {
             build_all(&root, &Toolchain::find(&root)?, opts.release, &cmdline_words()).map(|_| ())
         }
         "microcode" => microcode::fetch(&root),
+        "fuzz" => fuzz::run(&root),
         "acpidump" => {
             let imgs = build_all(&root, &Toolchain::find(&root)?, false, "acpidump")?;
             acpidump::run(&root, &imgs.stick, &work_dir(&root)?)
@@ -393,6 +395,9 @@ PrettyBigRock build tool
   cargo xtask check                      formatting and lints
   cargo xtask test                       unit tests on this computer
   cargo xtask ci                         check, test, build and boot everything
+  cargo xtask fuzz                       run every fuzzer in fuzz/ for a while
+                                         (PBR_FUZZ_SECONDS=<s>, 30; PBR_FUZZ_ONLY=<text>;
+                                         needs `cargo install cargo-fuzz --locked`)
   cargo xtask interfaces                 print the code generated from interfaces/
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
@@ -1003,6 +1008,8 @@ fn desktop_boot(cfg: &qemu::Config, imgs: &Images, work: &Path, failed: &mut Vec
 
 fn check(root: &Path, tc: &Toolchain) -> Result {
     status(cargo(root).args(["fmt", "--all", "--check"]))?;
+    // The fuzzers are a workspace of their own (fuzz/), so `--all` doesn't reach them.
+    status(cargo(root).args(["fmt", "--check", "--manifest-path", "fuzz/Cargo.toml"]))?;
     let mut host = cargo(root);
     host.arg("clippy");
     for c in HOST_CRATES {
@@ -1184,7 +1191,9 @@ fn classic(root: &Path) -> Result {
 /// folder has (docs/design/0009-programs-and-granite.md, section 7; note 0002).
 fn check_licence_headers(root: &Path) -> Result {
     let mut problems = Vec::new();
-    for dir in ["boot", "interfaces", "kernel", "lib", "services", "tests", "tools", "xtask"] {
+    for dir in
+        ["boot", "fuzz", "interfaces", "kernel", "lib", "services", "tests", "tools", "xtask"]
+    {
         walk(&root.join(dir), &mut |path| {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             if !matches!(ext, "rs" | "ld" | "toml" | "s" | "py" | "pbi") {

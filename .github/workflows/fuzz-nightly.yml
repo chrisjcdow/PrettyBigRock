@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Each night, every fuzzer runs for an hour, in a job of its own (docs/design/
+# 0043-m8-tests-stages-and-release.md, section 1). The inputs each has found interesting (its
+# corpus) are kept between nights in GitHub's cache, so each night carries on from the last.
+# A fuzzer that fails keeps the input that did it as an artifact and opens an issue, unless one
+# is already open for it.
+name: Fuzz nightly
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  list:
+    name: List the fuzzers
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        # The names of fuzz/Cargo.toml's [[bin]] sections, as a JSON list for the matrix.
+        run: |
+          names=$(awk '/^\[\[bin\]\]/{b=1;next} /^\[/{b=0} b && /^name/{gsub(/[" ]/,"",$0); sub(/name=/,""); print}' fuzz/Cargo.toml)
+          echo "targets=$(printf '%s\n' $names | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: ${{ matrix.target }}
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.list.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchains
+        run: |
+          rustup toolchain install && rustup show
+          cd fuzz && rustup toolchain install && rustup show
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2
+      - run: command -v cargo-fuzz || cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Restore this fuzzer's corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz for an hour
+        run: cargo xtask fuzz
+        env:
+          PBR_FUZZ_SECONDS: "3600"
+          PBR_FUZZ_ONLY: ${{ matrix.target }}
+      - name: Keep the input that made it fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failure-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+      - name: Open an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Fuzzer ${{ matrix.target }} failed"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body "The nightly fuzz run failed: $RUN. The input that did it is the run's artifact \`fuzz-failure-${{ matrix.target }}\`; make it an ordinary test before fixing the bug (note 0043, section 1)."
+          fi

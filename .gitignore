@@ -7,3 +7,7 @@ target/
 data.img
 __pycache__/
 stress-failures/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/

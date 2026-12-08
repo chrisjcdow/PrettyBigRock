@@ -48,3 +48,27 @@ jobs:
         with:
           name: classic-images
           path: classic/build/prettybigrock.*
+
+  fuzz:
+    name: Fuzzers (30 seconds each)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchains (rust-toolchain.toml and fuzz/rust-toolchain.toml)
+        run: |
+          rustup toolchain install && rustup show
+          cd fuzz && rustup toolchain install && rustup show
+      - name: Install cargo-fuzz (a test tool, docs/m8-plan.md Q2), kept between runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2
+      - run: command -v cargo-fuzz || cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Run every fuzzer
+        run: cargo xtask fuzz
+      - name: Keep the inputs that made a fuzzer fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: fuzz/artifacts/

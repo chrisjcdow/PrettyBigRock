@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The fuzzers (docs/design/0043-m8-tests-stages-and-release.md, section 1). A fuzzer feeds a
+# parser millions of made-up and mutated inputs, learning from which code each one reached,
+# and stops at the first crash, hang or broken promise. Run one with
+# `cargo fuzz run NAME` in this folder (`cargo xtask fuzz` runs them all for a while).
+#
+# This is a workspace of its own, which PrettyBigRock's build never sees: it is the one place
+# outside crates are allowed (`libfuzzer-sys` and its helpers), as a test tool, like QEMU
+# (docs/m8-plan.md, Q2). Nothing here goes into the system.
+
+[workspace]
+members = ["."]
+
+[package]
+name = "pbr-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pbr-archive = { path = "../lib/archive" }
+pbr-crc = { path = "../lib/crc" }
+pbr-manifest = { path = "../lib/manifest" }
+pbr-usb = { path = "../lib/usb" }
+
+# Fuzzers are built with optimisation but keep debug assertions and overflow checks, so an
+# arithmetic overflow is found as a crash rather than wrapping silently.
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_app"
+path = "fuzz_targets/manifest_app.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usb_descriptors"
+path = "fuzz_targets/usb_descriptors.rs"
+test = false
+doc = false
+bench = false

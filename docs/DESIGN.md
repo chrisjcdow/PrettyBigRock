@@ -579,6 +579,7 @@ The rule is to write everything ourselves. Anything borrowed:
 |------|----------|---------|------|
 | Rust compiler and its `core`/`alloc` libraries | Building | MIT/Apache-2.0 | Part of the language; not replaced. |
 | QEMU, OVMF, SeaBIOS | Testing in VMs | GPL/LGPL/BSD | Tools, not part of the OS. |
+| `cargo fuzz` (libFuzzer, through the `libfuzzer-sys` crate and its helpers) | Fuzzing the parsers, in its own `fuzz/` workspace with a pinned nightly | MIT/Apache-2.0, LLVM's Apache-2.0 with exceptions | A test tool, not part of the OS; the one place outside crates are allowed (`docs/m8-plan.md`, Q2). |
 | Raspberry Pi firmware | Starting the Pi 5 | Broadcom licence | Firmware the board needs; not part of the OS. |
 | Intel processor microcode | Fixing processor flaws (MDS on Roxy) | Intel's licence (redistribution in binary form) | Firmware the processor needs; not part of the OS (note 0027). |
 | v86 emulator | Browser player for 1.x | BSD-2 | 32-bit only; see open question Q3. |
@@ -673,3 +674,5 @@ Q8 was settled on 9 November 2026 (below).
   question was asked.
 - 25 November 2026: section 14's rule for firmware, and Intel's microcode (note 0027).
 - 4 December 2026: principle 8 (built to last, note 0033); logging as M7 built it (note 0032).
+- 8 December 2026 (M8 stage 1): `cargo fuzz` listed in section 14 as a test tool, the one place
+  outside crates are allowed (`docs/m8-plan.md`, Q2).

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The fuzzers' own Rust: a pinned nightly, because libFuzzer needs the compiler's coverage
+# instrumentation (`-Z sanitizer`, `-C instrument-coverage`'s cousins), which stable Rust
+# doesn't offer. The system itself is never built with this toolchain (docs/m8-plan.md, Q2;
+# note 0043, section 1). Change it only on purpose, in its own commit.
+[toolchain]
+channel = "nightly-2026-12-01"
+components = ["rust-src", "clippy", "rustfmt"]
+profile = "minimal"
