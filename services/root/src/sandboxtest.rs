@@ -253,11 +253,18 @@ fn watching(storage: &Storage) -> Result<(), String> {
     told("writing it")?;
     disk.remove("Watched/new.txt");
     told("removing it")?;
-    refused(
-        "watching a file",
-        disk.open("Elsewhere/other.txt", R)?.watch(note_copy(&note)?, 1),
-        FileError::NotAFolder,
-    )?;
+    // A file can be watched too (docs/design/0035-files-that-change.md, section 3): each new
+    // version of it is signalled, on the real RockFS server.
+    let watched = disk.open("Elsewhere/other.txt", R)?;
+    watched.watch(note_copy(&note)?, 1 << 6).map_err(|e| format!("watching a file: {e}"))?;
+    disk.write("Elsewhere/other.txt", "a new version")?;
+    match note.wait(time::after_ms(5_000)) {
+        Ok(bits) if bits & (1 << 6) != 0 => {}
+        other => {
+            return Err(format!("a new version of a watched file wasn't signalled ({other:?})"));
+        }
+    }
+    drop(watched);
     remove_tree(&disk.root, "Watched");
     remove_tree(&disk.root, "Elsewhere");
     Ok(())

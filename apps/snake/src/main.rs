@@ -61,7 +61,8 @@ mod program {
                 Ok(f) => Ok(f),
                 Err(_) => self.files.create(&self.path, false, rw),
             };
-            file.and_then(|f| f.save(text.as_bytes())).map_err(pbr_files::describe)
+            // Snake's own scores: replaced whole, in one step (note 0035).
+            file.and_then(|f| f.overwrite(text.as_bytes())).map(|_| ()).map_err(pbr_files::describe)
         }
     }
 

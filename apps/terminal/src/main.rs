@@ -131,9 +131,9 @@ mod program {
 
         fn save(&mut self, text: &str) -> Result<(), String> {
             let Some(file) = &self.file else { return Err(self.why.clone()) };
-            // Empties the file, writes, and makes it durable: on RockFS an atomic save, so a
-            // power cut leaves the old history or the new one (note 0014, section 6).
-            file.save(text.as_bytes()).map_err(pbr_files::describe)
+            // Terminal's own history, which nothing else writes: replaced in one step and made
+            // durable, so a power cut leaves the old history or the new one (note 0035).
+            file.overwrite(text.as_bytes()).map(|_| ()).map_err(pbr_files::describe)
         }
     }
 

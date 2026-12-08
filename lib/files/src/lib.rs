@@ -141,12 +141,33 @@ impl File {
         Ok(())
     }
 
-    /// Replaces the whole contents with `data`, and makes it durable: on RockFS, an atomic
-    /// save (note 0014, section 6).
-    pub fn save(&self, data: &[u8]) -> Result<()> {
-        self.client.set_size(0)?;
-        self.write_at(0, data)?;
-        Ok(self.client.sync()?)
+    /// The file's version (docs/design/0035-files-that-change.md, section 1): it changes with
+    /// every saved change, and only then. Opaque: compare for equality only.
+    pub fn version(&self) -> Result<Vec<u8>> {
+        Ok(self.client.version()?)
+    }
+
+    /// Saves `data` as the whole file, **only if it is still at version `expected`** (the one
+    /// read or last saved): through a draft nobody else sees, published in one step and made
+    /// durable (note 0035, section 2). If something else changed the file meanwhile, nothing
+    /// is written and the answer is `Error::File(FileError::Changed)`: ask the user (sandstone's
+    /// `Dialog::changed`). Answers the file's new version.
+    pub fn save(&self, data: &[u8], expected: &[u8]) -> Result<Vec<u8>> {
+        self.through_draft(data, expected, false)
+    }
+
+    /// Saves `data` as the whole file **whatever it is now**, replacing anyone else's changes:
+    /// for a file only this program uses, a user who chose "Overwrite", or a command that says
+    /// it overwrites. Still in one step and durable. Answers the file's new version.
+    pub fn overwrite(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.through_draft(data, &[], true)
+    }
+
+    fn through_draft(&self, data: &[u8], expected: &[u8], force: bool) -> Result<Vec<u8>> {
+        let draft = File { client: self.client.draft(expected)? };
+        draft.client.set_size(0)?;
+        draft.write_at(0, data)?;
+        Ok(draft.client.publish(force)?)
     }
 
     /// Sets the size.
@@ -422,7 +443,7 @@ impl Files {
                 }
                 let data = src.read_all()?;
                 let dst = self.create(&t, false, READ_WRITE)?;
-                dst.save(&data)?;
+                dst.overwrite(&data)?;
                 self.remove(&f)
             }
             (Found::Nothing, _) => Err(Error::NotFound),

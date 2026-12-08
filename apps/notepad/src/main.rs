@@ -33,9 +33,11 @@ mod program {
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
-    use pbr_files::{Error, FileError, Files, READ, READ_WRITE};
+    use granite::notification::Notification;
+    use granite::sys::rights;
+    use pbr_files::{Error, File, FileError, Files, READ, READ_WRITE};
     use pbr_interfaces::pbr_picker::{PickerError, Place};
-    use pbr_notepad::{Disk, DiskError, Notepad, PICKED, Pick, PickAnswer};
+    use pbr_notepad::{CHANGED, Disk, DiskError, Notepad, PICKED, Pick, PickAnswer};
     use pbr_sandstone::Runtime;
     use pbr_sandstone::picker::{Ask, Chosen, FilePicker, PickError};
     use pbr_window::{Connection, Win};
@@ -53,6 +55,20 @@ mod program {
         files: Files,
         /// `None` if the app has no picker.
         picker: Option<FilePicker>,
+        /// The event loop's notification, which copies can be made of, for watching the file
+        /// shown (note 0035, section 3); `None` if the display server gave none.
+        bell: Option<Notification>,
+        /// The file watched: its capability, which the watch lasts as long as.
+        watched: Option<File>,
+    }
+
+    /// A disk error in the library's terms.
+    fn disk_error(e: Error) -> DiskError {
+        match e {
+            Error::NotFound | Error::File(FileError::NotFound) => DiskError::NotFound,
+            Error::File(FileError::Changed) => DiskError::Changed,
+            e => DiskError::Failed(pbr_files::describe(e)),
+        }
     }
 
     impl Disks {
@@ -68,12 +84,12 @@ mod program {
     }
 
     impl Disk for Disks {
-        fn read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, DiskError> {
-            let failed = |e: Error| match e {
-                Error::NotFound | Error::File(FileError::NotFound) => DiskError::NotFound,
-                e => DiskError::Failed(pbr_files::describe(e)),
-            };
+        fn read(&mut self, path: &str, max: usize) -> Result<(Vec<u8>, Vec<u8>), DiskError> {
+            let failed = disk_error;
             let file = self.files.open(path, READ).map_err(failed)?;
+            // The version first: if the file changes while it is read, the version is the
+            // older one, and the next save asks rather than overwriting the newer.
+            let version = file.version().map_err(failed)?;
             if file.info().map_err(failed)?.size > max as u64 {
                 return Err(DiskError::TooBig);
             }
@@ -82,7 +98,7 @@ mod program {
             loop {
                 let chunk = file.read_at(data.len() as u64, 65536).map_err(failed)?;
                 if chunk.is_empty() {
-                    return Ok(data);
+                    return Ok((data, version));
                 }
                 data.extend_from_slice(&chunk);
                 if data.len() > max {
@@ -91,8 +107,13 @@ mod program {
             }
         }
 
-        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), DiskError> {
-            let failed = |e: Error| DiskError::Failed(pbr_files::describe(e));
+        fn write(
+            &mut self,
+            path: &str,
+            data: &[u8],
+            expected: Option<&[u8]>,
+        ) -> Result<Vec<u8>, DiskError> {
+            let failed = disk_error;
             let file = match self.files.open(path, READ_WRITE) {
                 Ok(f) => f,
                 // Not there yet (a new file started from the command line): make it.
@@ -101,11 +122,33 @@ mod program {
                 }
                 Err(e) => return Err(failed(e)),
             };
-            // All of it, then its size (a shorter text than the file held), then the sync that
-            // makes it last (note 0014).
-            file.write_at(0, data).map_err(failed)?;
-            file.set_size(data.len() as u64).map_err(failed)?;
-            file.sync().map_err(failed)
+            // Through a draft published in one step (note 0035): only if the file is still the
+            // version read, unless the user chose to overwrite it.
+            match expected {
+                Some(v) => file.save(data, v),
+                None => file.overwrite(data),
+            }
+            .map_err(failed)
+        }
+
+        fn version(&mut self, path: &str) -> Result<Vec<u8>, DiskError> {
+            self.files.open(path, READ).and_then(|f| f.version()).map_err(disk_error)
+        }
+
+        fn watch(&mut self, path: Option<&str>) {
+            // The old watch ends with its capability.
+            self.watched = None;
+            let (Some(path), Some(bell)) = (path, &self.bell) else { return };
+            let watched = (|| {
+                let file = self.files.open(path, READ).ok()?;
+                let copy = bell.0.duplicate(rights::SIGNAL | rights::TRANSFER).ok()?;
+                file.watch(Notification(copy), 1 << CHANGED).ok()?;
+                Some(file)
+            })();
+            if watched.is_none() {
+                say!("can't watch {path}");
+            }
+            self.watched = watched;
         }
 
         fn pick(&mut self, window: Option<Win>, serial: u32, pick: Pick) -> Result<(), String> {
@@ -157,7 +200,8 @@ mod program {
         }
         let picker =
             conn.notifier().ok().and_then(|n| FilePicker::from_start(&mut start, n, PICKED));
-        let mut notepad = Notepad::new(Disks { files, picker });
+        let bell = conn.notifier_to_share().ok();
+        let mut notepad = Notepad::new(Disks { files, picker, bell, watched: None });
         if file.starts_with('/') {
             notepad = notepad.with_file(&file);
         }

@@ -131,9 +131,9 @@ fn own_folder(start: &mut granite::Start, config: &Config) -> i32 {
         let saved = files
             .open(&path, rw)
             .or_else(|_| files.create(&path, false, rw))
-            .and_then(|f| f.save(NOTE));
+            .and_then(|f| f.overwrite(NOTE));
         return match saved {
-            Ok(()) => {
+            Ok(_) => {
                 say!(name, "saved");
                 0
             }

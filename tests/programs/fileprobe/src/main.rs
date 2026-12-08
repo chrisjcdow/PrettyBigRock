@@ -129,7 +129,9 @@ fn view(start: &mut granite::Start, expected: &str) -> Outcome {
 
     // The single file it was given works, read and write.
     let todo = files.open("/Home/Notes/todo.txt", READ_WRITE).map_err(|e| (7, format!("{e}")))?;
-    todo.save(b"done").map_err(|e| (7, format!("saving: {e}")))?;
+    // Saved as an app saves a document: only over the version it read (note 0035).
+    let version = todo.version().map_err(|e| (7, format!("its version: {e}")))?;
+    todo.save(b"done", &version).map_err(|e| (7, format!("saving: {e}")))?;
     let back = todo.read_all().map_err(|e| (7, format!("{e}")))?;
     check(7, back == b"done", || "todo.txt read back wrongly".into())?;
 

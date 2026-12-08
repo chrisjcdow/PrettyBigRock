@@ -500,8 +500,11 @@ mod program {
             let text: String = self.last.iter().map(|(a, p)| format!("{a}\t{p}\n")).collect();
             let rw = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
             let saved = match self.files.open(LAST, rw) {
-                Ok(f) => f.save(text.as_bytes()),
-                Err(_) => self.files.create(LAST, false, rw).and_then(|f| f.save(text.as_bytes())),
+                // The picker's own record of the last folders: replaced whole (note 0035).
+                Ok(f) => f.overwrite(text.as_bytes()),
+                Err(_) => {
+                    self.files.create(LAST, false, rw).and_then(|f| f.overwrite(text.as_bytes()))
+                }
             };
             if let Err(e) = saved {
                 say!("can't keep the last folders: {}", pbr_files::describe(e));

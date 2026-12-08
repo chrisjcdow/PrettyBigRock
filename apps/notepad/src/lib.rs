@@ -61,6 +61,9 @@ pub const DOCUMENTS: &str = "/Home/Documents";
 /// The bit of the event loop's notification that the file picker's answers come through
 /// (sandstone's `FilePicker` is given this number; bits 8 to 63 are the app's own).
 pub const PICKED: u32 = 10;
+/// The bit the file Notepad shows signals when a new version of it is saved, by Notepad or by
+/// anything else (`Disk::watch`; docs/design/0035-files-that-change.md, section 3).
+pub const CHANGED: u32 = 11;
 /// The name offered when saving a text that has no file yet.
 const FIRST_NAME: &str = "Untitled.txt";
 /// How long a message in the status line stays, in milliseconds (1.3's was 300 ticks, 3 s).
@@ -89,6 +92,9 @@ pub enum DiskError {
     NotFound,
     /// The file system said no, in words ("the disk is full").
     Failed(String),
+    /// Something else saved the file since Notepad read it, so it wasn't overwritten (note
+    /// 0035): the user is asked what to do.
+    Changed,
 }
 
 /// What Notepad wants the file picker to ask the user.
@@ -126,12 +132,25 @@ pub enum PickAnswer {
 /// file. The picker waits for the user, so asking returns at once and the answer comes later:
 /// the program tells the app with notification bit [`PICKED`], and [`Disk::answer`] gives it.
 pub trait Disk {
-    /// The whole file, if it is at most `max` bytes.
-    fn read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, DiskError>;
-    /// Makes the file at `path` (made if it isn't there) hold exactly `data`, and makes that
-    /// durable: write it all, set its size, then `sync` (note 0014), so that a power cut leaves
-    /// the old file or the new one, never half of each.
-    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), DiskError>;
+    /// The whole file, if it is at most `max` bytes, and its version (note 0035: opaque bytes,
+    /// compared for equality only).
+    fn read(&mut self, path: &str, max: usize) -> Result<(Vec<u8>, Vec<u8>), DiskError>;
+    /// Makes the file at `path` (made if it isn't there) hold exactly `data`, in one step and
+    /// durably, so that a power cut leaves the old file or the new one, never half of each
+    /// (note 0035, section 2). With `expected`, only if the file is still at that version:
+    /// otherwise nothing is written and the answer is [`DiskError::Changed`]. Without, whatever
+    /// the file is now. Answers its new version.
+    fn write(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<Vec<u8>, DiskError>;
+    /// The file's version now.
+    fn version(&mut self, path: &str) -> Result<Vec<u8>, DiskError>;
+    /// Watches the file at `path` (none: stop): from now on each new version of it saved,
+    /// through any program, signals notification bit [`CHANGED`].
+    fn watch(&mut self, path: Option<&str>);
     /// Asks the file picker. `window` and `serial` are the app's window and the key or button
     /// press that led here (the picker opens only for a recent one). Returns at once; `Err`
     /// says in words why there is no picker to ask.
@@ -155,6 +174,7 @@ fn why_text(e: &DiskError) -> String {
         DiskError::TooBig => String::from("it is too big"),
         DiskError::NotFound => String::from("there is no such file"),
         DiskError::Failed(why) => why.clone(),
+        DiskError::Changed => String::from("something else changed it meanwhile"),
     }
 }
 
@@ -209,8 +229,15 @@ pub enum Message {
     Paste,
     /// Edit > Select all (Ctrl+A).
     SelectAll,
-    /// The file picker has answered ([`Disk::answer`]).
-    Picked,
+    /// The program's notification was signalled with these bits: the file picker has answered
+    /// ([`PICKED`], [`Disk::answer`]), or the file shown has a new version ([`CHANGED`]).
+    Notified(u64),
+    /// A save met a file someone else changed (note 0035): the user chose to overwrite it.
+    Overwrite,
+    /// ...to reload it, losing their changes.
+    Reload,
+    /// ...to save their text as a copy.
+    SaveCopy,
     /// The clipboard changed: whether it has text.
     Clipboard(bool),
     /// The status line's message with this number has been up long enough.
@@ -251,6 +278,9 @@ pub struct Notepad<D: Disk> {
     content: Content,
     /// The file the text came from or was saved to.
     path: Option<String>,
+    /// That file's version when it was read or last saved (note 0035): a save is only made if
+    /// it is still that. `None` for a file not made yet.
+    version: Option<Vec<u8>>,
     /// The file's lines end in `\r\n`: they are saved that way again.
     crlf: bool,
     /// The file wasn't UTF-8 and was read as Latin-1: it is saved that way again.
@@ -281,6 +311,7 @@ impl<D: Disk> Notepad<D> {
             disk,
             content: Content::new(),
             path: None,
+            version: None,
             crlf: false,
             latin1: false,
             bom: false,
@@ -502,15 +533,46 @@ impl<D: Disk> Notepad<D> {
 
     /// Writes the text to `path`, and remembers it as the file. True if it was saved.
     fn write_to(&mut self, path: &str, cx: &mut Context<'_, Message>) -> bool {
+        // Saving over the file the text came from is only done if nothing else has changed it
+        // since (note 0035); a file chosen with Save as…, or not made yet, is written whatever
+        // it holds (the picker asked about replacing it).
+        let same = self.path.as_deref() == Some(path);
+        let expected = if same { self.version.clone() } else { None };
+        self.write_checked(path, expected.as_deref(), cx)
+    }
+
+    /// Writes the text to `path`, only if it is at version `expected` when there is one.
+    fn write_checked(
+        &mut self,
+        path: &str,
+        expected: Option<&[u8]>,
+        cx: &mut Context<'_, Message>,
+    ) -> bool {
         let (bytes, utf8_now) = self.encode();
-        match self.disk.write(path, &bytes) {
-            Ok(()) => {
+        match self.disk.write(path, &bytes, expected) {
+            Ok(version) => {
+                if self.path.as_deref() != Some(path) {
+                    self.disk.watch(Some(path));
+                }
+                self.version = Some(version);
                 self.path = Some(String::from(path));
                 self.content.set_saved();
                 let crc = pbr_crc::crc32(&bytes);
                 self.log.push(format!("saved {path} ({} bytes, crc {crc:08x})", bytes.len()));
                 self.set_status(if utf8_now { "Saved as UTF-8" } else { "Saved" }, cx);
                 true
+            }
+            Err(DiskError::Changed) => {
+                self.log.push(format!("{path} was changed by something else; asking"));
+                let name = base_name(path);
+                cx.show(Dialog::changed(
+                    "Notepad",
+                    name,
+                    Message::Overwrite,
+                    Message::Reload,
+                    Message::SaveCopy,
+                ));
+                false
             }
             Err(why) => {
                 let why = why_text(&why);
@@ -527,9 +589,11 @@ impl<D: Disk> Notepad<D> {
     /// first save.
     fn open_file(&mut self, path: &str, may_create: bool, cx: &mut Context<'_, Message>) {
         let name = base_name(path);
-        let (bytes, missing) = match self.disk.read(path, MAX_FILE) {
-            Ok(bytes) => (bytes, false),
-            Err(DiskError::NotFound) if may_create && in_documents(path) => (Vec::new(), true),
+        let (bytes, version, missing) = match self.disk.read(path, MAX_FILE) {
+            Ok((bytes, version)) => (bytes, Some(version), false),
+            Err(DiskError::NotFound) if may_create && in_documents(path) => {
+                (Vec::new(), None, true)
+            }
             Err(DiskError::TooBig) => {
                 self.log.push(format!("couldn't open {path}: it is too big"));
                 let words = format!(
@@ -555,6 +619,8 @@ impl<D: Disk> Notepad<D> {
         let (crc, size) = (pbr_crc::crc32(&bytes), bytes.len());
         self.load(bytes);
         self.path = Some(String::from(path));
+        self.version = version;
+        self.disk.watch(Some(path));
         self.replaced();
         self.log.push(format!("opened {path} ({size} bytes, crc {crc:08x})"));
         if self.latin1 {
@@ -588,6 +654,8 @@ impl<D: Disk> Notepad<D> {
     fn new_text(&mut self) {
         self.content = Content::new();
         self.path = None;
+        self.version = None;
+        self.disk.watch(None);
         self.crlf = false;
         self.latin1 = false;
         self.bom = false;
@@ -651,6 +719,26 @@ impl<D: Disk> Notepad<D> {
         } else if !self.save(true, cx) && self.asked != Some(Asked::Save) {
             // No picker to ask.
             self.pending = None;
+        }
+    }
+
+    /// The file shown has a new version (note 0035, section 3). Notepad's own save is one too,
+    /// and is known by its version. Otherwise, with no unsaved changes the new version is simply
+    /// shown; with some, the user is told now, rather than at the next save (which will ask).
+    fn file_changed(&mut self, cx: &mut Context<'_, Message>) {
+        let Some(path) = self.path.clone() else { return };
+        let Ok(now) = self.disk.version(&path) else { return };
+        if self.version.as_ref() == Some(&now) {
+            return;
+        }
+        let name = String::from(base_name(&path));
+        if self.content.is_modified() {
+            self.log.push(format!("{path} was changed by something else, with changes unsaved"));
+            self.set_status(&format!("{name} was changed by something else"), cx);
+        } else {
+            self.log.push(format!("{path} was changed by something else; reloading"));
+            self.open_file(&path, false, cx);
+            self.set_status(&format!("{name} was changed by something else: reloaded"), cx);
         }
     }
 
@@ -812,7 +900,28 @@ impl<D: Disk> App for Notepad<D> {
                 self.copy(cx);
             }
             Message::Paste => self.paste(cx),
-            Message::Picked => self.picked(cx),
+            Message::Notified(bits) => {
+                if bits & (1 << PICKED) != 0 {
+                    self.picked(cx);
+                }
+                if bits & (1 << CHANGED) != 0 {
+                    self.file_changed(cx);
+                }
+            }
+            Message::Overwrite => {
+                if let Some(path) = self.path.clone() {
+                    self.write_checked(&path, None, cx);
+                }
+            }
+            Message::Reload => {
+                if let Some(path) = self.path.clone() {
+                    self.open_file(&path, false, cx);
+                    self.set_status("Reloaded: your changes were let go", cx);
+                }
+            }
+            Message::SaveCopy => {
+                self.save(true, cx);
+            }
             Message::Clipboard(text) => self.paste_ok = text,
             Message::ClearStatus(id) => {
                 if id == self.status_id {
@@ -830,7 +939,7 @@ impl<D: Disk> App for Notepad<D> {
     }
 
     fn notified(&self, bits: u64) -> Option<Message> {
-        (bits & (1 << PICKED) != 0).then_some(Message::Picked)
+        (bits & (1 << PICKED | 1 << CHANGED) != 0).then_some(Message::Notified(bits))
     }
 }
 

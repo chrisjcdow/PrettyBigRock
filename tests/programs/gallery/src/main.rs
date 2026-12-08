@@ -141,8 +141,8 @@ mod program {
         say!("picked {path}");
         let rw = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
         match save {
-            Some(text) => match files.open(&path, rw).and_then(|f| f.save(&text)) {
-                Ok(()) => say!("saved {} bytes to {path}", text.len()),
+            Some(text) => match files.open(&path, rw).and_then(|f| f.overwrite(&text)) {
+                Ok(_) => say!("saved {} bytes to {path}", text.len()),
                 Err(e) => say!("can't save {path}: {}", pbr_files::describe(e)),
             },
             None => match files.open(&path, FileRights::READ).and_then(|f| f.read_all()) {

@@ -153,7 +153,7 @@ fn view(start: &mut granite::Start, rest: &str) -> Outcome {
         let (a, b) = (format!("{w}/probe.tmp"), format!("{w}/probe 2.tmp"));
         let r = (|| {
             let f = files.create(&a, false, READ_WRITE)?;
-            f.save(b"probe")?;
+            f.overwrite(b"probe")?;
             files.rename(&a, &b)?;
             let back = files.open(&b, READ)?.read_all()?;
             files.remove(&b)?;

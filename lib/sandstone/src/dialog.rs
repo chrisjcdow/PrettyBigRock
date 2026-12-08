@@ -17,6 +17,7 @@ use crate::event::Role;
 use crate::theme::Theme;
 use crate::widget::{Button, Column, Label, Row, Space, Stretch, TextField};
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -82,6 +83,31 @@ impl<M> Dialog<M> {
     /// [`Dialog::cancel_button`].
     pub fn question(title: &str, message: &str) -> Dialog<M> {
         Dialog::new(title, message)
+    }
+
+    /// The question every app asks when a save meets a file someone else changed since it was
+    /// read (docs/design/0035-files-that-change.md, section 4), so they all ask it the same way:
+    /// **Overwrite** (keep mine, replacing theirs), **Reload** (take theirs, losing mine), **Save
+    /// a copy** (keep both: mine goes to a new file; Enter chooses this, the one that loses
+    /// nothing), or Cancel, which only closes the dialog and leaves everything as it was.
+    /// `name` is the file's name.
+    pub fn changed(title: &str, name: &str, overwrite: M, reload: M, copy: M) -> Dialog<M> {
+        let message = format!(
+            "{name} was changed by something else since you opened it. Overwrite it with your \
+             text, reload it and lose your changes, or save yours as a copy?"
+        );
+        let mut d = Dialog::new(title, &message)
+            .heading(&format!("{name} has changed"))
+            .button("Overwrite", overwrite)
+            .button("Reload", reload)
+            .default_button("Save a copy…", copy);
+        d.buttons.push(DialogButton {
+            label: "Cancel".to_string(),
+            message: None,
+            role: Some(Role::Cancel),
+            submits: false,
+        });
+        d
     }
 
     /// A line of text to type, starting as `initial` (selected, so typing replaces it), with

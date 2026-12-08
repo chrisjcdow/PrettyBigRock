@@ -1033,7 +1033,8 @@ impl Desktop {
             Ok(f) => f,
             Err(_) => self.files.create(&path, false, READ_WRITE).map_err(pbr_files::describe)?,
         };
-        file.save(text.as_bytes()).map_err(pbr_files::describe)
+        // The desktop's own file: replaced whole, in one step (note 0035).
+        file.overwrite(text.as_bytes()).map(|_| ()).map_err(pbr_files::describe)
     }
 
     /// The Screens window has ended: closes its windows, and if it ended any way but OK after

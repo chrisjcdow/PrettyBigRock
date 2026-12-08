@@ -3137,6 +3137,50 @@ impl Run<'_> {
         .map(|_| ())
     }
 
+    /// Gives the keyboard to the window titled `title`, through its taskbar button (its title
+    /// bar may be under another window), unless it has it already: a focused window's button
+    /// would minimise it.
+    fn focus_window(&mut self, title: &str) -> Result<(), String> {
+        let v = self.view(title, |v| v.window(title).is_some())?;
+        let w = v.window(title).cloned().ok_or(format!("no {title}"))?;
+        if w.is("focused") {
+            return Ok(());
+        }
+        self.taskbar_click(&w.title)?;
+        self.view(&format!("{title} focused"), |v| v.window(title).is_some_and(|w| w.is("focused")))
+            .map(|_| ())
+    }
+
+    /// Files that change (docs/design/0035-files-that-change.md, Testing): Terminal's `write`
+    /// changes a file Notepad shows. With nothing unsaved Notepad shows the new version; with
+    /// a change unsaved it says so, and its save asks, and Overwrite keeps Notepad's text.
+    fn files_that_change(&mut self) -> Result<(), String> {
+        let path = "/Home/Documents/changing.txt";
+        self.terminal_line("write changing.txt one")?;
+        let opened = format!("notepad: opened {path} (");
+        let before = self.count(&opened);
+        self.terminal_line("edit changing.txt")?;
+        self.lines(&opened, before + 1)?;
+        // Terminal has the keyboard again for the next line; Notepad keeps showing the file.
+        self.focus_window("Terminal")?;
+        self.terminal_line("write changing.txt two")?;
+        self.line(&format!("notepad: {path} was changed by something else; reloading"))?;
+        // A change in Notepad, not saved; then Terminal writes again.
+        self.focus_window("Notepad")?;
+        self.type_typed("mine ")?;
+        self.focus_window("Terminal")?;
+        self.terminal_line("write changing.txt three")?;
+        self.line(&format!("notepad: {path} was changed by something else, with changes unsaved"))?;
+        // Notepad's save asks instead of overwriting; Overwrite keeps Notepad's text.
+        self.focus_window("Notepad")?;
+        self.chord(&["ctrl", "s"])?;
+        self.line(&format!("notepad: {path} was changed by something else; asking"))?;
+        self.click_program_widget("notepad", "Notepad", "Overwrite")?;
+        self.line(&format!("notepad: saved {path} ("))?;
+        self.close_app("Notepad", "notepad")?;
+        self.focus_window("Terminal")
+    }
+
     /// Terminal: a set of commands typed in the window (note 0026, section 7), `edit` opening
     /// Notepad, and the clipboard from Notepad to Terminal (note 0025, section 5): Notepad
     /// copies its text, Terminal pastes it into a line, its line break turned into a space.
@@ -3197,6 +3241,7 @@ impl Run<'_> {
         self.chord(&["ctrl", "shift", "v"])?;
         self.chord(&["ret"])?;
         self.line(&format!("terminal: [console] {}", text.replace('\n', " ")))?;
+        self.files_that_change()?;
         self.close_app("Terminal", "terminal")
     }
 

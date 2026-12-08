@@ -34,6 +34,10 @@ struct Fake {
     no_picker: bool,
     /// Every write fails.
     full: bool,
+    /// Each file's version (note 0035): a count of its saves, as bytes.
+    versions: BTreeMap<String, u64>,
+    /// The file being watched.
+    watching: Option<String>,
 }
 
 impl Fake {
@@ -42,21 +46,56 @@ impl Fake {
         fake.files.insert(path.into(), data.to_vec());
         fake
     }
+
+    fn version_of(&self, path: &str) -> Vec<u8> {
+        self.versions.get(path).copied().unwrap_or(0).to_le_bytes().to_vec()
+    }
+
+    /// Something other than Notepad saves `data` to `path`.
+    fn changed_by_someone_else(&mut self, path: &str, data: &[u8]) {
+        self.files.insert(path.into(), data.to_vec());
+        *self.versions.entry(path.into()).or_insert(0) += 1;
+    }
 }
 
 impl Disk for Fake {
-    fn read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, DiskError> {
+    fn read(&mut self, path: &str, max: usize) -> Result<(Vec<u8>, Vec<u8>), DiskError> {
         let data = self.files.get(path).ok_or(DiskError::NotFound)?;
-        if data.len() > max { Err(DiskError::TooBig) } else { Ok(data.clone()) }
+        if data.len() > max {
+            Err(DiskError::TooBig)
+        } else {
+            Ok((data.clone(), self.version_of(path)))
+        }
     }
 
-    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), DiskError> {
+    fn write(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<Vec<u8>, DiskError> {
         if self.full {
             return Err(DiskError::Failed("the disk is full".into()));
         }
+        if expected.is_some_and(|v| v != self.version_of(path)) {
+            return Err(DiskError::Changed);
+        }
         self.writes.push(path.into());
         self.files.insert(path.into(), data.to_vec());
-        Ok(())
+        *self.versions.entry(path.into()).or_insert(0) += 1;
+        Ok(self.version_of(path))
+    }
+
+    fn version(&mut self, path: &str) -> Result<Vec<u8>, DiskError> {
+        if self.files.contains_key(path) {
+            Ok(self.version_of(path))
+        } else {
+            Err(DiskError::NotFound)
+        }
+    }
+
+    fn watch(&mut self, path: Option<&str>) {
+        self.watching = path.map(String::from);
     }
 
     fn pick(&mut self, window: Option<Win>, serial: u32, pick: Pick) -> Result<(), String> {
@@ -1208,4 +1247,92 @@ fn the_wheel_scrolls_the_text() {
     h.advance(1000);
     h.click(r.x + 80, r.y + 10);
     assert_eq!(h.app().content().cursor().0, 14);
+}
+
+// --- Files that change (docs/design/0035-files-that-change.md, sections 3 and 4) -------------
+
+/// The file Notepad shows gets a new version: the program's notification comes.
+fn signal_changed(h: &mut Test) {
+    h.send(Event::Notified(1 << CHANGED));
+}
+
+#[test]
+fn a_save_over_someone_elses_change_asks_and_overwrite_keeps_mine() {
+    let mut h = harness_with_file(Fake::with(LETTER, b"Dear Hema"), LETTER);
+    assert_eq!(h.app().disk().watching.as_deref(), Some(LETTER), "the file shown is watched");
+    h.type_text("!");
+    h.app_mut().disk_mut().changed_by_someone_else(LETTER, b"Their words");
+    h.shortcut(ctrl('s'));
+    let words = dialog_text(&h).expect("the save asks");
+    assert!(words.contains("letter.txt was changed by something else"), "{words}");
+    assert_eq!(h.app().disk().files[LETTER], b"Their words", "nothing was overwritten yet");
+    h.click_on("Overwrite");
+    assert_eq!(h.app().disk().files[LETTER], b"!Dear Hema");
+    assert!(!h.app().content().is_modified());
+    // The version Notepad saved is now its own: its next save needs no asking.
+    h.type_text("?");
+    h.shortcut(ctrl('s'));
+    assert!(h.dialog().is_none());
+}
+
+#[test]
+fn reload_takes_theirs_and_save_a_copy_asks_the_picker() {
+    let mut h = harness_with_file(Fake::with(LETTER, b"mine"), LETTER);
+    h.type_text("x");
+    h.app_mut().disk_mut().changed_by_someone_else(LETTER, b"theirs");
+    h.shortcut(ctrl('s'));
+    h.click_on("Reload");
+    assert_eq!(text(&h), "theirs");
+    assert!(!h.app().content().is_modified());
+
+    h.type_text("y");
+    h.app_mut().disk_mut().changed_by_someone_else(LETTER, b"theirs again");
+    h.shortcut(ctrl('s'));
+    h.click_on("Save a copy…");
+    let asked = h.app().disk().asked.last().map(|a| a.2.clone());
+    assert_eq!(asked, Some(Pick::Save { name: "letter.txt".into() }));
+    assert_eq!(h.app().disk().files[LETTER], b"theirs again", "theirs is untouched");
+}
+
+#[test]
+fn cancel_leaves_everything_as_it_was() {
+    let mut h = harness_with_file(Fake::with(LETTER, b"mine"), LETTER);
+    h.type_text("x");
+    h.app_mut().disk_mut().changed_by_someone_else(LETTER, b"theirs");
+    h.shortcut(ctrl('s'));
+    h.click_on("Cancel");
+    assert!(h.dialog().is_none());
+    assert_eq!(text(&h), "xmine");
+    assert!(h.app().content().is_modified());
+    assert_eq!(h.app().disk().files[LETTER], b"theirs");
+}
+
+#[test]
+fn a_file_changed_underneath_reloads_or_says_so() {
+    // With nothing unsaved, the new version is simply shown.
+    let mut h = harness_with_file(Fake::with(LETTER, b"one"), LETTER);
+    h.app_mut().disk_mut().changed_by_someone_else(LETTER, b"two");
+    signal_changed(&mut h);
+    assert_eq!(text(&h), "two");
+    assert!(h.app().status().contains("changed by something else: reloaded"));
+    // With unsaved changes, nothing is lost: the user is told, and the save will ask.
+    h.type_text("!");
+    h.app_mut().disk_mut().changed_by_someone_else(LETTER, b"three");
+    signal_changed(&mut h);
+    assert_eq!(text(&h), "!two");
+    assert!(h.app().status().contains("changed by something else"));
+    h.shortcut(ctrl('s'));
+    assert!(dialog_text(&h).is_some_and(|w| w.contains("changed by something else")));
+}
+
+#[test]
+fn notepads_own_save_is_not_news() {
+    let mut h = harness_with_file(Fake::with(LETTER, b"one"), LETTER);
+    h.type_text("x");
+    h.shortcut(ctrl('s'));
+    h.type_text("y");
+    // The signal for Notepad's own save arrives after more typing: nothing is reloaded.
+    signal_changed(&mut h);
+    assert_eq!(text(&h), "xyone");
+    assert!(!h.app().status().contains("changed"));
 }
