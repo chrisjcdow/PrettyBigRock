@@ -48,8 +48,10 @@ and Harriet's visits, the stages in order with who builds each, and the release.
 5. **The review that tries to break our cryptography** (Q14) is a stage of its own (stage 8b),
    and so is the **review of everything that hands out capabilities** (as in M7): the network
    grants, screenshots, the update service, `ENTROPY` and `CLOCK`.
-6. **Roxy visits four times, Harriet twice** (section 4): link up; an address; a real website;
-   the release candidate. Harriet tries Secure Boot and the image writer's Windows window.
+6. **Roxy visits four times** (section 4): link up; an address; a real website; the release
+   candidate, on a network of its own. **Harriet's two visits are optional** and never hold up
+   a release: Secure Boot is tested in QEMU with OVMF, and the writer on GitHub's Windows
+   runner; any spare PC with Secure Boot can do the real-hardware check instead.
 7. **The order** (section 5): notes, log levels, fuzzing, files that change, random numbers and
    the first cryptography, pictures, time zones, network devices, the stack, TLS and HTTP,
    releases people can trust, clocks for other worlds, then the soak test, reviews and release.
@@ -124,8 +126,18 @@ Section 3 of the key decisions' table, plus:
 | Roxy 2 | 7 | Start, then `net`, `ping` the router, `lookup` a name, `date` | An address from his router, IPv6 on the local network, the clock from NTP |
 | Roxy 3 | 8 | `fetch` three real websites; Print Screen; Paint; the wallpaper | M8's "done when", on real hardware and the real internet |
 | Roxy 4 | 11 | The release candidate, written with the image writer; an update installed from a stick, then one that fails and falls back; the 24-hour soak | The release as people will get it |
-| Harriet 1 | 9 | Add a Secure Boot key made for this test alone to the firmware's list (never the published test key), start the stick, then remove the key | The firmware accepts our signed loader |
-| Harriet 2 | 9 | The image writer's window | It lists only removable drives, writes, checks, and the stick starts on Roxy |
+| Harriet 1 (optional) | 9 | Add a Secure Boot key made for this test alone to the firmware's list (never the published test key), start the stick, then remove the key | The firmware accepts our signed loader |
+| Harriet 2 (optional) | 9 | The image writer's window | It lists only removable drives, writes, checks, and the stick starts on Roxy |
+
+**Roxy's network**: Roxy is kept apart from Chris's other devices, on his router's guest network
+if it can put an Ethernet port on it, or behind a small travel router of its own. Separate
+internet access isn't needed: in M8 PrettyBigRock only makes outgoing connections.
+
+**Harriet**, if used, is Chris's everyday machine, so before any visit: BitLocker's recovery
+key is at hand, or BitLocker is suspended until the test is over (changing Secure Boot's keys
+makes Windows ask for it); only the stick being written is plugged in; and the firmware's
+"restore factory keys" is known. PrettyBigRock has no NVMe driver, so Harriet's own disk is
+invisible to it.
 
 **Never enroll the published test key in a real machine's firmware**: its private half is in
 the repository, so anyone could sign something that machine would then trust. QEMU's
@@ -153,7 +165,7 @@ commits pushed to `m8`, notes, STATUS, DEVLOG and ROADMAP up to date, and a repo
 | 7 | **The stack** (note 0038): `lib/net` on the host and fuzzed, `services/net`, kernel 1.7, DHCP, IPv6, DNS, NTP, the network capability, `lib/socket`, the shell's commands; `testnet.py`. Roxy 2 | Opus |
 | 8a | **TLS and HTTP** (note 0039): the rest of `lib/crypto`, `lib/x509`, the root store, `lib/tls`, `lib/http`, `fetch`, NTS. Roxy 3 | Opus |
 | 8b | **The review that tries to break it** (Q14), round after round until one finds nothing new | Separate Opus sessions |
-| 9 | **Releases people can trust** (note 0042): reproducible builds, signing, two slots, the update service, Secure Boot, the image writer (command line, then window). Harriet 1 and 2 | Opus; the writer's window by Sonnet |
+| 9 | **Releases people can trust** (note 0042): reproducible builds, signing, two slots, the update service, Secure Boot, the image writer (command line, then window). Harriet 1 and 2 if Chris chooses | Opus; the writer's window by Sonnet |
 | 10 | **Clocks for other worlds** (note 0044), or at M9's start if M8 runs long | Opus; the catalogue's data checked by Sonnet against its sources |
 | 11 | **The soak test**, the capability review, README, ROADMAP, DESIGN.md, every M8 note marked built, the release. Roxy 4. Stress with 120 boots of each kind | Opus; Haiku summarises the soak and stress logs |
 
@@ -208,5 +220,6 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
 ## Changes
 
 - 8 December 2026: accepted by Chris from its key decisions. Corrected the same day: Harriet's
-  Secure Boot test uses a key of its own, never the published test key.
+  Secure Boot test uses a key of its own, never the published test key. Harriet's visits made
+  optional, with the precautions for them, and Roxy on a network of its own, at Chris's request.
 - 8 December 2026: first draft.
