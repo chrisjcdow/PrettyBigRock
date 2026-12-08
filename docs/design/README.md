@@ -49,6 +49,7 @@ written to be read cold.
 | [0035](0035-files-that-change.md) | Files that change: versions, refused overwrites, durability, and beyond one computer | Accepted |
 | [0036](0036-kernel-1.6-random-numbers.md) | Kernel interface 1.6: random numbers | Accepted |
 | [0037](0037-network-devices.md) | Network devices: `pbr.net`, virtio-net and the RTL8168 | Accepted |
+| [0038](0038-network-stack.md) | The network stack, and the network as a capability (kernel interface 1.7: setting the clock) | Draft |
 
 ## Writing a note
 

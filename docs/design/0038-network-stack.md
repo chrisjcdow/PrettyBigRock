@@ -1,0 +1,301 @@
+# 0038: The network stack, and the network as a capability
+
+Status: Draft · 8 December 2026 · Related: DESIGN.md sections 7.1, 8 and 9, notes 0008 (rings),
+0013 (the wall clock), 0017 (manifests and rules), 0025 (the permissions viewer), 0032 (the
+log), 0033 (built to last), 0034 (being told), 0036 (random numbers), 0037 (network devices),
+0039 (TLS and HTTP); `docs/m8-plan.md` (Q3, Q5, Q6, Q7); milestone M8
+
+## The problem
+
+Note 0037 moves frames to and from network cards. This note turns frames into what programs use:
+an address on the network, names looked up, connections to other computers, and the right time.
+It also decides what DESIGN.md section 7.1 promised: **the network is a capability**, so an app
+that wasn't given it can't send a single packet or look up a single name.
+
+It is the first part of PrettyBigRock that strangers talk to whenever they like. Every byte that
+arrives is hostile until it has been checked, at whatever rate it arrives, and a mistake here is
+reachable from the whole internet. So the protocols are written as a library with no I/O, which
+can be tested and fuzzed on the host at millions of packets a second, and the service around it
+is kept small.
+
+## Key decisions
+
+1. **One service, `services/net`, runs the whole stack**: every card, every address, every
+   connection. The protocols are a separate library, `lib/net`, which never touches a device, a
+   clock or a capability: it is given packets and the time, and answers with packets to send and
+   events. That makes it testable on the host, deterministic, and fuzzable as a whole.
+2. **Following the RFCs strictly** (section 2's table): every "must" kept; each "should" we
+   don't follow listed with the reason; anything malformed is dropped and counted, never
+   guessed at. Accepting broken input "to be helpful" is how most network attacks start
+   (RFC 9413).
+3. **IPv4 and IPv6 together.** IPv4 by DHCP; IPv6 by SLAAC (an address a machine makes for itself
+   from what the router announces), with addresses that don't reveal the card's hardware address
+   (RFC 7217) and changing temporary addresses for outgoing connections (RFC 8981). DHCPv6 only
+   when a network turns out to need it. Connections to a name try both, as browsers do (Happy
+   Eyeballs, RFC 8305).
+4. **Privacy by default.** The DHCP client sends nothing that identifies the machine or its user
+   (RFC 7844's anonymity profile: no host name, no user name).
+5. **The network as a capability, at three levels** (plan Q3): `network local` (the local
+   network only), `network internet` (anywhere), `network listen PORT` (accepting connections;
+   system apps only in M8). An app's manifest asks; the user's rules and the permissions viewer
+   show and can refuse it; taking it back closes every socket the app has.
+6. **Names are looked up by the service, never by apps.** An app asks for a name and gets
+   addresses; it can't send a DNS question of its own. One cache serves everyone, answers are
+   checked in one place, and an app with only `network local` can't smuggle data out through
+   DNS questions (it can look up only local names).
+7. **Each socket is a capability.** A TCP connection's data moves through two byte-stream rings
+   (note 0008) in memory **the app creates**, so its buffers come out of the app's own budget,
+   and a greedy app can't exhaust the service's memory. Everything the service keeps per app is
+   capped.
+8. **Floods are expected**: hash tables keyed with a secret (note 0036), SYN cookies when half-open
+   connections pile up (RFC 4987), fragments limited in number, size and time, caches with fixed
+   sizes, error messages rate-limited. A flood may slow the network; it can't stop the machine
+   or grow memory without bound.
+9. **The clock comes from NTP** (plan Q6), adjusted by the kernel smoothly through a new call
+   (kernel interface 1.7), stepping only when several servers agree. NTS, its authenticated form,
+   replaces it once TLS works (note 0039).
+10. **One thread to start**, an event loop, measured on Roxy at a gigabit; the connection table is
+    shaped so it can later be split across cores by a hash of the connection (M14).
+
+## The design
+
+### 1. The parts
+
+| Part | What it is |
+|------|-----------|
+| `lib/net` | The protocols: Ethernet, ARP, IPv4, IPv6, ICMP, ICMPv6 and neighbour discovery, MLD, UDP, TCP, DHCP, the DNS message format, NTP's. `no_std` with `alloc`, no I/O ("sans-I/O"): `Stack::receive(card, frame, now)`, `Stack::poll(now)`, and calls for sockets; each answers frames to send and events. Host-tested and fuzzed |
+| `services/net` | The service: opens each card's `pbr.net` (note 0037), runs `lib/net`, serves `pbr.network` and `pbr.socket`, and runs the DHCP client, the DNS resolver and cache, and the NTP client |
+| `lib/socket` | The app's side, on granite: connecting, the rings, reading and writing. M9's POSIX sockets are built on it |
+| `pbr.network`, `pbr.socket` | The interfaces (section 6) |
+
+The root program starts the network service after the device manager, and supervises it (note
+0018): if it crashes it is started again, the cards are opened again, the addresses are obtained
+again, and apps' sockets answer `Gone` (their connections are lost, as when a cable is pulled;
+apps reconnect).
+
+### 2. The protocols and their RFCs
+
+| Protocol | RFCs | Notes |
+|----------|------|-------|
+| Ethernet | IEEE 802.3, RFC 894, 2464 | Frames of type IPv4, ARP, IPv6; VLAN-tagged frames dropped (no VLANs in M8) |
+| ARP | 826, 5227 | The neighbour cache is limited (256 entries a card) and filled only for addresses we asked about; address conflict detection before using a DHCP address |
+| IPv4 | 791, 1122, 6864, 8900 | Fragments reassembled with limits (section 7); overlapping fragments drop the whole packet; no options accepted except as the RFCs require ignoring them; source routing never |
+| ICMP | 792, 1122, 1191, 4821, 4884 | Echo answered (rate-limited); errors raised to the socket they concern; path MTU discovery with RFC 4821's probing, since many networks drop ICMP |
+| IPv6 | 8200, 4291, 6724, 7217, 8981 | Extension headers: fragment, hop-by-hop (only to skip), destination options; routing header type 0 refused (RFC 5095); address selection by RFC 6724 |
+| ICMPv6, neighbour discovery | 4443, 4861, 4862, 5942, 8106, 3810 | SLAAC; duplicate address detection; router advertisements with RDNSS (DNS servers); MLDv2 for the multicast groups IPv6 needs (note 0037's `set_multicast`) |
+| UDP | 768, 8085 | Checksums always checked (IPv6 requires them; IPv4's zero checksum accepted as RFC 768 says) |
+| TCP | 9293, 7323, 2018, 6298, 5681, 6582, 9438, 6528, 5961, 4987, 6691 | Window scaling and timestamps; SACK; retransmission timers; CUBIC for congestion (NewReno as its fallback); sequence numbers from a keyed hash and the clock (RFC 6528, keyed from note 0036); RFC 5961's defences against forged resets; SYN cookies. ECN and RACK later |
+| DHCPv4 | 2131, 2132, 3442, 4361, 7844 | Leases renewed at T1 and T2; routes and DNS servers from options; the anonymity profile |
+| DNS | 1034, 1035, 3596, 5452, 6891, 7766, 2308, 8020, 9520 | Section 4 |
+| Happy Eyeballs | 8305 | Section 6 |
+| NTP | 5905, 4330 | Section 8; NTS (8915) with note 0039 |
+
+The table goes into `lib/net`'s README with, for each protocol, every "should" we don't do and why.
+
+### 3. Addresses and routes
+
+- **IPv4**: DHCP on every card whose link comes up (note 0037's `LINK`). Until a lease arrives,
+  only a link-local address (169.254.x.x, RFC 3927) after 10 seconds with no DHCP server, as
+  every system does, so two machines joined by a cable can still talk.
+- **IPv6**: a link-local address at once (from RFC 7217's stable method, keyed by a per-machine
+  secret kept in `/System/network/secret`, made from note 0036's generator on first start); then
+  addresses for each prefix routers announce, a stable one and a temporary one for outgoing
+  connections (RFC 8981), replaced daily.
+- **Routes** come from DHCP and router advertisements; the stack keeps a small routing table per
+  card and picks the source address by RFC 6724.
+- **Several cards** work at once, each with its own addresses and routes. A machine doesn't
+  forward packets between them (it isn't a router), and drops packets arriving on one card for
+  an address on another (the "strong host" model, RFC 1122 section 3.3.4.2), which closes a
+  class of attacks.
+- **Fixed addresses** for servers (M14) will be a settings file; M8 has only DHCP and SLAAC.
+
+### 4. Names (DNS)
+
+- **A stub resolver** in the service: it asks the DNS servers DHCP and router advertisements
+  named, over UDP, falling back to TCP when an answer is cut short (RFC 7766).
+- Every question gets a random ID and a random source port (RFC 5452, from note 0036); an answer
+  is accepted only from the server asked, to the port and ID used, for the question asked; any
+  records in it outside what was asked are ignored ("bailiwick" checks).
+- **The cache**: answers kept for their stated lifetime, at most a day; "no such name" kept as
+  RFC 2308 says; at most 4096 entries, the least recently used going first.
+- **Names an app may look up**: with `network internet`, any; with `network local` only, only
+  names that stay on the local network: `localhost`, and `.local` names once multicast DNS comes
+  (an open question). So a `local` app can't leak data out through DNS questions.
+- DNSSEC validation and encrypted DNS (DNS over TLS, RFC 7858, or HTTPS) are open questions for
+  after note 0039.
+
+### 5. The network as a capability
+
+The **network service hands out capabilities**, and the **sandbox manager decides who gets
+which**, as it does for files (note 0017):
+
+| Manifest key | What the app may do |
+|--------------|---------------------|
+| `network local` | Connect to, and send to, addresses on its machine's own networks: addresses on a card's own prefixes (from DHCP and router advertisements), link-local addresses, and the local multicast and broadcast addresses. Look up local names only (section 4) |
+| `network internet` | Connect to and send to any address; look up any name. Includes `local` |
+| `network listen PORT` | Accept connections, or receive datagrams, on that TCP or UDP port (one line each). System apps only in M8 |
+
+- The rules file (note 0017, section 5) gains `allow APP network local|internet`, `deny APP
+  network`, `allow APP listen PORT`. A system app's manifest is granted unless a rule denies it,
+  as for places.
+- The sandbox manager holds the network service's `pbr.network` endpoint and, for each app
+  launched, mints a capability badged with the app's grant (note 0013's watched badges). The
+  service enforces the grant on every `connect`, `send`, `resolve` and `listen`; the app can't
+  widen it.
+- **Loopback** (127.0.0.1, `::1`) counts as `local`. Since only system apps may listen, an app can
+  reach no other app over loopback: apps still don't talk to each other unless connected
+  (DESIGN.md section 7.1).
+- **Taking it back** (the permissions viewer's revoke, or the app ending): the badge is revoked,
+  the service is told (a watched badge) and closes every socket made through it, at once.
+- **The permissions viewer** shows each app's network level, and how many connections it has
+  open; **`pbr.sysinfo`** gains the addresses, routes and DNS servers.
+- **Coming later on the same capability**: narrower grants ("only api.example.com"), a per-app
+  record of where it connected, and asking the user the first time an app wants the internet.
+- **M8's built-in apps**: only the shell (for `fetch`, `ping`, `net`) has `network internet`. No
+  other app is given the network.
+
+### 6. The interfaces
+
+`pbr.network` is what an app holds; every socket it opens is a `pbr.socket` capability of its
+own, which can be passed to another program like any capability.
+
+```
+interface pbr.network version 1;
+
+/// Addresses for a name: IPv6 and IPv4, in the order RFC 6724 prefers.
+@1 fn resolve(name: string<253>) -> (addresses: list<Address, 16>) error NetworkError;
+/// A TCP connection to `host` (a name or an address in text) on `port`. Tries every address
+/// as Happy Eyeballs says, within `timeout_ms`. The app gives the memory for the two rings
+/// (section 6.1).
+@2 fn connect(host: string<253>, port: u16, timeout_ms: u32, rings: handle<memory>)
+    -> (socket: handle<pbr.socket>, remote: Address) error NetworkError;
+/// A UDP socket, bound to `port` (0: any free port).
+@3 fn udp(port: u16) -> (socket: handle<pbr.socket>) error NetworkError;
+/// Accepting TCP connections on `port` (needs `listen` for it).
+@4 fn listen(port: u16) -> (socket: handle<pbr.socket>) error NetworkError;
+/// An echo request ("ping"); answers the round-trip time.
+@5 fn ping(address: Address, timeout_ms: u32) -> (nanoseconds: u64) error NetworkError;
+/// What this capability allows, for the app to explain itself.
+@6 fn grant() -> (level: Level, ports: list<u16, 16>);
+```
+
+`pbr.socket` covers the rest: for TCP, `rings` (the doorbell), `shutdown` (no more to send),
+`state` and the remote and local addresses; for UDP, `send_to(address, port, data)` and
+`receive` (a datagram up to 65,507 bytes, with whom from) as messages in M8 (a ring of datagrams
+when something needs the speed); for a listening socket, `accept` (a new `pbr.socket` and a
+doorbell for when one is waiting). `NetworkError` names what went wrong in terms a person can
+be told: `NotAllowed` (the grant), `NoNetwork` (no address yet), `NameNotFound`, `Refused`,
+`TimedOut`, `Unreachable`, `Reset`, `Gone`, `PortInUse`, `TooMany`.
+
+**6.1 TCP's rings.** The app creates one memory object (64 KiB to 4 MiB, a power of two) and gives
+it with `connect` or `accept`; the service maps it. It holds two byte-stream rings (note 0008,
+kind 1): what the app sends, and what it receives, each half the memory. The app writes into its
+send ring and rings the doorbell; the service sends as the window allows. Received data in order
+goes into the receive ring; the window the service advertises to the other end is exactly the
+free space in that ring, so a slow app slows the sender, and nothing piles up in the service.
+Both sides check the other's indexes (note 0008's rules); a broken ring closes the connection.
+
+### 7. Limits
+
+| What | Limit |
+|------|-------|
+| Sockets per app | 256 (all of an app's capabilities together) |
+| Connections in all | 16,384 in M8 |
+| Half-open TCP connections | 1024; beyond that, SYN cookies (no state kept until the handshake completes) |
+| Fragments being reassembled | 64 packets, 256 KiB in all, 30 seconds each (RFC 8900's advice) |
+| Neighbour caches | 256 entries a card, entries only for addresses we asked about |
+| DNS cache | 4096 entries |
+| ICMP errors sent | 10 a second, then dropped (RFC 1812's token bucket, also for IPv6's 4443) |
+| Router advertisements | 16 prefixes and 8 routers a card; more are ignored |
+
+Every hash table is keyed with a secret from note 0036, made at the service's start, so nobody can
+choose packets that land in one bucket. Each limit reached is logged once, at `warning`, and
+counted in `pbr.sysinfo`.
+
+### 8. The clock (kernel interface 1.7)
+
+- **The kernel's wall clock** (note 0013) is the system data page's start time plus the monotonic
+  clock. Kernel interface **1.7** adds **call 5, `clock_adjust(machine h, offset_ns, step)`**,
+  needing a new right, **`CLOCK`** (bit 10), on the machine object, which the root program gives
+  only the network service, at a new start-up role, 16 (`CLOCK`).
+  - With `step` false the kernel **slews**: it moves the start time by at most 500 microseconds a
+    second (NTP's own limit), so the clock never goes backwards and never jumps; with `step` true
+    it moves it at once and signals the clock-change notification below.
+  - A **clock-change notification**: programs that show or depend on the time (the taskbar clock,
+    note 0034's watchers) are told when it steps, instead of finding out.
+- **The NTP client** asks four servers (those DHCP names, else `pool.ntp.org`'s) at start and
+  then every 17 minutes or so (backing off as NTP does), with RFC 5905's filtering of each server's
+  answers. An offset under 128 ms is slewed; a larger one is stepped only when at least three
+  servers agree to within 100 ms, and only forward or back by what they agree, so a single liar
+  can't move the clock. At first start, with a battery clock years wrong, three agreeing servers
+  are enough to step it any distance.
+- **Writing the time back to the battery clock** (so the next start begins right) is the ACPI
+  service's (the RTC is described in ACPI): an open question for when it matters; the battery
+  clock is usually within seconds.
+- **NTS** (RFC 8915): note 0039. Once it works, servers that offer it are preferred, and the clock
+  is stepped on NTS answers alone.
+
+### 9. One thread, for now
+
+The service runs one event loop: doorbells from cards, from app rings and from timers wake it; it
+handles everything ready and sleeps. At a gigabit that is about 80,000 frames a second, a few
+microseconds each, which one core manages. Measured on Roxy in stage 7 (a large download from
+Impala; the throughput and the service's processor time recorded in DEVLOG). If one core isn't
+enough, connections are split across threads by a hash of their addresses and ports; the
+connection table is built for that from the start.
+
+### 10. Commands in the shell
+
+`net` (addresses, routes, DNS servers, cards and links), `ping HOST`, `lookup NAME`, and
+`fetch URL` once note 0039's HTTP exists (until then, `fetch` makes a plain TCP connection and
+sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server).
+
+## Testing
+
+- **`lib/net` on the host**: each protocol against its RFC's examples; two stacks joined by a
+  simulated wire that loses, reorders, duplicates and delays packets, transferring megabytes over
+  TCP correctly; recorded packets from real networks (QEMU's and, later, Roxy's, captured with
+  `tcpdump` on Impala); every limit in section 7 reached and held.
+- **Fuzzing** (note 0033): one target for each parser, and one that feeds whole sequences of
+  frames to a `Stack`, checking invariants (memory within limits, no panics, timers finite).
+- **Cross-checks**: a Python test program on the host, building its packets by hand with only
+  Python's standard library (no outside packages, as for every tool), talks to `lib/net` through
+  a simulated wire, and to the real system through QEMU's socket network (note 0043).
+- **The self-test boot**: DHCP gives 10.0.2.15 from QEMU; `resolve` of the host's test name;
+  a TCP connection to the test runner's server on `10.0.2.2`; an app without `network` is
+  refused; revoking the grant closes its sockets; the service crashed and restarted while a
+  connection is open, which then answers `Gone`.
+- **Hostile traffic** (note 0043): a second card joined to a Python program that sends floods,
+  bad checksums, overlapping fragments, out-of-window segments, forged resets and router
+  advertisements; the system stays up, answers correctly, and its memory stays level.
+- **The clock**: a fake NTP server in the tests that lies, in every way section 8 must resist.
+- **Roxy** (stage 7's visit): an address from Chris's router, DNS through it, a connection out,
+  `ping` from Harriet answered, the clock set by NTP, and the download measured.
+
+## Alternatives considered
+
+- **The stack in each app** (as unikernels do): no central place to share addresses and ports or
+  enforce the grant.
+- **A service per protocol** (IP, TCP and UDP as separate programs): more isolation in theory, but
+  every packet would cross several programs, and a bug in TCP is just as reachable from outside
+  either way. The protocols are one library; the service is the boundary.
+- **A borrowed stack** (smoltcp, lwIP): D13, and neither is built for strict RFC conformance with
+  our capability model.
+- **Raw sockets** for ping and tools: a capability to send any packet is a capability to forge
+  any address; `ping` is a call of its own instead.
+- **Apps doing their own DNS**: decision 6.
+- **Kernel-level packet filtering** (a firewall): with nothing listening unless granted, there is
+  nothing for a firewall to protect in M8; rules for servers come with M14.
+
+## Open questions
+
+- Multicast DNS and service discovery (`.local` names, printers, M12's printing).
+- DNSSEC validation; DNS over TLS or HTTPS as a choice (after note 0039).
+- DHCPv6, if a network needs it.
+- Fixed addresses and firewall rules for servers (M14).
+- Writing the time back to the battery clock.
+- Several threads, by connection (section 9), if Roxy's measurement says so.
+
+## Changes
+
+- 8 December 2026: first draft.
