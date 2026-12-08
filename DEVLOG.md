@@ -1802,3 +1802,8 @@ Chris then asked whether recent AI progress in cryptanalysis should change the p
 makes TLS's key exchange hybrid post-quantum from the start, signs releases with Ed25519 and
 SLH-DSA together, makes algorithms replaceable, uses the highest standard levels for our own
 long-lived keys, and adds a stage whose only job is to break our cryptography. Chris agreed.
+
+Notes 0037 (network devices, the RTL8168E with its link retried and logged), 0038 (the stack,
+the network as a capability, kernel 1.7's clock adjustment), 0039 (cryptography, TLS 1.3 and
+HTTP) and 0040 (PNG and JPEG, screenshots on Print Screen only, the photo wallpaper cropped
+around a focal point) drafted and accepted from their key decisions.

@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 7 December 2026 (session after the release): **M8 has started on branch `m8`.**
+Updated 8 December 2026 (session after the release): **M8 has started on branch `m8`.**
 `docs/m8-plan.md` is agreed by Chris: notes 0036 (kernel 1.6, random numbers), 0037 (`pbr.net`,
 virtio-net, the RTL8168), 0038 (the stack and the network as a capability), 0039 (cryptography,
 TLS 1.3, HTTP), 0040 (PNG, JPEG, screenshots, wallpapers), 0041 (time zones, MIME types), 0042
@@ -15,7 +15,7 @@ Realtek's `r8168`. Roxy has no global IPv6. Fuzzing with `cargo fuzz` is allowed
 in its own `fuzz/` workspace (plan Q2). Plan Q14 (Chris, after asking about AI and
 encryption): hybrid post-quantum TLS (X25519MLKEM768), releases signed with Ed25519 and SLH-DSA,
 algorithms replaceable, 256-bit keys, and a review stage that tries to break our cryptography.
-**Note 0036 (random numbers) is accepted.** **Next**: draft notes 0037 onwards; meanwhile stage 0,
+**Notes 0036 to 0040 are accepted.** **Next**: draft notes 0041 to 0043; meanwhile stage 0,
 log levels (note 0032, section 2).
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on

@@ -1,6 +1,6 @@
 # 0040: Pictures: PNG, JPEG, screenshots and photo wallpapers
 
-Status: Draft · 8 December 2026 · Related: notes 0017 (manifests and rules), 0022 (the display
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: notes 0017 (manifests and rules), 0022 (the display
 server; its security table), 0023 (drawing and the reference pictures), 0024 (the session's
 desktop and settings; Changes: Table Mountain at dusk kept), 0026 (Paint), 0033 (fuzzing), 0041
 (kinds of file); `docs/m8-plan.md` (Q9); milestone M8
@@ -217,4 +217,5 @@ Note 0026's Paint changes (recorded there under Changes when built):
 
 ## Changes
 
+- 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.
