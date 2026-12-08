@@ -1,6 +1,6 @@
 # 0039: Cryptography, TLS 1.3 and HTTP
 
-Status: Draft · 8 December 2026 · Related: DESIGN.md sections 14 and 16 (Q5, which this
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: DESIGN.md sections 14 and 16 (Q5, which this
 settles), notes 0002 (coding rules), 0033 (built to last), 0036 (random numbers), 0038 (the
 network stack), 0042 (signing and updates); `docs/m8-plan.md` (Q4, Q6, Q14); milestone M8
 
@@ -208,4 +208,5 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.
