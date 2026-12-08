@@ -33,6 +33,7 @@ pbr-fs = { path = "../lib/fs" }
 pbr-granite = { path = "../lib/granite" }
 pbr-hid = { path = "../lib/hid" }
 pbr-interfaces = { path = "../lib/interfaces" }
+pbr-jpeg = { path = "../lib/jpeg" }
 pbr-keymap = { path = "../lib/keymap" }
 pbr-logring = { path = "../lib/logring" }
 pbr-manifest = { path = "../lib/manifest" }
@@ -107,6 +108,13 @@ bench = false
 [[bin]]
 name = "interfaces"
 path = "fuzz_targets/interfaces.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg"
+path = "fuzz_targets/jpeg.rs"
 test = false
 doc = false
 bench = false

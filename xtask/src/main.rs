@@ -258,6 +258,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-granite",
     "pbr-interface-compiler",
     "pbr-interfaces",
+    "pbr-jpeg",
     "pbr-keymap",
     "pbr-logring",
     "pbr-manifest",

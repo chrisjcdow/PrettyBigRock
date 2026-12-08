@@ -61,6 +61,7 @@ members = [
     "lib/granite",
     "lib/interface-compiler",
     "lib/interfaces",
+    "lib/jpeg",
     "lib/keymap",
     "lib/logring",
     "lib/manifest",
@@ -146,6 +147,10 @@ opt-level = 2
 # Cryptography too: SLH-DSA builds millions of hashes to sign, and the kernel's random
 # generator runs ChaCha20 on every request.
 [profile.dev.package.pbr-crypto]
+opt-level = 2
+
+# JPEG decoding runs a transform on every block of a 4000 by 2252 photo in the host tests.
+[profile.dev.package.pbr-jpeg]
 opt-level = 2
 
 # Sandstone builds, lays out and compares every window's view after each event, and its text
