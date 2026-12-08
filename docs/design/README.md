@@ -53,6 +53,7 @@ written to be read cold.
 | [0039](0039-cryptography-tls-http.md) | Cryptography, TLS 1.3 and HTTP | Accepted |
 | [0040](0040-pictures-screenshots-wallpapers.md) | Pictures: PNG, JPEG, screenshots and photo wallpapers | Accepted |
 | [0041](0041-time-zones-and-kinds-of-file.md) | Time zones by place, and kinds of file | Accepted |
+| [0042](0042-releases-people-can-trust.md) | Releases people can trust: reproducible builds, signing, updates that fall back, Secure Boot and the image writer | Draft |
 
 ## Writing a note
 

@@ -1,0 +1,326 @@
+# 0042: Releases people can trust: reproducible builds, signing, updates that fall back, Secure Boot and the image writer
+
+Status: Draft · 8 December 2026 · Related: notes 0004 (the loaders and the boot disk), 0017
+(users; administrators), 0027 (microcode on the boot partition), 0031 (the stick image; two
+sticks from one image, section 2), 0033 (built to last, section 3), 0036 (random numbers), 0039
+(`lib/crypto`: Ed25519, SLH-DSA, SHA-2, RSA); `docs/m8-plan.md` Q8, Q10, Q11, Q12 and Q14;
+milestone M8
+
+## The problem
+
+Today a PrettyBigRock release is a set of images on GitHub with a `SHA256SUMS` file beside
+them. That tells you the download wasn't damaged on the way, but not that it is what Chris
+meant to publish: anyone who could change the images (on GitHub, on the way, or on the machine
+that built them) could change the sums too. Once installed, nothing checks the system again,
+and there is no way to update it except writing a new stick; and an update that went wrong
+would leave a machine that doesn't start.
+
+Note 0033 (section 3) settled what M8 must give: builds anyone can reproduce, signed releases
+and updates checked before use, and updates that fall back by themselves. Plan Q8 settled who
+holds the keys (Chris, offline) and Secure Boot with our own key; Q10 that M8 installs updates
+from a file; Q11 the image writer; Q14 that releases are signed with both Ed25519 and SLH-DSA,
+in formats that name their algorithms and let keys be replaced.
+
+## Key decisions
+
+1. **Builds are reproducible, and checked**: the same commit built anywhere gives the same
+   bytes. A CI job builds twice, in different folders, as different users, on different dates,
+   and fails if any output differs. Before signing, Chris builds the release on Impala and it
+   must equal CI's build byte for byte; only then is it signed. So nobody has to trust GitHub's
+   machines, or Impala.
+2. **What is signed is a release manifest**: a short text file naming the version, a security
+   number (decision 6), and every file with its size and SHA-512. Signatures sign the manifest;
+   files are checked against it. One format serves releases, updates and the boot-time check.
+3. **Every manifest carries two signatures, Ed25519 and SLH-DSA-SHAKE-256s, and both must be
+   good** (Q14). Each names its algorithm and key, so either can be replaced later without a
+   new format. If someone breaks one algorithm, quantum computer or not, the other still holds.
+4. **Two kinds of key, as the update framework TUF (designed for Python's package index) does**:
+   - **release keys** (an Ed25519 key and an SLH-DSA key) sign releases. They live on a USB
+     stick, encrypted with a passphrase, kept apart and plugged into Impala only to sign;
+   - **root keys** sign only the list of trusted release keys. They are kept on paper (they are
+     128 bytes or less) in two safe places, and used only to replace a lost or stolen release
+     key, by an update that carries the new list.
+5. **The loaders check the system on every start** (verified boot): the slot's manifest, both
+   signatures, and every file's SHA-512, before the kernel runs (about 0.1 s on Roxy). A slot
+   that fails isn't started; the other slot is tried; if both fail the screen says so and
+   nothing unverified runs.
+6. **Updates that fall back, in two slots**: the boot partition holds two complete systems, A
+   and B. An update is written to the slot not in use, then tried **once**: the loader marks
+   the try used *before* starting it, so a crash, hang or power cut starts the old slot next
+   time by itself. The new slot becomes the one in use only after a **good start**: the login
+   screen drawn and every service running for 60 seconds without a restart. Updates never go
+   backwards: one whose security number is lower than the installed one's is refused.
+7. **Updates are installed from a file in M8** (Q10): `update FILE` in the shell, for
+   administrators only, through a new **update service**, the one program allowed to write the
+   boot partition. Downloading them waits for M9's start.
+8. **A new version must leave the previous one able to start**: it may not change anything on
+   disk that the previous version can't read until its own start has been good. A format
+   change that can't be undone also raises the security number, so the system never falls back
+   past it.
+9. **Secure Boot with our own key** (Q8): the release loaders carry a signature from a
+   PrettyBigRock key that the user adds to their firmware once (instructions in the release),
+   beside Microsoft's, so Windows still starts. The firmware checks the loader; the loader
+   checks everything after it (decision 5). It is tried on Harriet, and in CI with OVMF's
+   Secure Boot firmware.
+10. **The image writer** (`tools/writer`), one Rust program for Linux and Windows with no
+    outside crates (Q11):
+    - it lists only removable drives, and refuses the disk the computer started from;
+    - it checks the release's signatures and the image's SHA-512 before touching the drive;
+    - it writes the partition table last, so a stick pulled out halfway is clearly empty
+      rather than half a system;
+    - it reads the whole drive back and compares it;
+    - it gives each stick its own disk and partition IDs, so two sticks written from one image
+      can be told apart, and note 0031's "two disks look like the one PrettyBigRock started
+      from" no longer happens with sticks it wrote.
+
+    The command line comes first, then a Windows window, both within M8.
+11. **Anyone can still run their own build** (GPLv3, and our own principles): images built
+    from the repository trust the **test keys** kept in `keys/test/` (their private halves
+    published on purpose) and say "development build" in the report and the About box. Release
+    images trust only the release keys, so a development image can't pass as a release.
+    Someone who builds their own system can sign it with their own keys and enroll their own
+    Secure Boot key.
+
+## The design
+
+### 1. Reproducible builds
+
+What already holds: the pinned toolchain (`rust-toolchain.toml`), `--remap-path-prefix` for
+the checkout and Cargo's folder (`repeatable_flags` in `xtask/src/main.rs`), GUIDs made from
+the version (`image::version_guid`), and no outside crates. What M8 adds:
+
+- **No time from the clock**: every date written into an output (FAT's file times, the archive,
+  the report's build date) comes from the commit's own date (`SOURCE_DATE_EPOCH`, the common
+  convention, which `xtask` sets from `git log -1 --format=%ct`).
+- **No order from the file system or a hash map**: archives, the ESP and every list in an
+  output are sorted by name; a check in `cargo xtask check` forbids `HashMap` and `HashSet` in
+  `xtask` (their order changes from run to run), allowing only `BTreeMap` and `BTreeSet`.
+- **Nothing from the machine**: no user names, host names, `$HOME` or number of cores in any
+  output (Cargo's `codegen-units` is fixed in the release profile so parallelism can't change
+  the code).
+- **The check**: a CI job (`reproduce`) builds the release images and the writer twice: once in
+  `/tmp/a` as the runner, once in `/tmp/b/deeper` as another user, with another `TZ`, `umask`,
+  `LANG` and a date a day later, then compares every output. `cargo xtask compare A B` names the
+  first differing file and offset, and for an ELF file the section, so a difference is quick to
+  find.
+- **What stays trusted**: the Rust toolchain itself (downloaded from rust-lang.org, checked by
+  `rustup`'s own signatures). Building it from source ("bootstrapping") is beyond M8.
+
+### 2. The release manifest and signature files
+
+`prettybigrock-2.0.0-beta.1.manifest`, plain text, one item per line:
+
+```text
+pbr-manifest 1
+product PrettyBigRock
+version 2.0.0-beta.1
+security 1
+date 2026-12-20
+keys 1
+file sha512 3f9a…e1 25165824 PBR/x86_64/kernel.elf
+file sha512 …       10223616 PBR/x86_64/startup.arc
+…
+```
+
+- `security` is the security number (decision 6); `keys` is the version of the trusted key list
+  it expects (section 4).
+- The signatures are in `….manifest.sig`, one per line, each naming its algorithm and key:
+
+  ```text
+  ed25519 9c4e1a7b2d0f3e68 <base64 signature>
+  slh-dsa-shake-256s 51d07c9a3be2f416 <base64 signature, about 40 KB>
+  ```
+
+  A key's ID is the first 8 bytes of SHA-512 of its public key, in hex. Both lines are checked;
+  the manifest is accepted only if at least one good signature of **each** algorithm the
+  policy requires (today both) comes from a key in the trusted list. Unknown algorithms are
+  skipped, so a later release can add a third.
+- The same manifest format describes a release's downloads (the images, the writer, the update
+  file) and a slot's contents (section 5): each slot holds the manifest of the update that
+  wrote it.
+- The parser is strict (one space between fields, known keywords, sizes and hashes exact), is
+  fuzzed, and refuses anything over 64 KiB.
+
+### 3. Signing
+
+- **`cargo xtask sign`** (in `xtask`, using `lib/crypto`): takes the manifest and the key stick's
+  folder, asks for the passphrase, and writes the `.sig` file; it also makes the Secure Boot
+  signatures (section 7). It never writes a key anywhere but the stick.
+- **The key files** are encrypted with a key made from the passphrase by **Argon2id** (RFC 9106;
+  added to `lib/crypto`, with RFC 9106's test vectors), which makes guessing slow even for an
+  attacker with many machines, and sealed with ChaCha20-Poly1305. A second stick holds a copy.
+- **`cargo xtask keys new`** makes the keys from `random` (note 0036), on the signing machine,
+  prints the root keys as words to copy onto paper, with a check digit per line, and reads them
+  back to make sure the copy is right.
+- **Signing SLH-DSA-SHAKE-256s is slow** (several seconds a signature) and its signatures are
+  about 29 KB: fine for a release made a few times a year, which is why it suits a release key
+  and not a TLS handshake.
+
+### 4. The trusted key list
+
+Built into the loaders, the update service and the writer: a small list, itself in the manifest
+style, with its own version number:
+
+```text
+pbr-keys 1
+version 1
+release ed25519 9c4e1a7b2d0f3e68 <public key>
+release slh-dsa-shake-256s 51d07c9a3be2f416 <public key>
+root ed25519 … <public key>
+root slh-dsa-shake-256s … <public key>
+```
+
+An update can carry a new list (to add a key, or remove a lost one), signed by **both root
+keys**; the update service and the loader accept it only if its version is higher, and then
+use it. Release images built in CI have `keys/release/keys.txt` built in; everything else has
+`keys/test/keys.txt` (decision 11).
+
+### 5. The boot partition: two slots
+
+- The EFI system partition becomes:
+
+  ```text
+  EFI/BOOT/BOOTX64.EFI, BOOTAA64.EFI     the loaders (shared, see below)
+  PBR/A/manifest, manifest.sig           slot A: a whole system
+  PBR/A/x86_64/kernel.elf, startup.arc
+  PBR/A/aarch64/…, PBR/A/microcode/…
+  PBR/B/…                                slot B, the same
+  PBR/cmdline.txt
+  ```
+
+  The BIOS boot partition holds the BIOS loader and two payloads, A and B, at fixed offsets.
+- **Sizes**: a slot is about 25 MiB today and will grow (the photo, the roots, the time zones),
+  so new images get a **256 MiB** EFI system partition (from 96) and a **128 MiB** BIOS boot
+  partition (from 64). Sticks written by `2.0.0-alpha.2` and before can't take updates: they are
+  written again with the writer, once.
+- **The boot state** is one sector, kept twice at the start of the BIOS boot partition (raw
+  sectors, so both loaders can read and write it the same way, through the firmware's disk
+  calls: UEFI's Block I/O, the BIOS's `int 13h` extended write). It holds: the slot in use, the
+  slot to try (or none), whether its try has been used, and a counter and CRC-32 per copy; the
+  newer good copy wins, and they are written alternately, so a power cut during a write leaves
+  the other.
+- **Starting**: the loader reads the state. If a slot is waiting to be tried and its try is
+  unused, it marks the try used, writes the state, checks that slot (decision 5) and starts it.
+  Otherwise it starts the slot in use. If the slot it chose fails its check, it starts the
+  other, and the report says why.
+- **A good start**: the root program, which supervises everything (note 0018), tells the update
+  service once the login screen is drawn and no service has restarted for 60 seconds; the
+  update service writes the state with the new slot in use. The kernel's report and the log
+  say which slot started and whether it was a try.
+- **The loaders are shared by both slots**: updating a loader can't fall back, so an update
+  replaces them only when it must, writing the new loader beside the old and renaming
+  (FAT has no atomic rename, so the update service writes `BOOTX64.NEW`, checks it, then
+  replaces `BOOTX64.EFI`, and the loader on the stick is never a half-written file). Loader
+  updates are rare and said so in the release notes.
+
+### 6. The update service and `update FILE`
+
+- **An update file** (`prettybigrock-2.0.0-beta.2.pbu`) is an archive (`lib/archive`'s format)
+  holding a release manifest, its signatures, an optional new key list, and the slot's files.
+- **`services/update`** holds the only capability to the boot partition's sectors, given at
+  start by the root program (a new start-up role). It serves `pbr.update`:
+  `install(file)`, `status()` and `good()` (the last only for the root program). `install`:
+  1. reads the update's manifest and signatures, checks them and the security number;
+  2. writes every file to the slot not in use, checking each against the manifest as it goes;
+  3. reads them all back and checks them again;
+  4. writes the boot state: "try this slot once";
+  5. answers "installed; restart to start 2.0.0-beta.2".
+  Anything that fails leaves the state as it was, so the slot in use is never touched.
+- **The shell's `update FILE`** calls it; only administrators (note 0017) are given `pbr.update`
+  by the users service. A window for it, and downloading, come with M9.
+
+### 7. Secure Boot
+
+- **The key**: an RSA-2048 key and a self-signed certificate, "PrettyBigRock Secure Boot".
+  RSA-2048 with SHA-256 is what every PC firmware's Secure Boot can check (Microsoft's own keys
+  are the same), so here our 256-bit and post-quantum rule (Q14) yields to the firmware; the
+  loader's own checks (decision 5) are the strong layer. `lib/crypto` gains RSA signing,
+  used only by `xtask`.
+- **Signing a loader** is an Authenticode signature (Microsoft's format for signed `.EFI` and
+  `.exe` files: a PKCS #7 structure over a special hash of the file) added to the PE file, by
+  our own code in `xtask`, checked against `sbverify` (from `sbsigntool`) on Impala.
+- **Reproducible and signed**: the signed loader is the reproducible loader plus the signature,
+  and the release publishes the signature on its own, so anyone can build the loader, attach
+  the published signature, and get the released file exactly.
+- **Enrolling**: the release includes `PrettyBigRock-SecureBoot.cer` (also on the stick's EFI
+  partition). The instructions say how to add it to the firmware's allowed list ("db") from its
+  setup screen, keeping Microsoft's keys. A machine with Secure Boot off starts us as now.
+- **Tested** in CI by a fifth x86-64 configuration with OVMF's Secure Boot firmware and our
+  certificate enrolled, which must start, and the same with the loader's signature broken,
+  which must be refused by the firmware. Harriet tries it for real.
+
+### 8. The image writer
+
+- **`tools/writer`**, built for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` (the
+  latter in CI on GitHub's Windows runner, since cross-linking needs a MinGW linker Impala
+  doesn't have). Only `std`; on Windows the calls `std` lacks (listing physical drives, their
+  bus type, locking and dismounting their volumes) are declared by hand, as Q11 expects.
+- **Command line**: `writer` lists removable drives (number, size, maker and model); `writer
+  IMAGE N` shows what will be lost ("SanDisk Ultra 32 GB, with partitions FILES and EFI") and
+  asks the user to type `yes`. `IMAGE` may be the release's `.img` or its `.zip` (read with
+  `lib/deflate`, note 0040), with the `.manifest` and `.sig` beside it.
+- **Which drives**: on Linux, `/sys/block/*` with `removable` set or on the USB bus, not mounted
+  (else it says which folder to unmount), and never the disk holding `/`. On Windows, drives
+  whose bus type is USB or SD, never the system disk; their volumes are locked and dismounted
+  before writing. Both need administrator rights, and say so plainly when they lack them.
+- **Writing**: everything except the first and last MiB (the partition tables), then the last
+  MiB, then the first, then a flush; then the drive is read back past the system's cache
+  (`O_DIRECT`, `FILE_FLAG_NO_BUFFERING`) and its SHA-512 compared. The new disk and partition
+  IDs (decision 10) are made with fresh random numbers, written into both partition tables
+  with their CRCs, and the read-back is compared against the image with them in.
+- **The window** (Windows, second): one dialog with the image, the drive list, a progress bar
+  and Write, using Windows' own controls; the same code underneath.
+- **Testing**: the writer's logic works on a trait for "a drive", so host tests write to files,
+  including ones that fail halfway; CI writes to a loop device on Linux and to a virtual disk
+  (a VHD attached with `diskpart`) on Windows, and boots QEMU from the result.
+
+## Testing
+
+- **Reproduce** in CI on every push (section 1), and Chris's own comparison before signing.
+- **Signatures**: known-answer tests from the standards (note 0039) and our own: a manifest
+  signed by the test keys is accepted; one with either signature missing, broken, by an unknown
+  key, or with any byte of any file changed, is refused; an older security number is refused;
+  a new key list signed by only one root key is refused. The manifest and key-list parsers are
+  fuzzed.
+- **Falling back**, as boot tests in QEMU:
+  - an update to a slot whose kernel panics: the next start is the old slot, and the report
+    says the try failed;
+  - an update whose desktop never appears: QEMU is reset after 90 seconds, and the old slot
+    starts;
+  - power cut (QEMU killed) at each step of `install` and of writing the state: the machine
+    always starts one good slot;
+  - a good update: after 60 seconds the state says the new slot is in use, and a restart starts
+    it without a try;
+  - a slot with one changed byte: refused by the loader, the other slot started.
+- **Secure Boot**: section 7's CI configuration, and Harriet.
+- **The writer**: section 8.
+
+## Alternatives considered
+
+- **Signing only the images' hashes with GPG, as many projects do**: GPG is a large outside
+  program, its keys don't name their use, and it has no post-quantum signatures; and it checks
+  only the download, not the installed system.
+- **One signature algorithm**: Ed25519 is fast and small but a large quantum computer would
+  break it; SLH-DSA alone is safe but rests on a newer standard. Both, both checked, is Q14.
+- **One slot and a recovery partition** (as older Android did): recovery is a second system to
+  keep working, and a bad update still needs a person to fix it; two slots fall back by
+  themselves.
+- **Updating the system file by file** (as most Linux distributions do): a power cut halfway
+  leaves a mixture of versions; a slot is written whole and switched in one sector.
+- **Microsoft's Secure Boot signature now**: needs a company, an audit and the `shim` loader;
+  it waits until PrettyBigRock is ready for people who won't enroll a key.
+- **Rufus or `dd` instead of our writer**: they can't check our signatures or make each stick
+  unique, and `dd` writes to whatever disk you name, including the wrong one.
+
+## Open questions
+
+- The window for installing updates, and downloading them (M9).
+- Whether to sign the writer's Windows `.exe` with a code-signing certificate, so Windows
+  doesn't warn about it (costs money and needs a company or a verified person).
+- Measured boot with a TPM (each stage recorded in the TPM), beyond M8.
+- A transparency log for releases (as Go's checksum database and Sigstore do), so a release
+  signed in secret would be noticed.
+
+## Changes
+
+- 8 December 2026: first draft.
