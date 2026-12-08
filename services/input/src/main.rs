@@ -82,7 +82,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("input: {e}");
+            granite::error!("input: {e}");
             1
         }
     }
@@ -111,19 +111,16 @@ fn load_layouts(archive: Option<&Archive<'_>>) -> Result<Vec<Named>, String> {
             && name.len() <= 32
             && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if !plain {
-            granite::println!(
-                "input: the layout file {} has a name that can't be used.",
-                entry.name
-            );
+            granite::warn!("input: the layout file {} has a name that can't be used.", entry.name);
             continue;
         }
         if found.len() >= MAX_LAYOUTS {
-            granite::println!("input: too many layouts; {name} is left out.");
+            granite::warn!("input: too many layouts; {name} is left out.");
             continue;
         }
         match pbr_keymap::parse(entry.data) {
             Ok(layout) => found.push(Named { name: String::from(name), layout }),
-            Err(e) => granite::println!("input: the layout {name} can't be used: {e}"),
+            Err(e) => granite::warn!("input: the layout {name} can't be used: {e}"),
         }
     }
     if !found.iter().any(|l| l.name == DEFAULT_LAYOUT) {
@@ -160,9 +157,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         let archive = match bytes.map(Archive::parse) {
             Some(Ok(a)) => Some(a),
             Some(Err(e)) => {
-                granite::println!(
-                    "input: the start-up archive is damaged ({e}); only the US layout."
-                );
+                granite::warn!("input: the start-up archive is damaged ({e}); only the US layout.");
                 None
             }
             None => None,
@@ -174,7 +169,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         .position(|l| l.name == DEFAULT_LAYOUT)
         .ok_or("the default layout has gone missing")?;
     let names: Vec<&str> = layouts.iter().map(|l| l.name.as_str()).collect();
-    granite::println!("input: layouts: {}.", names.join(", "));
+    granite::info!("input: layouts: {}.", names.join(", "));
 
     // Bind before anything can signal, so that a signal is never missed.
     let shared = Shared::new()?;
@@ -294,7 +289,7 @@ impl Service {
                 Ok(Received::Signal(_)) => self.take_messages(&mut events),
                 Ok(Received::Gone(_)) | Err(granite::Error::TimedOut) => {}
                 Err(e) => {
-                    granite::println!("input: receive failed: {e}");
+                    granite::warn!("input: receive failed: {e}");
                     time::sleep_ms(10);
                 }
             }
@@ -311,9 +306,9 @@ impl Service {
                     match self.seat.add(source, &name, device, time::now(), out) {
                         Some(number) => {
                             self.sources.push((key, number));
-                            granite::println!("input: using {name}.");
+                            granite::info!("input: using {name}.");
                         }
-                        None => granite::println!("input: too many devices; {name} is left out."),
+                        None => granite::warn!("input: too many devices; {name} is left out."),
                     }
                 }
                 Message::Raw { key, event } => {
@@ -354,7 +349,7 @@ impl Service {
         if broken || wrote.is_err() {
             // A ring its consumer has wrecked is no use to anyone. The consumer can take
             // the seat again for a new one.
-            granite::println!("input: the consumer's ring is broken; it is dropped.");
+            granite::warn!("input: the consumer's ring is broken; it is dropped.");
             self.consumer = None;
         }
     }
@@ -417,7 +412,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("input: answer failed: {e}");
+        granite::warn!("input: answer failed: {e}");
     }
 }
 
@@ -495,7 +490,7 @@ impl seat_if::Server for Calls<'_> {
             self.0.current = i;
             // Between two events: the main thread is here, not in the middle of one.
             self.0.seat.set_layout(self.0.layouts[i].layout.clone());
-            granite::println!("input: the layout is now {name}.");
+            granite::info!("input: the layout is now {name}.");
         }
         answered(reply.ok());
     }

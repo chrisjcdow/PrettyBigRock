@@ -180,12 +180,12 @@ mod program {
         let mut dev = match Device::from_start(&mut start) {
             Ok(d) => d,
             Err(e) => {
-                granite::println!("usb-storage: {e}");
+                granite::error!("usb-storage: {e}");
                 return 1;
             }
         };
         let (Some(iface), Some(host_ep)) = (dev.usb.take(), dev.host.take()) else {
-            granite::println!("usb-storage: started without an interface");
+            granite::error!("usb-storage: started without an interface");
             return 1;
         };
         let mut host = host::Client::new(host_ep);
@@ -196,7 +196,7 @@ mod program {
         let described = match transport.client.describe() {
             Ok(d) => d,
             Err(e) => {
-                granite::println!("usb-storage: can't describe the interface: {e}");
+                granite::error!("usb-storage: can't describe the interface: {e}");
                 return 1;
             }
         };
@@ -209,12 +209,12 @@ mod program {
             Ok(d) => d,
             Err(StartError::Declined(why)) => return decline(&host, &why),
             Err(StartError::Failed(e)) => {
-                granite::println!("usb-storage: the device can't be started: {e:?}");
+                granite::error!("usb-storage: the device can't be started: {e:?}");
                 return 1;
             }
         };
         if disk.logical_units() > 1 {
-            granite::println!(
+            granite::warn!(
                 "usb-storage: {} logical units; only the first is used",
                 disk.logical_units()
             );
@@ -222,7 +222,7 @@ mod program {
         // The serial number string's index is byte 16 of the device descriptor.
         let serial =
             transport.string(described.device.get(16).copied().unwrap_or(0)).unwrap_or_default();
-        granite::println!(
+        granite::info!(
             "usb-storage: \"{}\", {} sectors, {}, {}",
             disk.model(),
             disk.sectors(),
@@ -235,7 +235,7 @@ mod program {
         let service = match Endpoint::create() {
             Ok(e) => e,
             Err(e) => {
-                granite::println!("usb-storage: can't make an endpoint: {e}");
+                granite::error!("usb-storage: can't make an endpoint: {e}");
                 return 1;
             }
         };
@@ -250,7 +250,7 @@ mod program {
             .map_err(|e| alloc::format!("{e}"))
             .and_then(|own| host.ready(own.0).map_err(|e| alloc::format!("{e}")));
         if let Err(e) = said {
-            granite::println!("usb-storage: the device manager didn't take the endpoint: {e}");
+            granite::error!("usb-storage: the device manager didn't take the endpoint: {e}");
             return 1;
         }
         host.set_timeout_ms(RECONNECT_MS);
@@ -261,9 +261,9 @@ mod program {
 
     /// Tells the device manager this interface isn't ours to drive, and ends.
     fn decline(host: &host::Client, reason: &str) -> i32 {
-        granite::println!("usb-storage: declining the interface: {reason}");
+        granite::warn!("usb-storage: declining the interface: {reason}");
         if let Err(e) = host.decline(reason) {
-            granite::println!("usb-storage: decline failed: {e}");
+            granite::warn!("usb-storage: decline failed: {e}");
         }
         0
     }
@@ -305,10 +305,10 @@ mod program {
                 Ok(handle) => {
                     self.transport = Transport::new(Endpoint(handle));
                     self.disk.revive();
-                    granite::println!("usb-storage: reconnected");
+                    granite::info!("usb-storage: reconnected");
                 }
                 Err(e) => {
-                    granite::println!("usb-storage: the device has gone ({e})");
+                    granite::info!("usb-storage: the device has gone ({e})");
                     self.dead = true;
                     return Err(Error::Gone);
                 }
@@ -326,7 +326,7 @@ mod program {
                 Err(Error::Gone) | Ok(_) => {}
                 Err(e) if self.logged < MAX_LOGGED => {
                     self.logged += 1;
-                    granite::println!(
+                    granite::error!(
                         "usb-storage: {} failed: {e:?}: {}.",
                         what(),
                         self.disk.fault()
@@ -353,7 +353,7 @@ mod program {
         if let Err(e) = r
             && e != granite::Error::PeerGone
         {
-            granite::println!("usb-storage: answer failed: {e}");
+            granite::warn!("usb-storage: answer failed: {e}");
         }
     }
 

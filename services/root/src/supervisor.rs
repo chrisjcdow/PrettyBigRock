@@ -366,7 +366,7 @@ impl Supervisor {
                 Ok(Event::Signal(bits)) => self.0.lock().ended(bits),
                 Ok(Event::Gone(_)) | Err(granite::Error::TimedOut) => {}
                 Err(e) => {
-                    granite::println!("supervisor: receive failed: {e}");
+                    granite::warn!("supervisor: receive failed: {e}");
                     time::sleep_ms(10);
                 }
             }
@@ -478,7 +478,7 @@ impl Supervisor {
                 kind.program()
             )),
             _ => {
-                granite::println!("supervisor: {} stopped for good in {ms} ms.", kind.program());
+                granite::info!("supervisor: {} stopped for good in {ms} ms.", kind.program());
                 Ok(())
             }
         }
@@ -623,7 +623,7 @@ impl Inner {
         c.endpoint = Some(minter);
         c.due = None;
         if generation > 1 {
-            granite::println!(
+            granite::warn!(
                 "supervisor: {} started again ({} restarts).",
                 kind.program(),
                 c.restarts
@@ -647,7 +647,7 @@ impl Inner {
             // Its clients' capabilities fail now: nothing can receive on its endpoint.
             c.running = None;
             c.endpoint = None;
-            granite::println!("supervisor: {} ended: {state:?}.", c.kind.program());
+            granite::warn!("supervisor: {} ended: {state:?}.", c.kind.program());
             if c.retired {
                 continue;
             }
@@ -658,7 +658,7 @@ impl Inner {
                 }
                 Decision::GiveUp => {
                     c.retired = true;
-                    granite::println!(
+                    granite::error!(
                         "supervisor: {} ended too often; it is left stopped.",
                         c.kind.program()
                     );
@@ -672,13 +672,13 @@ impl Inner {
         // 0024, section 8). The users service hears that the display server has gone, finds
         // the console instead, and starts the session again on its terminal.
         if fall_back {
-            granite::println!(
+            granite::warn!(
                 "supervisor: the display server was given up on, so the console is started \
                  in its place: the shell instead of the desktop until the next start."
             );
             let args = self.fallback_args.clone();
             if let Err(e) = self.start_child(Kind::Console, &args) {
-                granite::println!("supervisor: can't start the console: {e}");
+                granite::error!("supervisor: can't start the console: {e}");
             }
         }
     }
@@ -730,7 +730,7 @@ impl Inner {
             if self.children[i].due.is_some_and(|t| t <= now) {
                 self.children[i].due = None;
                 if let Err(e) = self.spawn(i) {
-                    granite::println!("supervisor: {e}");
+                    granite::error!("supervisor: {e}");
                     self.children[i].retired = true;
                 }
             }
@@ -753,7 +753,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("supervisor: answer failed: {e}");
+        granite::warn!("supervisor: answer failed: {e}");
     }
 }
 
@@ -831,7 +831,7 @@ impl supervisor::Server for Calls<'_> {
                     c.kept.retain(|(g, _)| *g >= generation);
                     c.released = Some((generation, time::now()));
                     if before > c.kept.len() {
-                        granite::println!(
+                        granite::debug!(
                             "supervisor: released {} memory objects kept for the previous {}.",
                             before - c.kept.len(),
                             c.kind.program()

@@ -54,14 +54,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("serial16550: {e}");
+            granite::error!("serial16550: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("serial16550: {why}");
+            granite::error!("serial16550: {why}");
             3
         }
     }
@@ -142,7 +142,7 @@ impl Port {
             let Ok(status) = self.uart.r(reg::LSR) else { process::exit(3) };
             if status == 0xFF {
                 // The chip has gone, or is not a chip.
-                granite::println!("serial16550: the port stopped answering");
+                granite::error!("serial16550: the port stopped answering");
                 process::exit(3);
             }
             if status & LSR_OVERRUN != 0 {
@@ -169,7 +169,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("serial16550: answer failed: {e}");
+        granite::warn!("serial16550: answer failed: {e}");
     }
 }
 

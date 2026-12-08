@@ -36,7 +36,7 @@ mod program {
 
     macro_rules! say {
         ($($arg:tt)*) => {
-            granite::println!("permissions: {}", format_args!($($arg)*))
+            granite::info!("permissions: {}", format_args!($($arg)*))
         };
     }
 

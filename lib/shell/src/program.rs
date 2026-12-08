@@ -192,11 +192,11 @@ impl<C: Console> Shell<C> {
         let user = match users.as_ref().map(users::Client::whoami) {
             Some(Ok(u)) => u.name,
             Some(Err(e)) => {
-                granite::println!("shell: can't ask who this is: {e}");
+                granite::warn!("shell: can't ask who this is: {e}");
                 String::from("unknown")
             }
             None => {
-                granite::println!("shell: it was not given the users service.");
+                granite::warn!("shell: it was not given the users service.");
                 String::from("unknown")
             }
         };

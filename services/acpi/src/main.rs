@@ -75,7 +75,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("acpi: {e}");
+            granite::error!("acpi: {e}");
             1
         }
     }
@@ -121,7 +121,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         let len = acpi::table_length(&host, t).unwrap_or(0).min(4 << 20) as usize;
         let mut bytes = vec![0u8; len];
         if len < 36 || !pbr_platform::PhysMemory::read(&host, t, &mut bytes) {
-            granite::println!("acpi: can't read the table at {t:#x}.");
+            granite::warn!("acpi: can't read the table at {t:#x}.");
             continue;
         }
         tables.push(bytes);
@@ -138,24 +138,24 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let refs: Vec<&[u8]> = tables.iter().map(|t| t.as_slice()).collect();
     let load = aml.load(&refs);
     for s in &load.skipped {
-        granite::println!("acpi: skipped {s}.");
+        granite::warn!("acpi: skipped {s}.");
     }
     if aml.find(None, "\\_PIC").is_some()
         && let Err(e) = aml.evaluate("\\_PIC", &[pbr_aml::Value::Integer(1)])
     {
-        granite::println!("acpi: \\_PIC(1) failed: {e}");
+        granite::warn!("acpi: \\_PIC(1) failed: {e}");
     }
 
     // 4. The devices: `_INI`, `_REG` and `_STA`, then the list the device manager asks for.
     let init = aml.initialise();
     for f in &init.failed {
-        granite::println!("acpi: {f}");
+        granite::warn!("acpi: {f}");
     }
     let devices: Vec<acpi_if::Device> =
         aml.devices().iter().take(MAX_DEVICES).map(describe).collect();
     if verbose {
         for d in &devices {
-            granite::println!(
+            granite::debug!(
                 "acpi: {} {} ports {:?} lines {:?}",
                 d.path,
                 d.hid,
@@ -178,9 +178,9 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                         events::enable_power_button(aml.host(), f);
                         button = "the power button watched";
                     }
-                    Err(e) => granite::println!("acpi: can't bind the SCI: {e}"),
+                    Err(e) => granite::warn!("acpi: can't bind the SCI: {e}"),
                 },
-                None => granite::println!("acpi: started without the SCI."),
+                None => granite::warn!("acpi: started without the SCI."),
             }
         } else {
             button = "a control-method power button (not handled in M7)";
@@ -188,7 +188,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     }
 
     // 6. The summary.
-    granite::println!(
+    granite::info!(
         "acpi: {} table{}, {} objects, {} of {} devices present ({} with IDs), {button}.",
         load.tables,
         if load.tables == 1 { "" } else { "s" },
@@ -218,7 +218,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             }
             Ok(_) => {}
             Err(e) => {
-                granite::println!("acpi: receive failed: {e}");
+                granite::warn!("acpi: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
@@ -262,7 +262,7 @@ impl Service {
     fn sci(&mut self) {
         let Some(f) = &self.fixed else { return };
         if events::power_button_pressed(self.aml.host(), f) {
-            granite::println!("acpi: the power button was pressed.");
+            granite::info!("acpi: the power button was pressed.");
             if let Some((n, bits)) = &self.button {
                 let _ = n.signal(*bits);
             }
@@ -275,7 +275,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("acpi: answer failed: {e}");
+        granite::warn!("acpi: answer failed: {e}");
     }
 }
 
@@ -304,7 +304,7 @@ impl acpi_if::Server for Service {
             })),
             Err(pbr_aml::Route::NotFound) => answered(reply.err(AcpiError::NotFound)),
             Err(pbr_aml::Route::Failed(why)) => {
-                granite::println!("acpi: routing {bus:02x}:{device:02x} pin {pin}: {why}");
+                granite::warn!("acpi: routing {bus:02x}:{device:02x} pin {pin}: {why}");
                 answered(reply.err(AcpiError::Failed))
             }
         }

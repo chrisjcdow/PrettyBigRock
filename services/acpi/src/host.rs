@@ -336,8 +336,12 @@ impl Host for Machine {
     }
 
     fn log(&mut self, verbose: bool, message: fmt::Arguments) {
-        if !verbose || self.verbose {
-            granite::println!("acpi: {message}");
+        // Verbose messages are step-by-step detail (debug); the others are things in the
+        // firmware's tables that were ignored or given up on (warnings).
+        if !verbose {
+            granite::warn!("acpi: {message}");
+        } else if self.verbose {
+            granite::debug!("acpi: {message}");
         }
     }
 }

@@ -68,7 +68,7 @@ pub fn serve(ep: &Endpoint, buffer_size: usize, service: &mut impl Service) -> !
             Err(e) => {
                 failures += 1;
                 if failures >= MAX_FAILURES {
-                    granite::println!("driver: receive keeps failing ({e}); ending");
+                    granite::error!("driver: receive keeps failing ({e}); ending");
                     process::exit(2);
                 }
                 time::sleep_ms(10);

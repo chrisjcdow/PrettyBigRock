@@ -54,7 +54,7 @@ mod program {
 
     macro_rules! say {
         ($($arg:tt)*) => {
-            granite::println!("terminal: {}", format_args!($($arg)*))
+            granite::info!("terminal: {}", format_args!($($arg)*))
         };
     }
 

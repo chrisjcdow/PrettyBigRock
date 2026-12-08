@@ -180,7 +180,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(why) => {
-            granite::println!("devmgr: {why}");
+            granite::error!("devmgr: {why}");
             1
         }
     }
@@ -218,7 +218,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let drivers = drivers::load(&archive);
     let manifests: Vec<Manifest> = drivers.iter().map(|d| d.manifest.clone()).collect();
     REGISTRY.lock().children = manifests.iter().map(|m| m.children).collect();
-    granite::println!("devmgr: {} drivers known.", drivers.len());
+    granite::info!("devmgr: {} drivers known.", drivers.len());
 
     let mut page =
         alloc::vec![0u8; machine_mem.size().map_err(|e| alloc::format!("{e}"))?.min(4096) as usize];
@@ -227,7 +227,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         .map_err(|e| alloc::format!("can't read the machine description: {e}"))?;
     let machine = Machine::decode(&page, pbr_devices::machine::FRAMEBUFFER_RECORD)
         .map_err(|e| alloc::format!("the machine description is wrong: {e:?}"))?;
-    granite::println!(
+    granite::info!(
         "devmgr: machine: ACPI root {:#x}, {} interrupts, {} framebuffers.",
         machine.rsdp,
         machine.interrupts,
@@ -253,7 +253,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         acpi::mcfg(&reader, t, |r| regions.push(r));
     }
     if regions.is_empty() {
-        granite::println!("devmgr: no PCI Express configuration space (no MCFG table).");
+        granite::warn!("devmgr: no PCI Express configuration space (no MCFG table).");
     }
     let mut found = Vec::new();
     // The memory (BARs) of every PCI device that has a display driver: (base, size).
@@ -267,13 +267,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         let scan = pci::scan(&mut ecam, region.start_bus, region.end_bus);
         for p in &scan.problems {
             let a = p.addr;
-            granite::println!(
-                "devmgr: {:02x}:{:02x}.{}: {:?}",
-                a.bus,
-                a.device,
-                a.function,
-                p.kind
-            );
+            granite::debug!("devmgr: {:02x}:{:02x}.{}: {:?}", a.bus, a.device, a.function, p.kind);
         }
         all_bars.extend(
             scan.functions
@@ -305,16 +299,16 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                 f.subclass
             );
             let Some(i) = choose(&manifests, &target) else {
-                granite::println!("devmgr: {label}: no driver.");
+                granite::debug!("devmgr: {label}: no driver.");
                 continue;
             };
-            granite::println!("devmgr: {label}: {}.", drivers[i].name);
+            granite::info!("devmgr: {label}: {}.", drivers[i].name);
             if manifests[i].class == Class::Display {
                 // Remembered for the firmware's screen, below.
                 display_memory.extend(f.bars.iter().map(|b| (b.base, b.size)));
             }
             let Some(config) = ecam.function(a) else {
-                granite::println!("devmgr: {label}: can't get its configuration space.");
+                granite::warn!("devmgr: {label}: can't get its configuration space.");
                 continue;
             };
             // The device manager's own mapping of the function's configuration space, made once
@@ -322,7 +316,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             let page = match config.map(0, 4096, perm::READ_WRITE) {
                 Ok(m) => ConfigPage(Mmio::new(m)),
                 Err(e) => {
-                    granite::println!("devmgr: {label}: can't map its configuration space: {e}");
+                    granite::warn!("devmgr: {label}: can't map its configuration space: {e}");
                     continue;
                 }
             };
@@ -339,11 +333,11 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     *QUIETED.lock() = (found.len() as u32, granite::time::now());
     if let Some(s) = &keeper {
         match s.release_kept() {
-            Ok(()) => granite::println!(
+            Ok(()) => granite::info!(
                 "devmgr: {} devices switched off; what an earlier device manager left is released.",
                 found.len()
             ),
-            Err(e) => granite::println!("devmgr: can't release what was kept: {e}"),
+            Err(e) => granite::warn!("devmgr: can't release what was kept: {e}"),
         }
     }
     // A function without MSI or MSI-X raises its interrupt on a wired line, which the
@@ -397,10 +391,10 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                 }
             }
         }
-        Some(Err(e)) => granite::println!(
+        Some(Err(e)) => granite::warn!(
             "devmgr: the ACPI service can't be asked ({e}): only PCI devices with MSI are found."
         ),
-        None => granite::println!("devmgr: no ACPI service: only PCI devices with MSI are found."),
+        None => granite::warn!("devmgr: no ACPI service: only PCI devices with MSI are found."),
     }
     // The firmware's screen. One is served; more would need a way to pick between them. If
     // it is drawn by a PCI device that has a display driver of its own, that driver has it:
@@ -410,15 +404,15 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     };
     if let Some(screen) = machine.screens.first() {
         if log_screen {
-            granite::println!("devmgr: framebuffer: left to the kernel's log (logscreen).");
+            granite::info!("devmgr: framebuffer: left to the kernel's log (logscreen).");
         } else if owned(screen) {
-            granite::println!(
+            granite::info!(
                 "devmgr: framebuffer: the firmware's screen belongs to a device with its own \
                  display driver."
             );
         } else if let Some(i) = choose(&manifests, &Target::Legacy(Legacy::Framebuffer)) {
             let id = REGISTRY.lock().new_id();
-            granite::println!(
+            granite::info!(
                 "devmgr: framebuffer ({}x{}): {}.",
                 screen.width,
                 screen.height,
@@ -429,7 +423,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
             let path = String::from("framebuffer 0");
             add(&drivers[i], i, String::from("fb0"), path, plan, &host_ep, id, selftest);
         } else {
-            granite::println!("devmgr: framebuffer: no driver.");
+            granite::warn!("devmgr: framebuffer: no driver.");
         }
     }
 
@@ -440,7 +434,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         .map_err(|e| alloc::format!("can't start a thread: {e}"))?;
     thread::spawn(move || serve(&public, devices::REQUEST_BUFFER, &mut Public { selftest }))
         .map_err(|e| alloc::format!("can't start a thread: {e}"))?;
-    granite::println!("devmgr: ready.");
+    granite::info!("devmgr: ready.");
     supervise::run(&drivers, &host_ep, selftest)
 }
 
@@ -466,7 +460,7 @@ fn add(
     let (state, process, plan) = match started {
         Ok((s, p)) => (DeviceState::Starting, Some(s), Some(p)),
         Err(why) => {
-            granite::println!("devmgr: {label}: {why}");
+            granite::error!("devmgr: {label}: {why}");
             (DeviceState::Disabled, None, None)
         }
     };
@@ -519,7 +513,7 @@ fn acpi_client(keeper: &supervisor::Client) -> Option<acpi_if::Client> {
             Some(c)
         }
         Err(e) => {
-            granite::println!("devmgr: the ACPI service can't be found ({e}).");
+            granite::warn!("devmgr: the ACPI service can't be found ({e}).");
             None
         }
     }
@@ -534,16 +528,16 @@ fn route(
 ) -> Option<drivers::Wired> {
     let label = alloc::format!("{:02x}:{:02x}.{}", a.bus, a.device, a.function);
     if !(1..=4).contains(&pin) {
-        granite::println!("devmgr: {label}: no MSI and no interrupt pin.");
+        granite::warn!("devmgr: {label}: no MSI and no interrupt pin.");
         return None;
     }
     let Some(acpi) = acpi else {
-        granite::println!("devmgr: {label}: no MSI, and no ACPI service to route its pin.");
+        granite::warn!("devmgr: {label}: no MSI, and no ACPI service to route its pin.");
         return None;
     };
     match acpi.route(segment, a.bus, a.device, pin) {
         Ok(l) => {
-            granite::println!(
+            granite::debug!(
                 "devmgr: {label}: INT{} is line {} ({}, active {}).",
                 char::from(b'A' + pin - 1),
                 l.number,
@@ -553,7 +547,7 @@ fn route(
             Some(drivers::Wired { number: l.number, level: l.level, active_low: l.active_low })
         }
         Err(e) => {
-            granite::println!("devmgr: {label}: its pin can't be routed ({e}).");
+            granite::warn!("devmgr: {label}: its pin can't be routed ({e}).");
             None
         }
     }
@@ -585,16 +579,16 @@ fn take_from_firmware(
     let hcc = match hcc {
         Ok(v) => v,
         Err(e) => {
-            granite::println!("devmgr: {label}: can't read its registers to take it ({e}).");
+            granite::warn!("devmgr: {label}: can't read its registers to take it ({e}).");
             return;
         }
     };
     match handover::ehci(page, hcc, |ms| granite::time::sleep_ms(u64::from(ms))) {
         Handover::NoCapability => {}
-        Handover::Taken => granite::println!("devmgr: {label}: taken from the firmware."),
-        Handover::Late => granite::println!(
-            "devmgr: {label}: the firmware didn't let go in a second; taken anyway."
-        ),
+        Handover::Taken => granite::info!("devmgr: {label}: taken from the firmware."),
+        Handover::Late => {
+            granite::warn!("devmgr: {label}: the firmware didn't let go in a second; taken anyway.")
+        }
     }
 }
 
@@ -658,10 +652,10 @@ fn acpi_device(
     }
     match drivers::plan_legacy(&spec, io, lines) {
         Err(drivers::LegacyError::KernelsPorts) => {
-            granite::println!("devmgr: {label} ({}): the kernel's console.", d.path);
+            granite::info!("devmgr: {label} ({}): the kernel's console.", d.path);
         }
         plan => {
-            granite::println!("devmgr: {label} ({}, {}): {}.", d.path, d.hid, drivers[i].name);
+            granite::info!("devmgr: {label} ({}, {}): {}.", d.path, d.hid, drivers[i].name);
             let id = REGISTRY.lock().new_id();
             let plan = plan.map_err(|e| match e {
                 drivers::LegacyError::Other(e) => e.0,
@@ -678,7 +672,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("devmgr: answer failed: {e}");
+        granite::warn!("devmgr: answer failed: {e}");
     }
 }
 
@@ -745,7 +739,7 @@ impl devices::Server for Public {
                         (Some(h), DeviceState::Running) if alive => h
                             .duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE)
                             .map_err(|err| {
-                                granite::println!(
+                                granite::warn!(
                                     "devmgr: {}: its endpoint can't be copied: {err}",
                                     e.name
                                 );
@@ -847,7 +841,7 @@ impl host::Server for Host {
                 {
                     e.service = Some(service);
                     e.state = DeviceState::Running;
-                    granite::println!(
+                    granite::debug!(
                         "devmgr: {} is running ({} ms after it started).",
                         e.name,
                         supervise::now_ms().saturating_sub(e.started_at)
@@ -934,7 +928,7 @@ impl host::Server for Host {
             let own = |e: &Entry| e.parent == 0 || e.usb.is_some();
             let r = match g.devices.iter_mut().find(|e| e.id == id && own(e)) {
                 Some(e) if matches!(e.state, DeviceState::Starting | DeviceState::Restarting) => {
-                    granite::println!("devmgr: {} declined {}: {reason}", e.name, e.path);
+                    granite::warn!("devmgr: {} declined {}: {reason}", e.name, e.path);
                     e.declined = true;
                     Ok(())
                 }
@@ -973,7 +967,7 @@ fn child(
     // Only the class its manifest names: otherwise any driver could list, say, an input child,
     // and the input service would take its keys as typed (M7's review, note 0030's Changes).
     if g.children.get(p.driver).copied().flatten() != Some(class) {
-        granite::println!("devmgr: {} may not list a {class:?} device; refused.", p.name);
+        granite::warn!("devmgr: {} may not list a {class:?} device; refused.", p.name);
         return Err(HostError::NotAllowed);
     }
     let (name, path, driver) = (p.name.clone(), alloc::format!("{} {place}", p.path), p.driver);

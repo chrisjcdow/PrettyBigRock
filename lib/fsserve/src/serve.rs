@@ -72,7 +72,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("fs: answer failed: {e}");
+        granite::warn!("fs: answer failed: {e}");
     }
 }
 
@@ -308,7 +308,7 @@ pub fn run<F: Filesystem>(
     if let Some(n) = &stop
         && let Err(e) = endpoint.bind(n)
     {
-        granite::println!("fs: can't bind the stop notification: {e}");
+        granite::error!("fs: can't bind the stop notification: {e}");
         return 1;
     }
     let mut core = Core::new(fs);
@@ -322,14 +322,14 @@ pub fn run<F: Filesystem>(
     ) {
         (Ok(r), Ok(c)) => (r, c),
         _ => {
-            granite::println!("fs: can't make the root's capability");
+            granite::error!("fs: can't make the root's capability");
             return 1;
         }
     };
     let mut client = host::Client::new(parent);
     client.set_timeout_ms(30_000);
     if let Err(e) = client.ready(root_cap, control_cap, label) {
-        granite::println!("fs: the host didn't take the root folder: {e}");
+        granite::error!("fs: the host didn't take the root folder: {e}");
         return 1;
     }
     let mut buffer = alloc::vec![0u8; file::REQUEST_BUFFER];
@@ -367,7 +367,7 @@ pub fn run<F: Filesystem>(
             Ok(Event::Signal(bits)) if bits & STOP != 0 => return unmount(&mut core),
             Ok(Event::Signal(_)) => {}
             Err(e) => {
-                granite::println!("fs: receive failed: {e}");
+                granite::warn!("fs: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
@@ -379,7 +379,7 @@ fn unmount<F: Filesystem>(core: &mut Core<F>) -> i32 {
     match core.unmount() {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("fs: the volume couldn't be saved: {e:?}");
+            granite::error!("fs: the volume couldn't be saved: {e:?}");
             1
         }
     }

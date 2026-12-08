@@ -231,9 +231,7 @@ impl Files {
             match mem.read(0, &mut bytes).ok().and_then(|()| pbr_filetree::decode(&bytes).ok()) {
                 Some(m) => m,
                 None => {
-                    granite::println!(
-                        "files: this program's file tree is damaged; it has no files."
-                    );
+                    granite::error!("files: this program's file tree is damaged; it has no files.");
                     return Files::empty();
                 }
             };
@@ -242,7 +240,7 @@ impl Files {
             match start.take(role::FILE_TREE_FIRST + i as u32) {
                 Some(h) => caps.push(File::new(Endpoint(h))),
                 None => {
-                    granite::println!(
+                    granite::error!(
                         "files: entry {i} of the file tree came without its capability."
                     );
                     return Files::empty();
@@ -273,7 +271,7 @@ impl Files {
     pub fn report(&self, app: &str) {
         let mounts = self.tree.mounts();
         if mounts.is_empty() {
-            granite::println!("[tree] {app} empty");
+            granite::info!("[tree] {app} empty");
         }
         for (m, cap) in mounts.iter().zip(&self.caps) {
             let rights = match cap.info() {
@@ -282,7 +280,7 @@ impl Files {
                 Ok(_) => "none",
                 Err(_) => "unreachable",
             };
-            granite::println!("[tree] {app} {} {rights}", m.path);
+            granite::info!("[tree] {app} {} {rights}", m.path);
         }
     }
 

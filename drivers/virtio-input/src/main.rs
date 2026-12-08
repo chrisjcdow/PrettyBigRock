@@ -48,14 +48,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("virtio-input: {e}");
+            granite::error!("virtio-input: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("virtio-input: {why}");
+            granite::error!("virtio-input: {why}");
             3
         }
     }
@@ -96,7 +96,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let _note = dev.bind_interrupts(&service).map_err(|e| e.0)?;
     let bars = core::mem::replace(&mut dev.bars, [const { None }; 6]);
     let hw = Hardware::start(layout, bars, dma, bus, vector).map_err(|e| {
-        granite::println!("virtio-input: the device can't be started: {e:?}");
+        granite::error!("virtio-input: the device can't be started: {e:?}");
         "the device can't be started"
     })?;
     let kind = match hw.kind() {
@@ -105,7 +105,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         Kind::Tablet => InputKind::Tablet,
     };
     let tablet = hw.abs_ranges().map(Tablet::new);
-    granite::println!("virtio-input: {:?} \"{}\"", hw.kind(), hw.name());
+    granite::info!("virtio-input: {:?} \"{}\"", hw.kind(), hw.name());
     let input = Input::new(kind, hw.name())?;
     let mut s = Hid { hw, input, tablet, dev };
     host_ready(host, &service).map_err(|_| "the device manager didn't take the endpoint")?;
@@ -129,7 +129,7 @@ impl Hid {
                 Ok(Some(e)) => self.translate(e),
                 Ok(None) => return,
                 Err(e) => {
-                    granite::println!(
+                    granite::error!(
                         "virtio-input: the device lied ({e:?}); ending so that I am restarted"
                     );
                     self.hw.stop();

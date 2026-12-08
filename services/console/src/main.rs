@@ -60,7 +60,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("console: {e}");
+            granite::error!("console: {e}");
             1
         }
     }
@@ -92,7 +92,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let watcher = thread::spawn(move || Devices::new(parent, for_watcher, seat_gone).watch())
         .map_err(|e| format!("starting a thread: {e}"))?;
     if !shared.wait_settled() {
-        granite::println!("console: the first look for devices took too long; carrying on.");
+        granite::warn!("console: the first look for devices took too long; carrying on.");
     }
     let mut console = Console::new(selftest, shared)?;
     console.process_events();
@@ -129,7 +129,7 @@ impl Console {
         match &self.screen {
             Some(screen) => {
                 let l = screen.layout();
-                granite::println!(
+                granite::info!(
                     "console: {}x{}, {}x{} characters, {keys}.",
                     l.width,
                     l.height,
@@ -137,14 +137,14 @@ impl Console {
                     grid.rows(),
                 );
             }
-            None => granite::println!(
+            None => granite::info!(
                 "console: no screen, {}x{} characters, {keys}.",
                 grid.columns(),
                 grid.rows(),
             ),
         }
         if selftest {
-            granite::println!("console: mirroring to the kernel log.");
+            granite::info!("console: mirroring to the kernel log.");
         }
     }
 
@@ -173,7 +173,7 @@ impl Console {
         if (grid.columns(), grid.rows()) != (layout.columns, layout.rows)
             && !self.terminal.resize(layout.columns, layout.rows)
         {
-            granite::println!(
+            granite::warn!(
                 "console: a screen of {}x{} characters is no use.",
                 layout.columns,
                 layout.rows
@@ -224,7 +224,7 @@ impl Console {
     /// Writes the mirror's records to the kernel log (there are none outside self-test runs).
     fn flush_mirror(&mut self) {
         for line in self.terminal.take_mirror() {
-            granite::println!("{line}");
+            granite::info!("{line}");
         }
     }
 }
@@ -246,7 +246,7 @@ fn serve(endpoint: &Endpoint, console: &mut Console) -> ! {
             Ok(Event::Signal(_)) => console.process_events(),
             Ok(Event::Gone(_)) | Err(granite::Error::TimedOut) => {}
             Err(e) => {
-                granite::println!("console: receive failed: {e}");
+                granite::warn!("console: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
@@ -260,7 +260,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("console: answer failed: {e}");
+        granite::warn!("console: answer failed: {e}");
     }
 }
 

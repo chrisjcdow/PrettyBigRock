@@ -23,7 +23,7 @@ pub fn caps(start: &granite::Start) -> (Vec<(u32, Handle, u32)>, String) {
         .and_then(|raw| ManuallyDrop::new(Handle::from_raw(raw)).duplicate(rights::ALL).ok());
     match copy {
         Some(m) => caps.push((role::POWER, m, rights::ALL)),
-        None => granite::println!("The root program has no machine capability to pass on."),
+        None => granite::error!("The root program has no machine capability to pass on."),
     }
     (caps, String::new())
 }

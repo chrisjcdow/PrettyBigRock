@@ -46,14 +46,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("framebuffer: {e}");
+            granite::error!("framebuffer: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("framebuffer: {why}");
+            granite::error!("framebuffer: {why}");
             1
         }
     }
@@ -79,7 +79,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         .map(0, size, perm::READ_WRITE | perm::WRITE_COMBINING)
         .map_err(|_| "can't map the screen's memory")?;
     let service = Endpoint::create().map_err(|_| "can't make an endpoint")?;
-    granite::println!(
+    granite::info!(
         "framebuffer: {}x{}, {} bytes a pixel, {} bytes a row.",
         s.width,
         s.height,

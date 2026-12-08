@@ -75,7 +75,7 @@ mod program {
     /// Logs a line with the program's prefix.
     macro_rules! say {
         ($($arg:tt)*) => {
-            granite::println!("picker: {}", format_args!($($arg)*))
+            granite::info!("picker: {}", format_args!($($arg)*))
         };
     }
 

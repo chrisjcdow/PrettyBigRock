@@ -171,12 +171,12 @@ fn fingerprint(client: &block::Client, name: &str) -> Option<(Fingerprint, bool)
     let info = match client.info() {
         Ok(i) => i,
         Err(e) => {
-            granite::println!("storage: {name} won't say its size: {e}");
+            granite::warn!("storage: {name} won't say its size: {e}");
             return None;
         }
     };
     if info.sector_size != SECTOR as u32 {
-        granite::println!(
+        granite::warn!(
             "storage: {name} has {}-byte sectors, which aren't supported yet.",
             info.sector_size
         );
@@ -192,7 +192,7 @@ fn fingerprint(client: &block::Client, name: &str) -> Option<(Fingerprint, bool)
             (bus, d.model, d.serial, d.removable)
         }
         Err(e) => {
-            granite::println!("storage: {name} won't say what it is ({e}).");
+            granite::warn!("storage: {name} won't say what it is ({e}).");
             (Bus::Internal, String::new(), String::new(), false)
         }
     };
@@ -249,7 +249,7 @@ impl Disks {
             .map_err(CallError::Call)
             .and_then(|h| d.watch(Notification(h), *bits));
         if let Err(e) = r {
-            granite::println!("storage: can't watch the device manager's list: {e}");
+            granite::warn!("storage: can't watch the device manager's list: {e}");
         }
     }
 
@@ -271,7 +271,7 @@ impl Disks {
                     }
                     Err(e) if time::now() < end => {
                         if !matches!(e, CallError::Service(SupervisorError::NotReady)) {
-                            granite::println!("storage: can't find the device manager: {e}");
+                            granite::warn!("storage: can't find the device manager: {e}");
                         }
                         time::sleep_ms(50);
                         continue;
@@ -282,7 +282,7 @@ impl Disks {
             let Some(d) = &self.devices else { continue };
             match call(d) {
                 Err(e) if connection_lost(&e) && time::now() < end => {
-                    granite::println!("storage: the device manager has gone; finding it again.");
+                    granite::warn!("storage: the device manager has gone; finding it again.");
                     self.devices = None;
                     // Every id it gave out meant something to it alone.
                     self.generation += 1;
@@ -305,7 +305,7 @@ impl Disks {
             let list = match self.with_devices(|d| d.list_all()) {
                 Ok(l) => l,
                 Err(e) => {
-                    granite::println!("storage: can't list devices: {e}");
+                    granite::warn!("storage: can't list devices: {e}");
                     return;
                 }
             };
@@ -429,7 +429,7 @@ impl Disks {
                     e,
                     CallError::Service(DevicesError::NotReady | DevicesError::NoSuchDevice)
                 ) {
-                    granite::println!("storage: can't open device {}: {e}", d.id);
+                    granite::warn!("storage: can't open device {}: {e}", d.id);
                 }
                 return Err(());
             }
@@ -444,7 +444,7 @@ impl Disks {
         if let Some((&id, disk)) =
             self.real.iter_mut().find(|(_, x)| x.generation != generation && x.print.same(&print))
         {
-            granite::println!("storage: disk {id} found again, as device {}.", d.id);
+            granite::info!("storage: disk {id} found again, as device {}.", d.id);
             disk.device = d.id;
             disk.generation = generation;
             disk.client = Some(client);
@@ -493,7 +493,7 @@ impl Disks {
                     return true;
                 }
                 if time::now() > end {
-                    granite::println!("storage: disk {id} wasn't found again; it has gone.");
+                    granite::warn!("storage: disk {id} wasn't found again; it has gone.");
                     self.mark_gone(id);
                     return false;
                 }
@@ -511,18 +511,18 @@ impl Disks {
                         fingerprint(&c, &name).is_some_and(|(p, _)| self.real[&id].print.same(&p));
                     let Some(d) = self.real.get_mut(&id) else { return false };
                     if !same {
-                        granite::println!(
+                        granite::error!(
                             "storage: disk {id} isn't the disk it was; its volumes fail."
                         );
                         d.failed = true;
                         return false;
                     }
-                    granite::println!("storage: reconnected to disk {id}'s driver.");
+                    granite::info!("storage: reconnected to disk {id}'s driver.");
                     d.client = Some(c);
                     return true;
                 }
                 Err(CallError::Service(DevicesError::Disabled)) => {
-                    granite::println!(
+                    granite::error!(
                         "storage: disk {id}'s driver has been given up on; its volumes fail."
                     );
                     if let Some(d) = self.real.get_mut(&id) {
@@ -538,9 +538,7 @@ impl Disks {
                     return false;
                 }
                 Err(e) if time::now() > end => {
-                    granite::println!(
-                        "storage: disk {id}'s driver is gone ({e}); its volumes fail."
-                    );
+                    granite::error!("storage: disk {id}'s driver is gone ({e}); its volumes fail.");
                     if let Some(d) = self.real.get_mut(&id) {
                         d.failed = true;
                     }

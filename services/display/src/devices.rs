@@ -189,7 +189,7 @@ impl Watcher {
 
     fn report(&mut self, problem: String) {
         if self.problem.as_ref() != Some(&problem) {
-            granite::println!("display: {problem}");
+            granite::warn!("display: {problem}");
             self.problem = Some(problem);
         }
     }
@@ -259,9 +259,9 @@ impl Watcher {
                 && !why.is_empty()
             {
                 if self.tried(d.id) >= MAX_TRIES {
-                    granite::println!("display: leaving {} alone: {why}", d.name);
+                    granite::warn!("display: leaving {} alone: {why}", d.name);
                 } else {
-                    granite::println!("display: can't use {} yet: {why}", d.name);
+                    granite::warn!("display: can't use {} yet: {why}", d.name);
                 }
             }
         }
@@ -324,7 +324,7 @@ impl Watcher {
 
     fn seat_lost(&mut self) {
         if let Some(s) = self.seat.take() {
-            granite::println!("display: the input service has gone; looking for it again.");
+            granite::warn!("display: the input service has gone; looking for it again.");
             s.stop.store(true, Ordering::Release);
         }
     }
@@ -385,7 +385,7 @@ impl Watcher {
         };
         match thread::spawn(move || t.run()) {
             Ok(_) => {
-                granite::println!("display: the seat is ours.");
+                granite::info!("display: the seat is ours.");
                 self.problem = None;
                 self.seat = Some(Seat { _client: client, stop, done });
             }
@@ -469,7 +469,7 @@ impl SeatThread {
                     .collect();
                 self.shared.push(Message::Tablets(tablets));
             }
-            Err(e) => granite::println!("display: can't ask the seat for its devices: {e}"),
+            Err(e) => granite::warn!("display: can't ask the seat for its devices: {e}"),
         }
     }
 }

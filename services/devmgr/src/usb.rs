@@ -107,9 +107,9 @@ pub fn poll(drivers: &[Driver<'_>], host_ep: &Endpoint, selftest: bool, note: &N
                     }
                 }
                 Ok(Err(e)) => {
-                    granite::println!("devmgr: can't watch the USB host driver {id}: {e}")
+                    granite::error!("devmgr: can't watch the USB host driver {id}: {e}")
                 }
-                Err(e) => granite::println!("devmgr: can't copy a notification: {e}"),
+                Err(e) => granite::error!("devmgr: can't copy a notification: {e}"),
             }
         }
         collect(id, &c, &service, drivers, host_ep, selftest, note);
@@ -133,7 +133,7 @@ fn collect(
         let r = match c.changes() {
             Ok(r) => r,
             Err(e) => {
-                granite::println!("devmgr: the USB host driver {id} can't list its changes: {e}");
+                granite::warn!("devmgr: the USB host driver {id} can't list its changes: {e}");
                 return;
             }
         };
@@ -204,7 +204,7 @@ fn added(
         }
     };
     if paired {
-        granite::println!("devmgr: {}: found again.", i.path);
+        granite::info!("devmgr: {}: found again.", i.path);
         return;
     }
     let target = Target::Usb {
@@ -227,7 +227,7 @@ fn added(
     let label = format!("{:04x}:{:04x}", i.vendor, i.product);
     let part = UsbPart { child: i.child, iface: i.clone(), lost: false, waiting: None };
     let Some(d) = chosen else {
-        granite::println!(
+        granite::info!(
             "devmgr: {} (usb {label}, class {:02x}:{:02x}:{:02x}): no driver.",
             i.path,
             i.class,
@@ -243,7 +243,7 @@ fn added(
         });
         return;
     };
-    granite::println!("devmgr: {} (usb {label}): {}.", i.path, drivers[d].name);
+    granite::info!("devmgr: {} (usb {label}): {}.", i.path, drivers[d].name);
     let started = open(c, i.child).and_then(|cap| {
         let record = drivers::UsbRecord {
             vendor: i.vendor,
@@ -267,7 +267,7 @@ fn added(
             (DeviceState::Starting, Some(s), Some(p))
         }
         Err(why) => {
-            granite::println!("devmgr: {}: {why}", i.path);
+            granite::error!("devmgr: {}: {why}", i.path);
             (DeviceState::Disabled, None, None)
         }
     };
@@ -339,7 +339,7 @@ fn removed(host: u32, child: u32) {
         gone
     };
     if let Some(e) = gone {
-        granite::println!("devmgr: {}: unplugged.", e.path);
+        granite::info!("devmgr: {}: unplugged.", e.path);
         forget(e);
     }
 }
@@ -382,7 +382,7 @@ fn give_back(host: u32, c: &usb_host::Client) {
             }
             Err(why) => {
                 // Gone meanwhile: the class driver ends, and its entry with it.
-                granite::println!("devmgr: interface {child}: {why}");
+                granite::warn!("devmgr: interface {child}: {why}");
                 let e = g.devices.remove(at);
                 g.changed();
                 drop(g);
@@ -423,7 +423,7 @@ fn expire() {
         gone
     };
     for e in gone {
-        granite::println!("devmgr: {}: not found again after its host driver restarted.", e.path);
+        granite::warn!("devmgr: {}: not found again after its host driver restarted.", e.path);
         forget(e);
     }
 }

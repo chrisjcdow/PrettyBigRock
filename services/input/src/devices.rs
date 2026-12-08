@@ -235,7 +235,7 @@ impl Devices {
     /// Prints `problem` unless it was the last thing printed.
     fn report(&mut self, problem: String) {
         if self.problem.as_ref() != Some(&problem) {
-            granite::println!("input: {problem}");
+            granite::warn!("input: {problem}");
             self.problem = Some(problem);
         }
     }
@@ -262,7 +262,7 @@ impl Devices {
     /// mean something else to the next one. The main thread is told at once, without waiting
     /// for the readers to notice.
     fn devmgr_gone(&mut self) {
-        granite::println!("input: the device manager has gone; looking for it again.");
+        granite::warn!("input: the device manager has gone; looking for it again.");
         self.devmgr = None;
         self.watching = false;
         self.ignored.clear();
@@ -350,13 +350,13 @@ impl Devices {
             }
         };
         if tries >= MAX_TRIES {
-            granite::println!("input: leaving {name} alone: {why}");
+            granite::warn!("input: leaving {name} alone: {why}");
             if self.ignored.len() >= MAX_REMEMBERED {
                 self.ignored.remove(0);
             }
             self.ignored.push(id);
         } else {
-            granite::println!("input: can't use {name}: {why}");
+            granite::warn!("input: can't use {name}: {why}");
         }
     }
 
@@ -477,7 +477,7 @@ impl Reader {
             }
         }
         if !self.flags.stop.load(Ordering::Acquire) {
-            granite::println!("input: {} has gone.", self.name);
+            granite::info!("input: {} has gone.", self.name);
         }
         // (If the watcher already said so, the main thread ignores the second telling.)
         self.shared.push(Message::Gone { key: self.key });

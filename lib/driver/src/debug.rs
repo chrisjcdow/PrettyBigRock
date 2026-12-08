@@ -32,7 +32,7 @@ struct Crasher;
 
 impl debug::Server for Crasher {
     fn crash(&mut self, kind: CrashKind, _reply: debug::crash::Reply) {
-        granite::println!("driver: crashing on purpose ({kind:?})");
+        granite::info!("driver: crashing on purpose ({kind:?})");
         match kind {
             CrashKind::NullWrite => {
                 // SAFETY: none: this is the point. The write faults and the process ends.

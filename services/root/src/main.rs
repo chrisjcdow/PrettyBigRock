@@ -59,14 +59,14 @@ granite::main!(main);
 
 fn main(mut start: granite::Start) -> i32 {
     let Some(h) = start.take(role::ARCHIVE) else {
-        granite::println!("The root program was started without the start-up archive.");
+        granite::error!("The root program was started without the start-up archive.");
         return 1;
     };
     let archive_mem = Memory(h);
     let mapping = match archive_mem.map(perm::READ) {
         Ok(m) => m,
         Err(e) => {
-            granite::println!("The root program can't map the start-up archive: {e}");
+            granite::error!("The root program can't map the start-up archive: {e}");
             return 1;
         }
     };
@@ -79,7 +79,7 @@ fn main(mut start: granite::Start) -> i32 {
     let archive = match Archive::parse(bytes) {
         Ok(a) => a,
         Err(e) => {
-            granite::println!("The start-up archive is damaged: {e}");
+            granite::error!("The start-up archive is damaged: {e}");
             return 1;
         }
     };
@@ -88,7 +88,7 @@ fn main(mut start: granite::Start) -> i32 {
     }
     let text = start.args().split_whitespace().any(|w| w == "text");
     let log_screen = start.args().split_whitespace().any(|w| w == "logscreen");
-    granite::println!(
+    granite::info!(
         "The root program is running, with {} files in the start-up archive{}.",
         archive.count(),
         if log_screen {
@@ -110,7 +110,7 @@ fn main(mut start: granite::Start) -> i32 {
     let sup = match start_system(&archive, archive_mem.0.raw(), &start, screen, test) {
         Ok(s) => s,
         Err(e) => {
-            granite::println!("The root program can't supervise: {e}");
+            granite::error!("The root program can't supervise: {e}");
             return 1;
         }
     };
@@ -190,7 +190,7 @@ pub fn start_system(
             continue;
         }
         if let Err(e) = sup.start(kind, args) {
-            granite::println!("The root program can't start {}: {e}", kind.program());
+            granite::error!("The root program can't start {}: {e}", kind.program());
         }
     }
     Ok(sup)

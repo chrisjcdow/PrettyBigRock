@@ -47,14 +47,14 @@ pub fn load<'a>(archive: &Archive<'a>) -> Vec<Driver<'a>> {
             continue;
         };
         let Some(program) = archive.find(&format!("drivers/{name}")) else {
-            granite::println!("devmgr: {} has no program; skipped.", e.name);
+            granite::warn!("devmgr: {} has no program; skipped.", e.name);
             continue;
         };
         match Manifest::parse(e.data) {
             Ok(manifest) => {
                 out.push(Driver { name: String::from(name), manifest, program: program.data })
             }
-            Err(err) => granite::println!("devmgr: {} is wrong ({err:?}); skipped.", e.name),
+            Err(err) => granite::warn!("devmgr: {} is wrong ({err:?}); skipped.", e.name),
         }
     }
     out
@@ -210,7 +210,7 @@ pub fn plan(
         let mode = if w.level { granite::device::line_mode::LEVEL } else { 0 }
             | if w.active_low { granite::device::line_mode::ACTIVE_LOW } else { 0 };
         if let Err(e) = one.configure(0, mode) {
-            granite::println!(
+            granite::warn!(
                 "devmgr: line {} can't be configured now ({e}); it is shared.",
                 w.number
             );
@@ -327,7 +327,7 @@ fn copy_log_control(log_control: Option<&Handle>) -> Option<Handle> {
         // (`DUPLICATE` and `TRANSFER` too, so that `start` can give the driver a copy: the driver's
         // copy has only `CONTROL`.)
         h.duplicate(rights::CONTROL | rights::DUPLICATE | rights::TRANSFER)
-            .map_err(|e| granite::println!("devmgr: copying the kernel log for the screen: {e}"))
+            .map_err(|e| granite::warn!("devmgr: copying the kernel log for the screen: {e}"))
             .ok()
     })
 }

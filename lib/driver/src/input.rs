@@ -167,7 +167,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("input: answer failed: {e}");
+        granite::warn!("input: answer failed: {e}");
     }
 }
 

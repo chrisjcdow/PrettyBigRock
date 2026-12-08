@@ -44,7 +44,7 @@ mod program {
 
     macro_rules! say {
         ($($arg:tt)*) => {
-            granite::println!("notepad: {}", format_args!($($arg)*))
+            granite::info!("notepad: {}", format_args!($($arg)*))
         };
     }
 

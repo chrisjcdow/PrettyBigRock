@@ -184,6 +184,10 @@ None.
 
 ## Changes
 
+- 8 December 2026 (M8 stage 0): every program's messages now have their level (section 2):
+  about 120 errors, 190 warnings, 110 info lines and a few debug lines across the services,
+  drivers, apps and libraries. Lines the boot tests read stay at info, and self-tests are
+  unchanged.
 - 7 December 2026 (Roxy, visit 3): Roxy's firmware offered `PBR LOGS` as a second "UEFI"
   entry to start from, as firmware does with a FAT partition on a stick. Its GPT entry now has
   attribute bit 1, "no block I/O protocol", which tells firmware to leave the partition alone;

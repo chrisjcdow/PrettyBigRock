@@ -170,7 +170,7 @@ impl<B: Backend> Display<B> {
             // Revoking destroys every copy made from this capability, wherever it is now, and
             // unmaps the memory from whoever mapped it through one.
             if let Err(e) = shared.memory.0.revoke() {
-                granite::println!("{}: can't take buffer {id} back: {e}", self.name);
+                granite::warn!("{}: can't take buffer {id} back: {e}", self.name);
             }
         }
         self.backend.destroy(id);
@@ -180,7 +180,7 @@ impl<B: Backend> Display<B> {
         if let Err(e) = r
             && e != granite::Error::PeerGone
         {
-            granite::println!("{}: answer failed: {e}", self.name);
+            granite::warn!("{}: answer failed: {e}", self.name);
         }
     }
 }
@@ -204,7 +204,7 @@ impl<B: Backend> display::Server for Display<B> {
         if let Some(log) = self.log_control.take()
             && let Err(e) = granite::device::console_screen_release(&log)
         {
-            granite::println!("{}: can't take the screen from the kernel: {e}", self.name);
+            granite::error!("{}: can't take the screen from the kernel: {e}", self.name);
         }
         let (badge, old) = self.rules.take();
         self.destroy_all(&old);

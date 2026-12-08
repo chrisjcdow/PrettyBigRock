@@ -278,7 +278,7 @@ impl Devices {
     /// Prints `problem` unless it was the last thing printed.
     fn report(&mut self, problem: String) {
         if self.problem.as_ref() != Some(&problem) {
-            granite::println!("console: {problem}");
+            granite::warn!("console: {problem}");
             self.problem = Some(problem);
         }
     }
@@ -312,7 +312,7 @@ impl Devices {
     /// something else to the next one. (The seat is the input service's, which finds its
     /// devices again by itself: the console keeps the seat.)
     fn devmgr_gone(&mut self) {
-        granite::println!("console: the device manager has gone; looking for it again.");
+        granite::warn!("console: the device manager has gone; looking for it again.");
         self.devmgr = None;
         self.ignored.clear();
         self.tries.clear();
@@ -323,7 +323,7 @@ impl Devices {
     /// the next look takes the seat from the new input service.
     fn seat_lost(&mut self) {
         if let Some(seat) = self.seat.take() {
-            granite::println!("console: the input service has gone; looking for it again.");
+            granite::warn!("console: the input service has gone; looking for it again.");
             self.shared.seat.store(false, Ordering::Release);
             seat.flags.stop.store(true, Ordering::Release);
             self.retiring.push(seat);
@@ -418,7 +418,7 @@ impl Devices {
         // with it, which is how a new thread is given its ring.
         match thread::spawn(move || thread.run()) {
             Ok(handle) => {
-                granite::println!("console: keys come from the input service.");
+                granite::info!("console: keys come from the input service.");
                 self.problem = None;
                 self.seat = Some(Seat { _client: client, flags, thread: handle });
             }
@@ -436,7 +436,7 @@ impl Devices {
             .as_ref()
             .is_some_and(|client| matches!(client.screens(), Err(ref e) if lost(e)));
         if gone {
-            granite::println!("console: the screen has gone; looking for it again.");
+            granite::warn!("console: the screen has gone; looking for it again.");
             self.display = None;
         }
     }
@@ -507,13 +507,13 @@ impl Devices {
             }
         };
         if tries >= MAX_TRIES {
-            granite::println!("console: leaving {name} alone: {why}");
+            granite::warn!("console: leaving {name} alone: {why}");
             if self.ignored.len() >= MAX_REMEMBERED {
                 self.ignored.remove(0);
             }
             self.ignored.push(id);
         } else {
-            granite::println!("console: can't use {name}: {why}");
+            granite::warn!("console: can't use {name}: {why}");
         }
     }
 

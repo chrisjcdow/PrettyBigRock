@@ -42,19 +42,19 @@ pub fn enable_acpi_mode(host: &Machine, f: &FadtFixed) {
     }
     let Ok(port) = u16::try_from(f.smi_command) else { return };
     if port == 0 || f.acpi_enable == 0 {
-        granite::println!("acpi: not in ACPI mode, and no way to switch it on.");
+        granite::error!("acpi: not in ACPI mode, and no way to switch it on.");
         return;
     }
     let _ = host.port_out(port, 8, u64::from(f.acpi_enable));
     let end = time::after_ms(3000);
     while time::now() < end {
         if on(host) {
-            granite::println!("acpi: switched into ACPI mode.");
+            granite::info!("acpi: switched into ACPI mode.");
             return;
         }
         time::sleep_ms(10);
     }
-    granite::println!("acpi: the firmware didn't switch into ACPI mode.");
+    granite::error!("acpi: the firmware didn't switch into ACPI mode.");
 }
 
 /// Turns off every event M7 doesn't handle (note 0028, section 3, step 5): each GPE block's
@@ -104,16 +104,16 @@ pub fn off(aml: &mut Aml<Machine>, f: &FadtFixed) -> AcpiError {
     if aml.find(None, "\\_PTS").is_some()
         && let Err(e) = aml.evaluate("\\_PTS", &[pbr_aml::Value::Integer(5)])
     {
-        granite::println!("acpi: \\_PTS(5) failed: {e}");
+        granite::warn!("acpi: \\_PTS(5) failed: {e}");
     }
     let types = match aml.sleep_type(5) {
         Ok(t) => t,
         Err(e) => {
-            granite::println!("acpi: no way to turn this computer off: \\_S5: {e}");
+            granite::error!("acpi: no way to turn this computer off: \\_S5: {e}");
             return AcpiError::NotFound;
         }
     };
-    granite::println!("acpi: turning the computer off (sleep type {}, {}).", types.a, types.b);
+    granite::info!("acpi: turning the computer off (sleep type {}, {}).", types.a, types.b);
     let host = aml.host();
     for (status, _) in pm1_blocks(f) {
         let _ = host.port_out(status, 16, WAK_STS);
@@ -134,6 +134,6 @@ pub fn off(aml: &mut Aml<Machine>, f: &FadtFixed) -> AcpiError {
         }
     }
     time::sleep_ms(3000);
-    granite::println!("acpi: still running 3 seconds after turning off.");
+    granite::error!("acpi: still running 3 seconds after turning off.");
     AcpiError::Failed
 }

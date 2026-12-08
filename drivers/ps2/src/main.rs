@@ -40,14 +40,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("ps2: {e}");
+            granite::error!("ps2: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("ps2: {why}");
+            granite::error!("ps2: {why}");
             3
         }
     }
@@ -64,7 +64,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let host = dev.host.take().ok_or("no endpoint to the device manager")?;
     let mut ctl = Controller { ports, command };
     let mouse_present = ctl.start()?;
-    granite::println!("ps2: controller started{}.", if mouse_present { "" } else { " (no mouse)" });
+    granite::info!("ps2: controller started{}.", if mouse_present { "" } else { " (no mouse)" });
 
     let service = Endpoint::create().map_err(|_| "can't make an endpoint")?;
     let _bound = dev.bind_interrupts(&service).map_err(|e| e.0)?;
@@ -168,7 +168,7 @@ impl Controller {
         self.command(0xA8)?;
         let keyboard = self.send(false, 0xF4)?; // start sending scan codes
         if !keyboard {
-            granite::println!("ps2: no keyboard answers");
+            granite::warn!("ps2: no keyboard answers");
         }
         let mouse = self.send(true, 0xF6)? && self.send(true, 0xF4)?;
         // Now let both raise interrupts.

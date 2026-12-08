@@ -53,7 +53,7 @@ impl Screen {
     /// Logs why the terminal can't be used, for the person reading the log: the user can't be
     /// told, since the terminal is what shows them anything.
     fn lost(what: &str, e: CallError<TerminalError>) -> Gone {
-        granite::println!("shell: the terminal failed while {what}: {e}");
+        granite::error!("shell: the terminal failed while {what}: {e}");
         Gone
     }
 }
@@ -75,7 +75,7 @@ impl Console for Screen {
 fn main(mut start: granite::Start) -> i32 {
     let files = Files::from_start(&mut start);
     let Some(terminal) = start.take(ROLE_TERMINAL) else {
-        granite::println!("shell: it was not given a terminal, so there is nowhere to type.");
+        granite::error!("shell: it was not given a terminal, so there is nowhere to type.");
         return 1;
     };
     let screen = Screen { terminal: terminal::Client::new(Endpoint(terminal)) };

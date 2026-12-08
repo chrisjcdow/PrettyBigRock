@@ -194,6 +194,6 @@ extern "C" fn entry(block: u64, sys_page: u64, msg: u64) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    crate::println!("panicked: {info}");
+    crate::error!("panicked: {info}");
     sys::process_exit(101)
 }

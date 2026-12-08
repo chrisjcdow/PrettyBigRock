@@ -60,7 +60,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("power: {e}");
+            granite::error!("power: {e}");
             1
         }
     }
@@ -70,7 +70,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let endpoint = Endpoint(start.take(role::OWN).ok_or("started without an endpoint to serve")?);
     let machine = start.take(role::POWER).map(Machine);
     if machine.is_none() {
-        granite::println!("power: started without the machine capability.");
+        granite::error!("power: started without the machine capability.");
     }
     let pressed = Notification::create().map_err(|e| format!("a notification: {e}"))?;
     endpoint.bind(&pressed).map_err(|e| format!("binding the endpoint: {e}"))?;
@@ -95,14 +95,14 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
                 }
             }
             Ok(Event::Signal(bits)) if bits & BUTTON != 0 => {
-                granite::println!("power: the power button was pressed.");
+                granite::info!("power: the power button was pressed.");
                 if let Some((n, b)) = &s.button {
                     let _ = n.signal(*b);
                 }
             }
             Ok(_) => {}
             Err(e) => {
-                granite::println!("power: receive failed: {e}");
+                granite::warn!("power: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
@@ -117,7 +117,7 @@ fn find_acpi(parent: Endpoint, pressed: &Notification) -> (Option<acpi_if::Clien
     let ep = match p.lookup("acpi") {
         Ok(h) => Endpoint(h),
         Err(e) => {
-            granite::println!("power: no ACPI service ({e}).");
+            granite::warn!("power: no ACPI service ({e}).");
             return (None, false);
         }
     };
@@ -129,12 +129,12 @@ fn find_acpi(parent: Endpoint, pressed: &Notification) -> (Option<acpi_if::Clien
             Ok(()) => true,
             Err(CallError::Service(AcpiError::NotSupported)) => false,
             Err(e) => {
-                granite::println!("power: watching the power button: {e}");
+                granite::warn!("power: watching the power button: {e}");
                 false
             }
         },
         Err(e) => {
-            granite::println!("power: can't copy its notification: {e}");
+            granite::warn!("power: can't copy its notification: {e}");
             false
         }
     };
@@ -170,13 +170,13 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("power: answer failed: {e}");
+        granite::warn!("power: answer failed: {e}");
     }
 }
 
 impl power_if::Server for Service {
     fn off(&mut self, reply: power_if::off::Reply) {
-        granite::println!("power: turning the computer off.");
+        granite::info!("power: turning the computer off.");
         #[cfg(target_arch = "x86_64")]
         {
             // The ACPI service turns it off; it answers only if it couldn't.
@@ -185,7 +185,7 @@ impl power_if::Server for Service {
             };
             match acpi.off() {
                 Ok(()) => {}
-                Err(e) => granite::println!("power: the ACPI service couldn't turn it off: {e}"),
+                Err(e) => granite::warn!("power: the ACPI service couldn't turn it off: {e}"),
             }
             answered(reply.err(PowerError::NotSupported));
         }
@@ -195,18 +195,18 @@ impl power_if::Server for Service {
                 Some(m) => m.power(Power::Off),
                 None => granite::Error::NoRight,
             };
-            granite::println!("power: the kernel couldn't turn it off: {e}");
+            granite::error!("power: the kernel couldn't turn it off: {e}");
             answered(reply.err(PowerError::NotSupported));
         }
     }
 
     fn restart(&mut self, reply: power_if::restart::Reply) {
-        granite::println!("power: restarting the computer.");
+        granite::info!("power: restarting the computer.");
         let e = match &self.machine {
             Some(m) => m.power(Power::Restart),
             None => granite::Error::NoRight,
         };
-        granite::println!("power: the kernel couldn't restart it: {}", format!("{e}"));
+        granite::error!("power: the kernel couldn't restart it: {}", format!("{e}"));
         answered(reply.err(PowerError::NotSupported));
     }
 

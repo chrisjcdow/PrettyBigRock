@@ -38,14 +38,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("virtio-blk: {e}");
+            granite::error!("virtio-blk: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("virtio-blk: {why}");
+            granite::error!("virtio-blk: {why}");
             1
         }
     }
@@ -87,10 +87,10 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let note = dev.bind_interrupts(&service).map_err(|e| e.0)?;
     let bars = core::mem::replace(&mut dev.bars, [const { None }; 6]);
     let blk = Block::start(layout, bars, dma, bus, vector).map_err(|e| {
-        granite::println!("virtio-blk: the device can't be started: {e:?}");
+        granite::error!("virtio-blk: the device can't be started: {e:?}");
         "the device can't be started"
     })?;
-    granite::println!(
+    granite::info!(
         "virtio-blk: {} sectors, {}, {}",
         blk.sectors(),
         if blk.read_only() { "read-only" } else { "read-write" },
@@ -164,7 +164,7 @@ impl Disk {
     /// If the device is broken, ends the driver (after the caller has been answered).
     fn end_if_broken(&mut self, broken: Option<&'static str>) {
         if let Some(why) = broken {
-            granite::println!("virtio-blk: {why}; ending so that I am restarted");
+            granite::error!("virtio-blk: {why}; ending so that I am restarted");
             self.blk.stop();
             process::exit(3);
         }
@@ -176,7 +176,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("virtio-blk: answer failed: {e}");
+        granite::warn!("virtio-blk: answer failed: {e}");
     }
 }
 

@@ -95,7 +95,7 @@ const RIGHT: u16 = 2;
 /// Logs a line with the program's prefix.
 macro_rules! say {
     ($($arg:tt)*) => {
-        granite::println!("desktop: {}", format_args!($($arg)*))
+        granite::info!("desktop: {}", format_args!($($arg)*))
     };
 }
 

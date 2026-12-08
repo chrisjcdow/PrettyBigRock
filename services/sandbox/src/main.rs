@@ -413,7 +413,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("sandbox: {e}");
+            granite::error!("sandbox: {e}");
             1
         }
     }
@@ -493,7 +493,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         next_app: 1,
         next_job: 1,
     };
-    granite::println!(
+    granite::info!(
         "sandbox ({}): the session holds {} entries{}.",
         s.user,
         s.files.entries().len(),
@@ -508,7 +508,7 @@ fn serve(s: &mut Sandbox) {
     let ep = match s.endpoint.0.duplicate(rights::ALL) {
         Ok(h) => Endpoint(h),
         Err(e) => {
-            granite::println!("sandbox ({}): can't copy its endpoint: {e}", s.user);
+            granite::error!("sandbox ({}): can't copy its endpoint: {e}", s.user);
             return;
         }
     };
@@ -552,7 +552,7 @@ fn serve(s: &mut Sandbox) {
             Ok(Event::Gone(b)) => s.launches.retain(|l| l.caller != b),
             Err(granite::Error::TimedOut) => {}
             Err(e) => {
-                granite::println!("sandbox ({}): receive failed: {e}", s.user);
+                granite::warn!("sandbox ({}): receive failed: {e}", s.user);
                 time::sleep_ms(10);
             }
         }
@@ -568,7 +568,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("sandbox: answer failed: {e}");
+        granite::warn!("sandbox: answer failed: {e}");
     }
 }
 
@@ -699,13 +699,13 @@ impl Sandbox {
         let program = self.archive.find(&format!("apps/{name}"));
         let Some(text) = self.archive.find(&format!("apps/{name}.app")) else {
             if program.is_some() {
-                granite::println!("sandbox ({}): {name} has no manifest.", self.user);
+                granite::warn!("sandbox ({}): {name} has no manifest.", self.user);
                 return Err(SandboxError::BadManifest);
             }
             return Err(SandboxError::NoSuchApp);
         };
         let app = App::parse(text.data).map_err(|e| {
-            granite::println!("sandbox ({}): {name}'s manifest is malformed: {e:?}", self.user);
+            granite::warn!("sandbox ({}): {name}'s manifest is malformed: {e:?}", self.user);
             SandboxError::BadManifest
         })?;
         if program.is_none() {
@@ -730,17 +730,14 @@ impl Sandbox {
         let app = self.manifest(name)?;
         // 2. What it gets. Every app in the start-up archive is a system app.
         let rules = self.rules().map_err(|e| {
-            granite::println!(
+            granite::error!(
                 "sandbox ({}): the rules file {e}, so nothing is launched until it is fixed.",
                 self.user
             );
             SandboxError::BadRules
         })?;
         let d = decide(name, &app, &rules, true).map_err(|Refused::SystemOnly| {
-            granite::println!(
-                "sandbox ({}): {name} asks for what only system apps may.",
-                self.user
-            );
+            granite::warn!("sandbox ({}): {name} asks for what only system apps may.", self.user);
             SandboxError::BadManifest
         })?;
         let mut grants = Vec::new();
@@ -751,7 +748,7 @@ impl Sandbox {
                     .files
                     .info(&path)
                     .map_err(|e| {
-                        granite::println!("sandbox ({}): {path}: {e}", self.user);
+                        granite::error!("sandbox ({}): {path}: {e}", self.user);
                         SandboxError::Failed
                     })?
                     .rights;
@@ -894,7 +891,7 @@ impl Sandbox {
         match thread {
             Ok(t) => self.checking.push(Checking { job, caller, path, to, thread: Some(t) }),
             Err(e) => {
-                granite::println!("sandbox ({}): a helper thread: {e}", self.user);
+                granite::error!("sandbox ({}): a helper thread: {e}", self.user);
                 to.fail(SandboxError::NoMemory);
             }
         }
@@ -1009,7 +1006,7 @@ impl Sandbox {
         })();
         match early {
             Err(e) => {
-                granite::println!("sandbox ({user}): not granting {path} to app {id}: {e:?}");
+                granite::warn!("sandbox ({user}): not granting {path} to app {id}: {e:?}");
                 answered(reply.err(e))
             }
             Ok(Some((held, rest))) => {
@@ -1066,7 +1063,7 @@ impl Sandbox {
             return Err(SandboxError::TooMany);
         }
         let theirs = own.duplicate(CLIENT).map_err(|_| SandboxError::Failed)?;
-        granite::println!(
+        granite::info!(
             "sandbox ({user}): {} was given {path} ({}), chosen in the picker.",
             app.name,
             if rights & FsRights::WRITE.0 != 0 { "read and write" } else { "read" }
@@ -1140,7 +1137,7 @@ impl Sandbox {
             match self.files.create(&path, true, rw) {
                 Ok(_) | Err(FilesError::File(file::FileError::AlreadyExists)) => {}
                 Err(e) => {
-                    granite::println!("sandbox ({}): making {path}: {e}", self.user);
+                    granite::warn!("sandbox ({}): making {path}: {e}", self.user);
                     return Err(SandboxError::Failed);
                 }
             }
@@ -1180,7 +1177,7 @@ impl Sandbox {
         match client.client(app, title, display::ClientFlags(flags), launched) {
             Ok(ep) => Some((ep, copy)),
             Err(e) => {
-                granite::println!("sandbox ({}): no window capability for {title}: {e}", self.user);
+                granite::warn!("sandbox ({}): no window capability for {title}: {e}", self.user);
                 None
             }
         }
@@ -1212,7 +1209,7 @@ impl Sandbox {
             .0
             .duplicate(rights::INSPECT | rights::WATCH | rights::TRANSFER | rights::DUPLICATE)
             .ok()?;
-        granite::println!(
+        granite::info!(
             "sandbox ({}): {name} has {} open already (app {id}): brought forward.",
             self.user,
             file.path
@@ -1262,7 +1259,7 @@ impl Sandbox {
                     }
                     match client.bring_forward(app.id) {
                         Ok(()) => return Some(app.id),
-                        Err(e) => granite::println!(
+                        Err(e) => granite::warn!(
                             "sandbox ({}): {} has {} open but can't be brought forward ({e}).",
                             self.user,
                             app.name,
@@ -1273,7 +1270,7 @@ impl Sandbox {
                 // The display server didn't answer in time: asking the other copies would
                 // only hold this program up longer.
                 Err(e) => {
-                    granite::println!(
+                    granite::warn!(
                         "sandbox ({}): asking the display server about {}: {e}",
                         self.user,
                         file.path
@@ -1292,7 +1289,7 @@ impl Sandbox {
         let Some(id) = self.bring_forward_showing(&asking.name, &file, Some(app), None) else {
             return Ok(false);
         };
-        granite::println!(
+        granite::info!(
             "sandbox ({}): {} chose {path} to open in app {app}, but app {id} has it open: \
              brought forward.",
             self.user,
@@ -1342,7 +1339,7 @@ impl Sandbox {
                     Ok(f) => g.cap = Some(f.into_handle()),
                     Err(FilesError::File(file::FileError::NotFound)) => {
                         // A place this user's home doesn't have: nothing to give.
-                        granite::println!(
+                        granite::warn!(
                             "sandbox ({}): {} asked for {}, which isn't there.",
                             self.user,
                             launch.name,
@@ -1351,7 +1348,7 @@ impl Sandbox {
                         continue;
                     }
                     Err(e) => {
-                        granite::println!("sandbox ({}): {}: {e}", self.user, g.path);
+                        granite::error!("sandbox ({}): {}: {e}", self.user, g.path);
                         return Err(SandboxError::Failed);
                     }
                 }
@@ -1482,7 +1479,7 @@ impl Sandbox {
             file_tree: &tree,
         })
         .map_err(|e| {
-            granite::println!("sandbox ({}): can't start {}: {e}", self.user, launch.name);
+            granite::error!("sandbox ({}): can't start {}: {e}", self.user, launch.name);
             if let Some(w) = &windows {
                 let _ = w.revoke();
             }
@@ -1500,7 +1497,7 @@ impl Sandbox {
         // have anything taken back, and its grants' capabilities, closed with the launch,
         // would leave its copies working.
         let unrecorded = |why: &str| {
-            granite::println!("sandbox ({}): {} {why}; it is stopped.", self.user, launch.name);
+            granite::error!("sandbox ({}): {} {why}; it is stopped.", self.user, launch.name);
             if let Some(w) = &windows {
                 let _ = w.revoke();
             }
@@ -1517,7 +1514,7 @@ impl Sandbox {
             .duplicate(rights::INSPECT | rights::WATCH | rights::TRANSFER | rights::DUPLICATE)
             .map_err(|_| unrecorded("can't be passed to its caller"))?;
         self.next_app += 1;
-        granite::println!(
+        granite::info!(
             "sandbox ({}): started {} as app {app_id}{}, holding {} entries{}.",
             self.user,
             launch.name,
@@ -1562,10 +1559,10 @@ impl Sandbox {
         if let Some(cap) = g.cap
             && let Err(e) = cap.revoke()
         {
-            granite::println!("sandbox ({user}): revoking {path}: {e}");
+            granite::warn!("sandbox ({user}): revoking {path}: {e}");
             return Err(SandboxError::Failed);
         }
-        granite::println!("sandbox ({user}): took {path} back from {}.", app.name);
+        granite::info!("sandbox ({user}): took {path} back from {}.", app.name);
         Ok(())
     }
 
@@ -1577,7 +1574,7 @@ impl Sandbox {
             let _ = w.revoke();
         }
         let _ = app.process.stop(0);
-        granite::println!("sandbox ({}): stopped {}.", self.user, app.name);
+        granite::info!("sandbox ({}): stopped {}.", self.user, app.name);
         if let Some(name) = app.kept {
             self.kept_ended(name);
         }
@@ -1593,7 +1590,7 @@ impl Sandbox {
             Decision::Restart { delay_ms } => k.due = Some(now_ms() + delay_ms),
             Decision::GiveUp => {
                 k.due = None;
-                granite::println!(
+                granite::error!(
                     "sandbox ({user}): the {} ended too often; it is left stopped.",
                     k.name
                 );
@@ -1623,7 +1620,7 @@ impl Sandbox {
                     )
                 )
             {
-                granite::println!("sandbox ({}): the terminal has gone.", self.user);
+                granite::warn!("sandbox ({}): the terminal has gone.", self.user);
                 self.terminal = None;
                 return;
             }
@@ -1635,7 +1632,7 @@ impl Sandbox {
         }
         let started = self.prepare(ITSELF, name, "").and_then(|id| self.start(ITSELF, id));
         if let Err(e) = started {
-            granite::println!("sandbox ({}): can't start the {name}: {e:?}", self.user);
+            granite::error!("sandbox ({}): can't start the {name}: {e:?}", self.user);
             self.kept_ended(name);
         }
     }
@@ -1647,7 +1644,7 @@ impl Sandbox {
         if self.display.take().is_none() {
             return;
         }
-        granite::println!("sandbox ({}): the display server has gone.", self.user);
+        granite::warn!("sandbox ({}): the display server has gone.", self.user);
         let windowed: Vec<u32> = self
             .apps
             .iter()
@@ -1676,7 +1673,7 @@ impl Sandbox {
             match a.process.info().map(|i| i.state) {
                 Ok(State::Running | State::Ending) => true,
                 state => {
-                    granite::println!("sandbox ({user}): {} ended: {state:?}.", a.name);
+                    granite::info!("sandbox ({user}): {} ended: {state:?}.", a.name);
                     kept_ended.extend(a.kept);
                     false
                 }

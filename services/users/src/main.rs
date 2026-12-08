@@ -272,7 +272,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("users: {e}");
+            granite::error!("users: {e}");
             1
         }
     }
@@ -297,7 +297,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let ended = Notification::create().map_err(|e| format!("a notification: {e}"))?;
     endpoint.bind(&ended).map_err(|e| format!("binding a notification: {e}"))?;
 
-    granite::println!("users: looking for the system volume.");
+    granite::info!("users: looking for the system volume.");
     let (system, mut users) = find_system(&storage, ignore_system, "")?;
     if !system.in_memory {
         retire_replaced(&system.root, &mut users);
@@ -353,10 +353,10 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     match s.users.iter().find(|u| u.kind == Kind::Admin).cloned() {
         Some(admin) => {
             if let Err(e) = s.start_session(&admin, History::new()) {
-                granite::println!("users: can't start {}'s session: {e}", admin.name);
+                granite::error!("users: can't start {}'s session: {e}", admin.name);
             }
         }
-        None => granite::println!("users: there is no administrator, so nobody is logged in."),
+        None => granite::warn!("users: there is no administrator, so nobody is logged in."),
     }
     serve(&mut s);
     Ok(())
@@ -527,11 +527,11 @@ fn retire_replaced(root: &file::Client, users: &mut Vec<User>) {
         }
         Ok(())
     }) {
-        Ok(()) => granite::println!("users: {name}, replaced and unused, has been removed."),
-        Err(why) => granite::println!("users: {why}."),
+        Ok(()) => granite::info!("users: {name}, replaced and unused, has been removed."),
+        Err(why) => granite::warn!("users: {why}."),
     }
     if let Err(e) = root.remove(REPLACED) {
-        granite::println!("users: removing {REPLACED}: {e}");
+        granite::warn!("users: removing {REPLACED}: {e}");
     }
 }
 
@@ -560,7 +560,7 @@ fn already_welcomed(root: &file::Client, name: &str) {
             write_file(root, &path, set.to_text().as_bytes(), false)
         });
     if let Err(e) = saved {
-        granite::println!("users: saving {name}'s first settings: {e}");
+        granite::warn!("users: saving {name}'s first settings: {e}");
     }
 }
 
@@ -605,7 +605,7 @@ fn look_up(parent: &supervisor::Client, name: &str) -> Option<Endpoint> {
         Ok(h) => Some(Endpoint(h)),
         Err(CallError::Service(SupervisorError::NotReady | SupervisorError::Stopped)) => None,
         Err(e) => {
-            granite::println!("users: finding the {name}: {e}");
+            granite::warn!("users: finding the {name}: {e}");
             None
         }
     }
@@ -673,7 +673,7 @@ fn find_system(
         match read_file(&root, "System/users.txt", users_txt::MAX_SIZE) {
             Ok(text) => match users_txt::parse(&text) {
                 Ok(users) => {
-                    granite::println!(
+                    granite::info!(
                         "users: the system volume is \"{}\", with {} users{}.",
                         v.label,
                         users.len(),
@@ -687,7 +687,7 @@ fn find_system(
                     match storage.system_volume(v.id) {
                         Ok(()) => {}
                         Err(CallError::Service(StorageError::Unsupported)) => {
-                            granite::println!(
+                            granite::warn!(
                                 "users: \"{}\" has users, but the system volume is on another \
                                  disk.",
                                 v.label
@@ -710,7 +710,7 @@ fn find_system(
                     return Ok((system, users));
                 }
                 Err((e, line)) => {
-                    granite::println!(
+                    granite::error!(
                         "users: System/users.txt on \"{}\" is damaged (line {line}: {e:?}); \
                          log in as owner and repair it under /Volumes.",
                         v.label
@@ -719,7 +719,7 @@ fn find_system(
                 }
             },
             Err(CallError::Service(FileError::NotFound | FileError::NotAFolder)) => {}
-            Err(e) => granite::println!("users: reading volume {}: {e}", v.id),
+            Err(e) => granite::warn!("users: reading volume {}: {e}", v.id),
         }
     }
     let id = storage
@@ -728,13 +728,13 @@ fn find_system(
     let root = open_ready(storage, id)?;
     let users = set_up(&root, "owner", "Owner")?;
     let state = if boot == Answer::TwoFound {
-        granite::println!(
+        granite::warn!(
             "Two disks look like the one PrettyBigRock started from, so neither is being used \
              for your files. Take out the one you didn't start from, then restart."
         );
         SystemState::TwoBootDisks
     } else {
-        granite::println!(
+        granite::warn!(
             "There's no system disk, so your files are kept in memory and are gone after a \
              restart."
         );
@@ -753,7 +753,7 @@ fn boot_disk(storage: &storage::Client) -> Answer {
         match storage.boot_disk() {
             Ok(BootDisk::Waiting) if time::now() < end => {
                 if !said {
-                    granite::println!("users: waiting for the disk the machine started from.");
+                    granite::info!("users: waiting for the disk the machine started from.");
                     said = true;
                 }
                 time::sleep_ms(100);
@@ -764,7 +764,7 @@ fn boot_disk(storage: &storage::Client) -> Answer {
             Ok(BootDisk::NotFound | BootDisk::Waiting) => return Answer::NotFound,
             Ok(_) => return Answer::NotExpected,
             Err(e) => {
-                granite::println!("users: asking for the boot disk: {e}");
+                granite::warn!("users: asking for the boot disk: {e}");
                 return Answer::NotExpected;
             }
         }
@@ -857,11 +857,11 @@ impl Service {
             match d.start(&user.name) {
                 Ok(started) => {
                     if let Err(e) = d.activate(started.number) {
-                        granite::println!("users: showing {}'s session: {e}", user.name);
+                        granite::warn!("users: showing {}'s session: {e}", user.name);
                     }
                     display_session = Some(started.session);
                 }
-                Err(e) => granite::println!("users: a display session for {}: {e}", user.name),
+                Err(e) => granite::warn!("users: a display session for {}: {e}", user.name),
             }
         }
         if let Some(d) = &display_session {
@@ -900,7 +900,7 @@ impl Service {
             return Err(format!("watching the sandbox manager: {e}"));
         }
         self.next_session += 1;
-        granite::println!(
+        granite::info!(
             "users: {} ({}) is logged in, with {} entries{}.",
             user.name,
             if user.kind == Kind::Admin { "administrator" } else { "standard" },
@@ -957,7 +957,7 @@ impl Service {
             self.settings_watchers.retain(|w| w.0 != s.number);
             match s.history.crashed(now_ms()) {
                 Decision::Restart { delay_ms } => {
-                    granite::println!(
+                    granite::warn!(
                         "users: {}'s session has ended ({state:?}); starting it again.",
                         s.user.name
                     );
@@ -967,7 +967,7 @@ impl Service {
                         due: now_ms() + delay_ms,
                     });
                 }
-                Decision::GiveUp => granite::println!(
+                Decision::GiveUp => granite::error!(
                     "users: {}'s session has ended ({state:?}) too often; it is left logged out.",
                     s.user.name
                 ),
@@ -986,7 +986,7 @@ impl Service {
             }
             let p = self.pending.remove(i);
             if let Err(e) = self.start_session(&p.user, p.history) {
-                granite::println!("users: can't start {}'s session again: {e}", p.user.name);
+                granite::warn!("users: can't start {}'s session again: {e}", p.user.name);
             }
         }
     }
@@ -1023,7 +1023,7 @@ impl Service {
                 continue;
             }
             let s = self.sessions.remove(i);
-            granite::println!(
+            granite::warn!(
                 "users: a volume {}'s session held has gone; starting it again.",
                 s.user.name
             );
@@ -1049,7 +1049,7 @@ impl Service {
             .find(|v| v.id == self.system.volume)
             .is_none_or(|v| v.state == VolumeState::Gone);
         if gone {
-            granite::println!(
+            granite::info!(
                 "The disk PrettyBigRock started from was removed, so nothing more can be saved. \
                  Put it back, then restart."
             );
@@ -1078,7 +1078,7 @@ impl Service {
             .map_err(CallError::Call)
             .and_then(|h| self.storage.watch(Notification(h), STORAGE_CHANGED));
         if let Err(e) = r {
-            granite::println!("users: can't watch the storage service's volumes: {e}");
+            granite::warn!("users: can't watch the storage service's volumes: {e}");
         }
     }
 
@@ -1124,7 +1124,7 @@ impl Service {
     /// belongs to that capability, so it lasts as long as this service keeps it.
     fn watch(&self, ep: &Endpoint, bit: u64) {
         if let Err(e) = ep.watch_receiver(&self.ended, bit) {
-            granite::println!("users: can't watch a service: {e}");
+            granite::warn!("users: can't watch a service: {e}");
         }
     }
 
@@ -1164,12 +1164,12 @@ impl Service {
         let path = format!("System/settings/{name}.txt");
         match read_file(&self.system.root, &path, settings::MAX_SIZE) {
             Ok(text) => Settings::parse(&text).unwrap_or_else(|e| {
-                granite::println!("users: {name}'s settings are ignored: {e}.");
+                granite::warn!("users: {name}'s settings are ignored: {e}.");
                 Settings::new()
             }),
             Err(CallError::Service(FileError::NotFound)) => Settings::new(),
             Err(e) => {
-                granite::println!("users: reading {name}'s settings: {e}");
+                granite::warn!("users: reading {name}'s settings: {e}");
                 Settings::new()
             }
         }
@@ -1185,14 +1185,14 @@ impl Service {
                 Ok(h) => Endpoint(h),
                 Err(CallError::Service(SupervisorError::NotReady)) => return None,
                 Err(e) => {
-                    granite::println!("users: finding the input service: {e}");
+                    granite::warn!("users: finding the input service: {e}");
                     return None;
                 }
             };
             // Ask to be told when it goes, so that its replacement is told the layout
             // again. (The watch belongs to this capability, which the client keeps.)
             if let Err(e) = endpoint.watch_receiver(&self.ended, INPUT_GONE) {
-                granite::println!("users: can't watch the input service: {e}");
+                granite::warn!("users: can't watch the input service: {e}");
             }
             let mut client = seat::Client::new(endpoint);
             client.set_timeout_ms(CHECK_TIMEOUT_MS);
@@ -1225,7 +1225,7 @@ impl Service {
             Ok(()) => self.layout_set = true,
             Err(CallError::Service(SeatError::NoSuchLayout)) => {
                 // Note 0021, section 5: the default, and a line in the log.
-                granite::println!(
+                granite::warn!(
                     "users: {owner}'s keyboard layout, {wanted}, isn't one there is; using {}.",
                     settings::DEFAULT_LAYOUT
                 );
@@ -1236,7 +1236,7 @@ impl Service {
             Err(e) => {
                 // Not something trying again would mend (the root program gave this service
                 // a capability that may not set layouts, say).
-                granite::println!("users: can't set the keyboard layout: {e}");
+                granite::warn!("users: can't set the keyboard layout: {e}");
                 self.layout_set = true;
             }
         }
@@ -1250,7 +1250,7 @@ impl Service {
             self.display.as_ref().is_some_and(|d| d.screens().is_err_and(|e| lost(&e)));
         let console_gone = self.console.as_ref().is_some_and(|c| c.size().is_err_and(|e| lost(&e)));
         let changed = if display_gone || console_gone {
-            granite::println!(
+            granite::warn!(
                 "users: the {} has gone.",
                 if display_gone { "display server" } else { "console" }
             );
@@ -1270,7 +1270,7 @@ impl Service {
         // (If the owner isn't logged in now, they get the screen when they next are.)
         if let Some(i) = self.sessions.iter().position(|s| s.user.name == owner) {
             let s = self.sessions.remove(i);
-            granite::println!("users: starting {owner}'s session again, for the screen.");
+            granite::info!("users: starting {owner}'s session again, for the screen.");
             self.restart_session(s);
         }
     }
@@ -1297,7 +1297,7 @@ impl Service {
         if let Err(e) = self.start_session(&user, history) {
             // Not the session's fault, so its restart policy isn't charged: it is tried again in
             // a moment.
-            granite::println!("users: can't start {}'s session again yet: {e}", user.name);
+            granite::warn!("users: can't start {}'s session again yet: {e}", user.name);
             self.pending.push(Pending { user, history, due: now_ms() + 500 });
         }
     }
@@ -1305,7 +1305,7 @@ impl Service {
     /// The storage service (if `storage_gone`) or the system volume's server has gone: finds
     /// them again, reads the users again, and starts every session that was running again.
     fn recover(&mut self, storage_gone: bool) {
-        granite::println!(
+        granite::warn!(
             "users: the {} has gone; starting the sessions again.",
             if storage_gone { "storage service" } else { "system volume" }
         );
@@ -1342,12 +1342,12 @@ impl Service {
                     break;
                 }
                 Err(e) if time::now() < end => {
-                    granite::println!("users: {e}; trying again.");
+                    granite::warn!("users: {e}; trying again.");
                     find_storage_again = true;
                     time::sleep_ms(200);
                 }
                 Err(e) => {
-                    granite::println!("users: {e}; nobody can log in.");
+                    granite::error!("users: {e}; nobody can log in.");
                     return;
                 }
             }
@@ -1357,7 +1357,7 @@ impl Service {
             if let Some(u) = self.users.iter().find(|u| u.name == user.name).cloned()
                 && let Err(e) = self.start_session(&u, history)
             {
-                granite::println!("users: can't start {}'s session again: {e}", u.name);
+                granite::warn!("users: can't start {}'s session again: {e}", u.name);
             }
         }
     }
@@ -1372,7 +1372,7 @@ fn serve(s: &mut Service) {
     let ep = match s.endpoint.0.duplicate(rights::ALL) {
         Ok(h) => Endpoint(h),
         Err(e) => {
-            granite::println!("users: can't copy its endpoint: {e}");
+            granite::error!("users: can't copy its endpoint: {e}");
             return;
         }
     };
@@ -1452,7 +1452,7 @@ fn serve(s: &mut Service) {
             Ok(Event::Gone(badge)) => s.volumes.gone(badge),
             Err(granite::Error::TimedOut) => {}
             Err(e) => {
-                granite::println!("users: receive failed: {e}");
+                granite::warn!("users: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
@@ -1491,18 +1491,18 @@ impl Service {
         let note = match self.ended.0.duplicate(rights::SIGNAL | rights::TRANSFER) {
             Ok(h) => Notification(h),
             Err(e) => {
-                granite::println!("users: can't copy its notification: {e}");
+                granite::warn!("users: can't copy its notification: {e}");
                 return;
             }
         };
         let Some(power) = self.power_client() else {
-            granite::println!("users: no power service to watch the power button through.");
+            granite::warn!("users: no power service to watch the power button through.");
             return;
         };
         match power.watch_button(note, POWER_BUTTON) {
-            Ok(()) => granite::println!("users: the power button turns the computer off."),
+            Ok(()) => granite::info!("users: the power button turns the computer off."),
             Err(CallError::Service(PowerError::NotSupported)) => {}
-            Err(e) => granite::println!("users: watching the power button: {e}"),
+            Err(e) => granite::warn!("users: watching the power button: {e}"),
         }
     }
 
@@ -1512,14 +1512,14 @@ impl Service {
     fn power(&mut self, who: &str, restart: bool) -> Result<(), UsersError> {
         let what = if restart { "restart" } else { "turn the computer off" };
         if self.power_client().is_none() {
-            granite::println!("users: {who} asked to {what}, but the power service isn't there.");
+            granite::warn!("users: {who} asked to {what}, but the power service isn't there.");
             return Err(UsersError::NotReady);
         }
-        granite::println!("users: {who} asked to {what}; saving every volume.");
+        granite::info!("users: {who} asked to {what}; saving every volume.");
         if let Some(d) = &self.display
             && let Err(e) = d.farewell(restart)
         {
-            granite::println!("users: the shutting-down screen: {e}");
+            granite::warn!("users: the shutting-down screen: {e}");
         }
         // Nothing is started or looked for again from here on.
         self.shut_down = true;
@@ -1535,23 +1535,21 @@ impl Service {
             k.save();
         }
         if let Err(e) = self.storage.shutdown() {
-            granite::println!("users: saving the volumes failed: {e}");
+            granite::error!("users: saving the volumes failed: {e}");
         }
         let power = self.power.as_ref().ok_or(UsersError::Failed)?;
         let r = if restart { power.restart() } else { power.off() };
         // (Success never answers: the machine has gone.)
         match r {
             Err(CallError::Service(PowerError::NotSupported)) => {
-                granite::println!(
-                    "PrettyBigRock has shut down. You can turn the computer off now."
-                );
+                granite::info!("PrettyBigRock has shut down. You can turn the computer off now.");
                 if !restart && let Some(d) = &self.display {
                     let _ = d.halted();
                 }
                 Err(UsersError::NotSupported)
             }
             Err(e) => {
-                granite::println!("users: the power service: {e}");
+                granite::error!("users: the power service: {e}");
                 Err(UsersError::Failed)
             }
             Ok(()) => Ok(()),
@@ -1564,7 +1562,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("users: answer failed: {e}");
+        granite::warn!("users: answer failed: {e}");
     }
 }
 
@@ -1674,7 +1672,7 @@ impl Calls<'_> {
             return Err(UsersError::TooMany);
         }
         let fail = |e: String| {
-            granite::println!("users: adding {}: {e}", user.name);
+            granite::error!("users: adding {}: {e}", user.name);
             UsersError::Failed
         };
         make_home(&s.system.root, &user.name).map_err(fail)?;
@@ -1689,16 +1687,16 @@ impl Calls<'_> {
         write_file(&s.system.root, "System/users.txt", text.as_bytes(), true).map_err(fail)?;
         if first {
             already_welcomed(&s.system.root, &user.name);
-            granite::println!("users: added {}, who is logged in from the next start.", user.name);
+            granite::info!("users: added {}, who is logged in from the next start.", user.name);
             // The ready-made administrator, asking: they go at the next start if unused.
             let asking = &s.sessions[self.session].user.name;
             if asking == READY_MADE
                 && let Err(e) = write_file(&s.system.root, REPLACED, asking.as_bytes(), true)
             {
-                granite::println!("users: noting {asking} as replaced: {e}");
+                granite::warn!("users: noting {asking} as replaced: {e}");
             }
         } else {
-            granite::println!("users: added {}.", user.name);
+            granite::info!("users: added {}.", user.name);
         }
         s.users = all;
         Ok(())
@@ -1739,7 +1737,7 @@ impl Calls<'_> {
             _ => return Err(UsersError::Unsuitable),
         };
         let root = open_ready(&s.storage, id).map_err(|e| {
-            granite::println!("users: setting up volume {id}: {e}");
+            granite::error!("users: setting up volume {id}: {e}");
             UsersError::NotReady
         })?;
         match read_file(&root, "System/users.txt", users_txt::MAX_SIZE) {
@@ -1747,11 +1745,11 @@ impl Calls<'_> {
             _ => return Err(UsersError::AlreadyExists),
         }
         set_up(&root, name, name).map_err(|e| {
-            granite::println!("users: setting up volume {id}: {e}");
+            granite::error!("users: setting up volume {id}: {e}");
             UsersError::Failed
         })?;
         already_welcomed(&root, name);
-        granite::println!(
+        granite::info!(
             "users: volume {id} is set up; it is the system volume from the next start."
         );
         Ok(())
@@ -1808,7 +1806,7 @@ impl Calls<'_> {
                     return Err(UsersError::NotReady);
                 }
                 Err(e) => {
-                    granite::println!("users: asking for the keyboard layouts: {e}");
+                    granite::warn!("users: asking for the keyboard layouts: {e}");
                     return Err(UsersError::Failed);
                 }
             };
@@ -1822,7 +1820,7 @@ impl Calls<'_> {
             write_file(&self.s.system.root, &path, set.to_text().as_bytes(), true)
         });
         if let Err(e) = saved {
-            granite::println!("users: saving {name}'s settings: {e}");
+            granite::error!("users: saving {name}'s settings: {e}");
             return Err(UsersError::Failed);
         }
         // A layout applies at once if this is the user at the keyboard; otherwise it waits
@@ -1990,7 +1988,7 @@ impl users_if::Server for Calls<'_> {
         // Saving every volume can take a while on a slow disk: the storage service answers
         // only once every filesystem server has finished.
         let r = self.admin().and_then(|()| {
-            granite::println!(
+            granite::info!(
                 "users: {} asked to shut down; saving every volume.",
                 self.s.sessions[self.session].user.name
             );
@@ -2129,7 +2127,7 @@ impl debug_if::Server for Service {
             None => match self.start_session(&user, History::new()) {
                 Ok(i) => i,
                 Err(e) => {
-                    granite::println!("users: can't start {name}'s session: {e}");
+                    granite::error!("users: can't start {name}'s session: {e}");
                     return answered(reply.err(DebugError::Failed));
                 }
             },

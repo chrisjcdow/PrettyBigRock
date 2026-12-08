@@ -216,7 +216,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("storage: {e}");
+            granite::error!("storage: {e}");
             1
         }
     }
@@ -257,12 +257,12 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         last_seen: Seen { volumes: Vec::new(), boot: Answer::Waiting },
     };
     match &s.boot_partition {
-        Some(g) => granite::println!("storage: the machine started from partition {g}."),
-        None => granite::println!("storage: the loader didn't say which disk it was read from."),
+        Some(g) => granite::info!("storage: the machine started from partition {g}."),
+        None => granite::warn!("storage: the loader didn't say which disk it was read from."),
     }
     for (name, p) in [("RockFS", &s.rockfs), ("FAT32", &s.fat)] {
         if p.is_none() {
-            granite::println!("storage: no {name} server in the start-up archive.");
+            granite::error!("storage: no {name} server in the start-up archive.");
         }
     }
     // The device manager signals a notification bound to this service's endpoint whenever its
@@ -320,7 +320,7 @@ impl Storage {
         let found = match pbr_partition::scan(&mut Raw { disks: &mut self.disks, id: disk }) {
             Ok(f) => f,
             Err(_) => {
-                granite::println!("storage: disk {disk} ({name}) can't be read.");
+                granite::warn!("storage: disk {disk} ({name}) can't be read.");
                 return;
             }
         };
@@ -331,17 +331,17 @@ impl Storage {
         });
         if boot && !in_memory {
             self.boot.appeared(disk);
-            granite::println!("storage: disk {disk} is the one the machine started from.");
+            granite::info!("storage: disk {disk} is the one the machine started from.");
         }
         let access = self.access(disk);
-        granite::println!(
+        granite::info!(
             "storage: disk {disk} ({name}, {} MiB, {:?}, {access:?}): {} volumes.",
             sectors * SECTOR as u64 / (1024 * 1024),
             found.table,
             found.volumes.len()
         );
         for p in &found.problems {
-            granite::println!("storage: disk {disk}: {p:?}");
+            granite::debug!("storage: disk {disk}: {p:?}");
         }
         let serial = self.disks.real.get(&disk).map(|d| d.print.serial.clone()).unwrap_or_default();
         let identities: Vec<String> =
@@ -387,7 +387,7 @@ impl Storage {
     /// the cache for it is dropped. Each volume leaves the list once its server has ended.
     fn disk_gone(&mut self, disk: u32) {
         let name = self.disks.real.get(&disk).map(|d| d.name.clone()).unwrap_or_default();
-        granite::println!("storage: disk {disk} ({name}) has gone.");
+        granite::info!("storage: disk {disk} ({name}) has gone.");
         self.boot.gone(disk);
         for v in self.volumes.iter_mut().filter(|v| v.disk == disk) {
             v.state = VolumeState::Gone;
@@ -397,7 +397,7 @@ impl Storage {
                 && !server.unmounting
             {
                 if let Err(e) = server.stop.signal(STOP_BIT) {
-                    granite::println!("storage: volume {}: can't ask it to stop: {e}", v.id);
+                    granite::warn!("storage: volume {}: can't ask it to stop: {e}", v.id);
                 }
                 server.unmounting = true;
             }
@@ -408,7 +408,7 @@ impl Storage {
         }
         let lost = self.cache.remove_disk(disk);
         if lost > 0 {
-            granite::println!(
+            granite::error!(
                 "storage: {} KiB written to {name} couldn't be saved: the disk was removed.",
                 lost.div_ceil(1024)
             );
@@ -416,7 +416,7 @@ impl Storage {
         self.volumes.retain(|v| v.disk != disk || v.server.is_some());
         self.disks.forget(disk);
         if self.system_disk == Some(disk) {
-            granite::println!("storage: the system volume's disk has gone.");
+            granite::error!("storage: the system volume's disk has gone.");
         }
     }
 
@@ -432,7 +432,7 @@ impl Storage {
                 if v.access == access || v.state == VolumeState::Gone {
                     continue;
                 }
-                granite::println!("storage: volume {} is now {access:?}.", v.id);
+                granite::info!("storage: volume {} is now {access:?}.", v.id);
                 let was = v.read_only;
                 v.access = access;
                 v.read_only = access != Access::Writable;
@@ -444,7 +444,7 @@ impl Storage {
                     v.state = VolumeState::Starting;
                     if !server.unmounting {
                         if let Err(e) = server.stop.signal(STOP_BIT) {
-                            granite::println!(
+                            granite::warn!(
                                 "storage: volume {}: can't ask it to unmount: {e}",
                                 v.id
                             );
@@ -470,7 +470,7 @@ impl Storage {
         if let Some((note, bits)) = &self.watcher
             && let Err(e) = note.signal(*bits)
         {
-            granite::println!("storage: can't signal the watcher: {e}");
+            granite::warn!("storage: can't signal the watcher: {e}");
         }
     }
 
@@ -502,12 +502,12 @@ impl Storage {
         let in_memory = self.disks.ram.contains_key(&disk);
         if !in_memory && self.cache.add_volume(id, disk, start, sectors).is_err() {
             // `lib/partition` only reports volumes on the disk, so this can't happen.
-            granite::println!("storage: volume {id} doesn't fit on disk {disk}");
+            granite::warn!("storage: volume {id} doesn't fit on disk {disk}");
         }
         // Until a server starts for it (`start_server`), a volume isn't served: RockFS and
         // FAT32 volumes get one at start-up, empty ones when formatted.
         let state = VolumeState::Unsupported;
-        granite::println!(
+        granite::info!(
             "storage: volume {id}: disk {disk} partition {partition}, {} KiB, {filesystem:?} \"{label}\".",
             sectors * SECTOR as u64 / 1024
         );
@@ -569,7 +569,7 @@ impl Storage {
         let stop = match Notification::create() {
             Ok(n) => n,
             Err(e) => {
-                granite::println!("storage: volume {id}: can't start its server: {e}");
+                granite::error!("storage: volume {id}: can't start its server: {e}");
                 return;
             }
         };
@@ -620,7 +620,7 @@ impl Storage {
                 });
             }
             Err(e) => {
-                granite::println!("storage: volume {id}: can't start its server: {e}");
+                granite::error!("storage: volume {id}: can't start its server: {e}");
                 v.state = VolumeState::Failed;
             }
         }
@@ -637,7 +637,7 @@ impl Storage {
         let Some(server) = v.server.take() else { return };
         // Its disk has gone: so does the volume, now its server has ended.
         if v.state == VolumeState::Gone {
-            granite::println!("storage: volume {id} has gone.");
+            granite::info!("storage: volume {id} has gone.");
             self.volumes.retain(|v| v.id != id);
             return;
         }
@@ -650,29 +650,29 @@ impl Storage {
         let saved = !served || (server.unmounting && status == Some(0));
         if server.unmounting && served {
             if saved {
-                granite::println!("storage: volume {id} saved and unmounted.");
+                granite::info!("storage: volume {id} saved and unmounted.");
             } else {
                 let state = server.spawned.process.info().map(|i| i.state);
-                granite::println!("storage: volume {id} wasn't saved cleanly ({state:?}).");
+                granite::warn!("storage: volume {id} wasn't saved cleanly ({state:?}).");
             }
         } else if !server.gave_up && !stopping {
             match v.history.crashed(now_ms()) {
                 Decision::Restart { delay_ms } => {
-                    granite::println!(
+                    granite::warn!(
                         "storage: volume {id}'s server stopped ({status:?}); starting it again."
                     );
                     v.state = VolumeState::Starting;
                     v.due = Some(now_ms() + delay_ms);
                 }
                 Decision::GiveUp => {
-                    granite::println!(
+                    granite::error!(
                         "storage: volume {id}'s server stopped ({status:?}) too often; the volume fails."
                     );
                     v.state = VolumeState::Failed;
                 }
             }
         } else if v.state != VolumeState::Damaged && v.state != VolumeState::Unsupported {
-            granite::println!("storage: volume {id}'s server stopped ({status:?}).");
+            granite::error!("storage: volume {id}'s server stopped ({status:?}).");
             v.state = VolumeState::Failed;
         }
         if !saved && let Some(sd) = &mut self.shutting_down {
@@ -724,7 +724,7 @@ impl Storage {
             return answered(reply.err(e));
         }
         let Some(v) = self.volume_mut(id) else { return };
-        granite::println!(
+        granite::info!(
             "storage: volume {id}: {} it.",
             if repair { "checking and repairing" } else { "checking" }
         );
@@ -734,7 +734,7 @@ impl Storage {
             Some(server) => {
                 if !server.unmounting {
                     if let Err(e) = server.stop.signal(STOP_BIT) {
-                        granite::println!("storage: volume {id}: can't ask it to unmount: {e}");
+                        granite::warn!("storage: volume {id}: can't ask it to unmount: {e}");
                     }
                     server.unmounting = true;
                 }
@@ -772,7 +772,7 @@ impl Storage {
             let Some(server) = &mut v.server else { continue };
             if !server.unmounting {
                 if let Err(e) = server.stop.signal(STOP_BIT) {
-                    granite::println!("storage: volume {}: can't ask it to unmount: {e}", v.id);
+                    granite::warn!("storage: volume {}: can't ask it to unmount: {e}", v.id);
                 }
                 server.unmounting = true;
             }
@@ -790,7 +790,7 @@ impl Storage {
         let flushed = self.cache.flush_all(&mut self.disks);
         self.shut_down = true;
         let ok = waiting == 0 && !sd.failed && flushed.is_ok();
-        granite::println!(
+        granite::info!(
             "storage: shut down{}.",
             if ok { "" } else { ", but not every volume was saved" }
         );
@@ -822,10 +822,7 @@ impl Storage {
         // From now on the boot disk is whatever it is now: a copy of the stick plugged in later
         // is just another USB stick (note 0031, section 2).
         self.boot.decide();
-        granite::println!(
-            "storage: disk {disk} holds the system volume ({:?}).",
-            self.access(disk)
-        );
+        granite::info!("storage: disk {disk} holds the system volume ({:?}).", self.access(disk));
         self.refresh_access();
         Ok(())
     }
@@ -864,13 +861,13 @@ fn serve(s: &mut Storage, selftest: bool) {
     let ep = Endpoint(match s.endpoint.0.duplicate(rights::ALL) {
         Ok(h) => h,
         Err(e) => {
-            granite::println!("storage: can't copy its endpoint: {e}");
+            granite::error!("storage: can't copy its endpoint: {e}");
             return;
         }
     });
     let mut buffer = vec![0u8; 65536];
     let mut next_tick = time::after_ms(TICK_MS);
-    granite::println!("storage: serving {} volumes.", s.volumes.len());
+    granite::info!("storage: serving {} volumes.", s.volumes.len());
     loop {
         let mut wake = s.shutting_down.as_ref().map_or(next_tick, |sd| next_tick.min(sd.deadline));
         if s.boot.answer() == Answer::Waiting {
@@ -909,12 +906,12 @@ fn serve(s: &mut Storage, selftest: bool) {
             }
             Err(granite::Error::TimedOut) => {}
             Err(e) => {
-                granite::println!("storage: receive failed: {e}");
+                granite::warn!("storage: receive failed: {e}");
                 time::sleep_ms(10);
             }
         }
         if s.boot.answer() == Answer::Waiting && time::now() >= s.boot_deadline {
-            granite::println!("storage: the disk the machine started from hasn't appeared.");
+            granite::warn!("storage: the disk the machine started from hasn't appeared.");
             s.boot.time_up();
         }
         if time::now() >= next_tick {
@@ -937,7 +934,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("storage: answer failed: {e}");
+        granite::warn!("storage: answer failed: {e}");
     }
 }
 
@@ -1336,7 +1333,7 @@ impl host::Server for Host<'_> {
             v.filesystem = Filesystem::RockFs;
         }
         v.label = label;
-        granite::println!("storage: volume {} is ready: {:?} \"{}\".", v.id, v.filesystem, v.label);
+        granite::info!("storage: volume {} is ready: {:?} \"{}\".", v.id, v.filesystem, v.label);
         answered(reply.ok());
     }
 
@@ -1366,7 +1363,7 @@ impl host::Server for Host<'_> {
         if let Some(server) = &mut v.server {
             server.gave_up = true;
         }
-        granite::println!("storage: volume {} can't be served: {reason:?}.", v.id);
+        granite::warn!("storage: volume {} can't be served: {reason:?}.", v.id);
         answered(reply.ok())
     }
 }

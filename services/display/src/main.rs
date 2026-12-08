@@ -76,7 +76,7 @@ fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
         Ok(()) => 0,
         Err(e) => {
-            granite::println!("display: {e}");
+            granite::error!("display: {e}");
             1
         }
     }
@@ -99,7 +99,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let watcher = Watcher::new(parent, shared.clone())?;
     // (The watcher never ends, so it is never joined.)
     thread::spawn(move || watcher.watch()).map_err(|e| format!("starting a thread: {e}"))?;
-    granite::println!("display: running.");
+    granite::info!("display: running.");
     let mut service = Service {
         desk: Desk::new(),
         clients: Clients::default(),
@@ -132,7 +132,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("display: answer failed: {e}");
+        granite::warn!("display: answer failed: {e}");
     }
 }
 
@@ -188,7 +188,7 @@ impl Service {
                 Ok(Received::Gone(badge)) => self.gone(badge),
                 Err(granite::Error::TimedOut) => {}
                 Err(e) => {
-                    granite::println!("display: receive failed: {e}");
+                    granite::warn!("display: receive failed: {e}");
                     time::sleep_ms(10);
                 }
             }
@@ -228,7 +228,7 @@ impl Service {
             self.described = self.desk.changes();
             self.view += 1;
             for line in self.desk.describe(self.view) {
-                granite::println!("{line}");
+                granite::info!("{line}");
             }
         }
     }
@@ -258,7 +258,7 @@ impl Service {
                     let device = taken.device;
                     match self.displays.add(*taken) {
                         Ok(()) => {
-                            granite::println!("display: using display {device}.");
+                            granite::info!("display: using display {device}.");
                             screens_changed = true;
                         }
                         Err(_) => self.shared.release(device),
@@ -279,7 +279,7 @@ impl Service {
                 }
                 Message::Tablets(t) => {
                     if self.describe {
-                        granite::println!("display: {} tablets.", t.len());
+                        granite::info!("display: {} tablets.", t.len());
                     }
                     self.desk.set_tablets(t);
                 }
@@ -299,7 +299,7 @@ impl Service {
             return;
         }
         for device in gone {
-            granite::println!("display: display {device} has gone; looking for it again.");
+            granite::warn!("display: display {device} has gone; looking for it again.");
             self.shared.release(device);
         }
         let outputs = self.displays.outputs();

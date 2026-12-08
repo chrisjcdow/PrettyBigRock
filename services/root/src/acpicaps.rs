@@ -46,7 +46,7 @@ pub fn caps(start: &granite::Start) -> (Vec<(u32, Handle, u32)>, String) {
         }
         match sci(start) {
             Ok(line) => caps.push((SCI, line, rights::BIND | rights::ACKNOWLEDGE)),
-            Err(e) => granite::println!("The ACPI service won't see the power button: {e}"),
+            Err(e) => granite::error!("The ACPI service won't see the power button: {e}"),
         }
     }
     let verbose = start.args().split_whitespace().any(|w| w == "acpi=verbose");

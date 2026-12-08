@@ -57,14 +57,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("ehci: {e}");
+            granite::error!("ehci: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("ehci: {why}");
+            granite::error!("ehci: {why}");
             1
         }
     }
@@ -148,13 +148,13 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         hc::StartError::Memory => "its DMA memory is too small or above 4 GiB",
     })?;
     if hc.companions() > 0 {
-        granite::println!(
+        granite::warn!(
             "ehci: {} companion controllers; low- and full-speed devices on its own ports need them, \
              which M7 doesn't drive.",
             hc.companions()
         );
     }
-    granite::println!(
+    granite::info!(
         "ehci: {} ports, {}.",
         hc.ports(),
         if !interrupts {
@@ -280,7 +280,7 @@ impl Ehci {
         let status = self.hc.status();
         if status & pbr_usb::ehci::op::STS_HOST_ERROR != 0 {
             // It has stopped; the device manager starts the driver again from reset.
-            granite::println!("ehci: the controller couldn't reach memory, and has stopped.");
+            granite::error!("ehci: the controller couldn't reach memory, and has stopped.");
             granite::process::exit(3);
         }
         let now = now_ms();
@@ -328,7 +328,7 @@ impl Ehci {
             {
                 self.faults_logged += 1;
                 let path = self.badges.get(&badge).and_then(|c| self.interfaces.get(c));
-                granite::println!(
+                granite::warn!(
                     "ehci: {}: endpoint {endpoint:#04x}: {:?} at qTD {qtd} of {} bytes, \
                      token {token:#010x}.",
                     path.map_or("?", |i| i.path.as_str()),
@@ -350,7 +350,7 @@ impl Ehci {
     /// Passes on what the bus logic says has happened.
     fn events(&mut self) {
         for line in self.bus.take_log() {
-            granite::println!("ehci: {}", line.trim_start_matches("usb: "));
+            granite::warn!("ehci: {}", line.trim_start_matches("usb: "));
         }
         let events = self.bus.take_events();
         if events.is_empty() {
@@ -360,7 +360,7 @@ impl Ehci {
             match e {
                 Event::Added(a) => {
                     let i = interface(&a);
-                    granite::println!(
+                    granite::info!(
                         "ehci: {}: {:04x}:{:04x} class {:02x}:{:02x}:{:02x} \"{}\" ({:?}{}{}).",
                         i.path,
                         i.vendor,
@@ -379,7 +379,7 @@ impl Ehci {
                 Event::Removed(child) => {
                     self.cut_off(child);
                     if let Some(i) = self.interfaces.remove(&child) {
-                        granite::println!("ehci: {}: gone.", i.path);
+                        granite::info!("ehci: {}: gone.", i.path);
                         self.change(ChangeKind::Removed, i);
                     }
                 }
@@ -484,7 +484,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("ehci: answer failed: {e}");
+        granite::warn!("ehci: answer failed: {e}");
     }
 }
 

@@ -82,14 +82,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("virtio-gpu: {e}");
+            granite::error!("virtio-gpu: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("virtio-gpu: {why}");
+            granite::error!("virtio-gpu: {why}");
             1
         }
     }
@@ -155,7 +155,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let note = dev.bind_interrupts(&service).map_err(|e| e.0)?;
     let bars = core::mem::replace(&mut dev.bars, [const { None }; 6]);
     let gpu = Gpu::start(layout, bars, dma, bus, vector).map_err(|e| {
-        granite::println!("virtio-gpu: the device can't be started: {e:?}");
+        granite::error!("virtio-gpu: the device can't be started: {e:?}");
         "the device can't be started"
     })?;
 
@@ -173,12 +173,12 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     };
     if backend.refresh().is_err() {
         if let Some(why) = &backend.failed {
-            granite::println!("virtio-gpu: {why}");
+            granite::error!("virtio-gpu: {why}");
         }
         backend.gpu.stop();
         return Err("can't ask the device about its screens");
     }
-    granite::println!(
+    granite::info!(
         "virtio-gpu: {} screens ({} connected), {} buffers of {} bytes, {}.",
         backend.screens.len(),
         backend.screens.iter().filter(|s| s.connected()).count(),
@@ -757,7 +757,7 @@ impl Driver {
             self.display.screens_changed();
         }
         if let Some(why) = failed {
-            granite::println!("virtio-gpu: {why}; ending so that I am restarted");
+            granite::error!("virtio-gpu: {why}; ending so that I am restarted");
             self.display.backend.gpu.stop();
             process::exit(1);
         }

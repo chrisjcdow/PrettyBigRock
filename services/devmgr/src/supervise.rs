@@ -58,7 +58,7 @@ pub fn run(drivers: &[Driver<'_>], host: &Endpoint, selftest: bool) -> ! {
     let n = match Notification::create() {
         Ok(n) => n,
         Err(e) => {
-            granite::println!("devmgr: can't watch the drivers: {e}");
+            granite::error!("devmgr: can't watch the drivers: {e}");
             granite::process::exit(1);
         }
     };
@@ -150,8 +150,8 @@ fn crashed(id: u32) {
             state = p.process.info().map(|i| i.state);
         }
         match state {
-            Ok(s) => granite::println!("devmgr: {name} ended: {s:?}."),
-            Err(e) => granite::println!("devmgr: {name} ended ({e})."),
+            Ok(s) => granite::warn!("devmgr: {name} ended: {s:?}."),
+            Err(e) => granite::warn!("devmgr: {name} ended ({e})."),
         }
     }
     drop(process);
@@ -172,7 +172,7 @@ fn crashed(id: u32) {
     }
     // 5. Decide.
     let now = now_ms();
-    granite::println!("devmgr: {name} made safe in {} ms.", now - t_detected);
+    granite::info!("devmgr: {name} made safe in {} ms.", now - t_detected);
     let mut g = REGISTRY.lock();
     let Some(e) = entry(&mut g, id) else { return };
     e.plan = plan;
@@ -192,7 +192,7 @@ fn crashed(id: u32) {
             Decision::GiveUp => {
                 e.state = DeviceState::Disabled;
                 e.due = None;
-                granite::println!("devmgr: {name} crashed too often; it is left alone.");
+                granite::error!("devmgr: {name} crashed too often; it is left alone.");
             }
         }
     }
@@ -248,7 +248,7 @@ fn zero(mem: &granite::memory::Memory) {
     while at < size {
         let n = (size - at).min(block.len() as u64) as usize;
         if mem.write(at, &block[..n]).is_err() {
-            granite::println!("devmgr: can't zero a device's DMA memory.");
+            granite::error!("devmgr: can't zero a device's DMA memory.");
             return;
         }
         at += n as u64;
@@ -287,7 +287,7 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
         p.usb = Some(h);
     }
     if let Some(Err(why)) = &fresh {
-        granite::println!("devmgr: {name}: {why}");
+        granite::error!("devmgr: {name}: {why}");
         plan = None;
     }
     let result = match (&plan, drivers.get(driver)) {
@@ -306,14 +306,14 @@ fn restart(id: u32, drivers: &[Driver<'_>], host: &Endpoint, selftest: bool, n: 
             e.process = Some(s);
             let (used, limit) = granite::process::info(granite::process::self_handle())
                 .map_or((0, 0), |i| (i.used, i.budget));
-            granite::println!(
+            granite::warn!(
                 "devmgr: {name} started again ({} restarts; memory {used} of {limit}).",
                 e.restarts
             );
         }
         Err(why) => {
             e.state = DeviceState::Disabled;
-            granite::println!("devmgr: {name} can't be started again: {}", why.0);
+            granite::error!("devmgr: {name} can't be started again: {}", why.0);
         }
     }
     if disabled {

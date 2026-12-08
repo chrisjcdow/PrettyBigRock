@@ -59,7 +59,7 @@ mod program {
 
     macro_rules! say {
         ($($arg:tt)*) => {
-            granite::println!("files: {}", format_args!($($arg)*))
+            granite::info!("files: {}", format_args!($($arg)*))
         };
     }
 

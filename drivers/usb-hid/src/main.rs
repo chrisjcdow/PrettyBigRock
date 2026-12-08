@@ -66,12 +66,12 @@ fn main(mut start: granite::Start) -> i32 {
     let mut dev = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("usb-hid: {e}");
+            granite::error!("usb-hid: {e}");
             return 1;
         }
     };
     let (Some(iface), Some(host_ep)) = (dev.usb.take(), dev.host.take()) else {
-        granite::println!("usb-hid: started without an interface");
+        granite::error!("usb-hid: started without an interface");
         return 1;
     };
     let subclass = dev.record.subclass;
@@ -89,7 +89,7 @@ fn main(mut start: granite::Start) -> i32 {
     let described = match link.usb.describe() {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("usb-hid: can't describe the interface: {e}");
+            granite::error!("usb-hid: can't describe the interface: {e}");
             return 1;
         }
     };
@@ -115,7 +115,7 @@ fn main(mut start: granite::Start) -> i32 {
             let Some((desc, kind)) = boot else {
                 return decline(&mut link, "not a keyboard, mouse or tablet");
             };
-            granite::println!("usb-hid: no usable report descriptor; using the boot protocol");
+            granite::warn!("usb-hid: no usable report descriptor; using the boot protocol");
             (desc, kind, true)
         }
     };
@@ -124,11 +124,11 @@ fn main(mut start: granite::Start) -> i32 {
     let name = link
         .product_name(described.device.get(15).copied().unwrap_or(0))
         .unwrap_or_else(|| String::from(default_name(kind)));
-    granite::println!("usb-hid: {kind:?} \"{name}\"");
+    granite::info!("usb-hid: {kind:?} \"{name}\"");
     let input = match Input::new(input_kind(kind), &name) {
         Ok(i) => Arc::new(Lock::new(i)),
         Err(e) => {
-            granite::println!("usb-hid: {e}");
+            granite::error!("usb-hid: {e}");
             return 1;
         }
     };
@@ -138,7 +138,7 @@ fn main(mut start: granite::Start) -> i32 {
     let service = match Endpoint::create() {
         Ok(e) => e,
         Err(e) => {
-            granite::println!("usb-hid: can't make an endpoint: {e}");
+            granite::error!("usb-hid: can't make an endpoint: {e}");
             return 1;
         }
     };
@@ -153,7 +153,7 @@ fn main(mut start: granite::Start) -> i32 {
         .map_err(|e| alloc::format!("{e}"))
         .and_then(|own| link.host.ready(own.0).map_err(|e| alloc::format!("{e}")));
     if let Err(e) = said {
-        granite::println!("usb-hid: the device manager didn't take the endpoint: {e}");
+        granite::error!("usb-hid: the device manager didn't take the endpoint: {e}");
         return 1;
     }
     link.host.set_timeout_ms(RECONNECT_MS);
@@ -169,7 +169,7 @@ fn main(mut start: granite::Start) -> i32 {
         unknown: BTreeSet::new(),
     };
     if let Err(e) = thread::spawn(move || reader.run()) {
-        granite::println!("usb-hid: can't start the reader thread: {e}");
+        granite::error!("usb-hid: can't start the reader thread: {e}");
         return 1;
     }
     serve(&service, 0, &mut Hid { input })
@@ -177,9 +177,9 @@ fn main(mut start: granite::Start) -> i32 {
 
 /// Tells the device manager this interface isn't ours to drive, and ends.
 fn decline(link: &mut Link, reason: &str) -> i32 {
-    granite::println!("usb-hid: declining the interface: {reason}");
+    granite::warn!("usb-hid: declining the interface: {reason}");
     if let Err(e) = link.host.decline(reason) {
-        granite::println!("usb-hid: decline failed: {e}");
+        granite::warn!("usb-hid: decline failed: {e}");
     }
     0
 }
@@ -293,14 +293,14 @@ impl Link {
         let bytes = match self.control(0x81, 6, DESC_REPORT << 8, self.number, len) {
             Ok(b) => b,
             Err(e) => {
-                granite::println!("usb-hid: can't read the report descriptor: {e}");
+                granite::warn!("usb-hid: can't read the report descriptor: {e}");
                 return None;
             }
         };
         match pbr_hid::parse(&bytes) {
             Ok(d) => Some(d),
             Err(e) => {
-                granite::println!("usb-hid: the report descriptor doesn't parse: {e:?}");
+                granite::warn!("usb-hid: the report descriptor doesn't parse: {e:?}");
                 None
             }
         }
@@ -313,13 +313,13 @@ impl Link {
         // Class requests (type 0x21: host to device, class, interface): SET_PROTOCOL is 0x0B,
         // SET_IDLE 0x0A.
         if boot && let Err(e) = self.control(0x21, 0x0B, 0, self.number, 0) {
-            granite::println!("usb-hid: SET_PROTOCOL(boot) failed: {e}");
+            granite::warn!("usb-hid: SET_PROTOCOL(boot) failed: {e}");
         }
         if let Err(e) = self.control(0x21, 0x0A, 0, self.number, 0)
             && !self.idle_logged
         {
             self.idle_logged = true;
-            granite::println!("usb-hid: SET_IDLE failed ({e}); carrying on");
+            granite::warn!("usb-hid: SET_IDLE failed ({e}); carrying on");
         }
     }
 
@@ -410,7 +410,7 @@ impl Reader {
     fn failed(&mut self, e: &CallError<UsbError>) {
         self.errors += 1;
         if self.errors >= MAX_ERRORS {
-            granite::println!("usb-hid: the device keeps failing ({e}); ending");
+            granite::error!("usb-hid: the device keeps failing ({e}); ending");
             process::exit(1);
         }
         time::sleep_ms(10);
@@ -426,10 +426,10 @@ impl Reader {
                 self.link.usb = usb_client(Endpoint(handle));
                 self.link.configure(self.boot);
                 self.errors = 0;
-                granite::println!("usb-hid: reconnected");
+                granite::info!("usb-hid: reconnected");
             }
             Err(e) => {
-                granite::println!("usb-hid: the device has gone ({e})");
+                granite::info!("usb-hid: the device has gone ({e})");
                 process::exit(0);
             }
         }
@@ -447,7 +447,7 @@ impl Reader {
                     Some(code) => input.key(code, pressed),
                     None => {
                         if self.unknown.insert(usage) {
-                            granite::println!("usb-hid: ignoring key usage {usage:#x}");
+                            granite::debug!("usb-hid: ignoring key usage {usage:#x}");
                         }
                     }
                 },

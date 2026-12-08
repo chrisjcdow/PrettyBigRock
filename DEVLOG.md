@@ -1833,3 +1833,8 @@ removed after the test.
 Note 0044 (clocks for other worlds: a sourced catalogue of planets, moons, small bodies,
 spacecraft and worlds beyond, showing only what is known) accepted. Every M8 note is now
 agreed; building starts with stage 0's log levels.
+
+Stage 0's log levels (note 0032, section 2): every `println!` in the services, drivers, apps and
+libraries is now `error!`, `warn!`, `info!` or `debug!` (Sonnet, reviewed by Opus, who raised a
+lost settings save to an error). Lines the boot tests read stay at info. Checks, host tests and
+the x86-64 UEFI boots pass locally; CI runs the rest.

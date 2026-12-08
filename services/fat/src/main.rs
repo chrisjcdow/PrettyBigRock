@@ -108,7 +108,7 @@ fn main(mut start: granite::Start) -> i32 {
     let (Some(own), Some(parent), Some(volume)) =
         (start.take(role::OWN), start.take(role::PARENT), start.take(BLOCK))
     else {
-        granite::println!("fat: started without its endpoints");
+        granite::error!("fat: started without its endpoints");
         return 1;
     };
     let args: Vec<&str> = start.args().split_whitespace().collect();
@@ -123,7 +123,7 @@ fn main(mut start: granite::Start) -> i32 {
     host.set_timeout_ms(30_000);
     // Says why the volume can't be served, and stops.
     let fail = |host: &host::Client, why: FsFailure, what: &dyn core::fmt::Display| -> i32 {
-        granite::println!("fat: volume {id}: {what}");
+        granite::error!("fat: volume {id}: {what}");
         let _ = host.failed(why);
         1
     };
@@ -153,7 +153,7 @@ fn main(mut start: granite::Start) -> i32 {
     let volume_info = fs.info();
     if !volume_info.clean_at_mount {
         // We cannot repair a FAT volume, so it is used as it is.
-        granite::println!("fat: volume {id} wasn't shut down cleanly; used as it is.");
+        granite::warn!("fat: volume {id} wasn't shut down cleanly; used as it is.");
     }
     let label = volume_info.label;
     // From here `lib/fsserve` does everything: tells the storage service the volume is

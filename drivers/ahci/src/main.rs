@@ -51,14 +51,14 @@ fn main(mut start: granite::Start) -> i32 {
     let device = match Device::from_start(&mut start) {
         Ok(d) => d,
         Err(e) => {
-            granite::println!("ahci: {e}");
+            granite::error!("ahci: {e}");
             return 1;
         }
     };
     match run(device) {
         Ok(never) => match never {},
         Err(why) => {
-            granite::println!("ahci: {why}");
+            granite::error!("ahci: {why}");
             1
         }
     }
@@ -151,16 +151,16 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let note = dev.bind_interrupts(&service).map_err(|e| e.0)?;
     let mut waiter = Waiter { note, dev };
     let (controller, found) = Controller::start(regs, dma, bus, &mut waiter).map_err(|e| {
-        granite::println!("ahci: the controller can't be started: {e:?}");
+        granite::error!("ahci: the controller can't be started: {e:?}");
         "the controller can't be started"
     })?;
     if found.handover_late {
-        granite::println!("ahci: the firmware didn't let go of the controller; taken anyway.");
+        granite::warn!("ahci: the firmware didn't let go of the controller; taken anyway.");
     }
     for (port, why) in &found.skipped {
-        granite::println!("ahci: port {port}: not used ({why:?}).");
+        granite::warn!("ahci: port {port}: not used ({why:?}).");
     }
-    granite::println!(
+    granite::info!(
         "ahci: {} disks, {}.",
         controller.disks().len(),
         if interrupts { "interrupts" } else { "polled" }
@@ -171,7 +171,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     parent.set_deadline(time::after_ms(pbr_driver::READY_MS));
     for (i, d) in controller.disks().iter().enumerate() {
         let id = &d.identity;
-        granite::println!(
+        granite::info!(
             "ahci: port {}: \"{}\" ({}), {} MiB.",
             d.port,
             id.model,
@@ -183,7 +183,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
             .map_err(|_| "can't make a disk's capability")?;
         let place = alloc::format!("port {}", d.port);
         if let Err(e) = parent.child(ChildClass::Block, &place, &id.model, &id.serial, ep.0) {
-            granite::println!("ahci: port {}: the device manager didn't take it: {e}", d.port);
+            granite::warn!("ahci: port {}: the device manager didn't take it: {e}", d.port);
             return Err("the device manager didn't take a disk");
         }
     }
@@ -215,7 +215,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("ahci: answer failed: {e}");
+        granite::warn!("ahci: answer failed: {e}");
     }
 }
 
@@ -229,7 +229,7 @@ impl Disk<'_> {
     fn log(&self, what: &str, e: Error) {
         if !matches!(e, Error::OutOfRange | Error::BadArgument) {
             let port = self.ahci.controller.disks().get(self.index).map_or(0, |d| d.port);
-            granite::println!("ahci: port {port}: {what} failed: {e:?}");
+            granite::error!("ahci: port {port}: {what} failed: {e:?}");
         }
     }
 }

@@ -130,7 +130,7 @@ fn main(mut start: granite::Start) -> i32 {
     let (Some(own), Some(parent), Some(volume)) =
         (start.take(role::OWN), start.take(role::PARENT), start.take(BLOCK))
     else {
-        granite::println!("rockfs: started without its endpoints");
+        granite::error!("rockfs: started without its endpoints");
         return 1;
     };
     let args: Vec<&str> = start.args().split_whitespace().collect();
@@ -147,7 +147,7 @@ fn main(mut start: granite::Start) -> i32 {
     host.set_timeout_ms(30_000);
     // Says why the volume can't be served, and stops.
     let fail = |host: &host::Client, why: FsFailure, what: &dyn core::fmt::Display| -> i32 {
-        granite::println!("rockfs: volume {id}: {what}");
+        granite::error!("rockfs: volume {id}: {what}");
         let _ = host.failed(why);
         1
     };
@@ -182,7 +182,7 @@ fn main(mut start: granite::Start) -> i32 {
     };
     let problems = fs.mount_report().len();
     if problems > 0 {
-        granite::println!("rockfs: volume {id} wasn't shut down cleanly; {problems} repairs.");
+        granite::warn!("rockfs: volume {id} wasn't shut down cleanly; {problems} repairs.");
     }
     let label = fs.info().label;
     // From here `lib/fsserve` does everything: tells the storage service the volume is
@@ -250,9 +250,9 @@ fn check_volume(host: &host::Client, dev: Volume, id: u32, repair: bool) -> i32 
             if saved { 0 } else { 1 }
         }
     };
-    granite::println!("rockfs: volume {id} checked: {problems} problems.");
+    granite::info!("rockfs: volume {id} checked: {problems} problems.");
     if let Err(e) = host.checked(&report, problems) {
-        granite::println!("rockfs: volume {id}: the report wasn't taken: {e}");
+        granite::warn!("rockfs: volume {id}: the report wasn't taken: {e}");
     }
     status
 }

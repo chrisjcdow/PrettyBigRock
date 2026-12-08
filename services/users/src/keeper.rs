@@ -112,7 +112,7 @@ impl Keeper {
         let _ = pbr_logring::json_header(&mut header, number, pbr_manifest::VERSION, wall);
         header.push('\n');
         file.write(0, header.as_bytes()).map_err(fail("writing its first line"))?;
-        granite::println!("users: keeping this start's log in {path}.");
+        granite::info!("users: keeping this start's log in {path}.");
         Ok(Keeper {
             log,
             next: 0,
@@ -220,7 +220,7 @@ impl Keeper {
         match self.start_copy(root) {
             Ok(m) => {
                 self.mirror = Some(m);
-                granite::println!("users: copying this start's log to PBR LOGS as well.");
+                granite::info!("users: copying this start's log to PBR LOGS as well.");
             }
             Err(e) => granite::warn!("users: the log can't be copied to PBR LOGS ({e})."),
         }

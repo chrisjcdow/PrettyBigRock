@@ -146,7 +146,7 @@ impl Volumes {
                     self.roots.push(Root { id: v.id, name: String::new(), client });
                     changed = true;
                 }
-                Err(e) => granite::println!("users: volume {} can't be opened: {e}", v.id),
+                Err(e) => granite::warn!("users: volume {} can't be opened: {e}", v.id),
             }
         }
         if changed {
@@ -163,7 +163,7 @@ impl Volumes {
                 r.name = name;
             }
             let names: Vec<&str> = self.roots.iter().map(|r| r.name.as_str()).collect();
-            granite::println!("users: /Volumes has {}.", names.join(", "));
+            granite::info!("users: /Volumes has {}.", names.join(", "));
             // Whoever watches `/Volumes` lists it again (note 0034).
             for n in self.nodes.values() {
                 if let Some((note, bits)) = &n.watch {
@@ -331,7 +331,7 @@ impl Volumes {
         reply: ReplyCap,
     ) -> Option<(Incoming, ReplyCap)> {
         if !self.nodes.contains_key(&(msg.badge & 0xFFFF_FFFF)) {
-            granite::println!("users: a /Volumes capability that has gone was called.");
+            granite::warn!("users: a /Volumes capability that has gone was called.");
         }
         file::dispatch(self, msg, buffer, reply)
     }
@@ -364,7 +364,7 @@ fn answered(r: granite::Result<()>) {
     if let Err(e) = r
         && e != granite::Error::PeerGone
     {
-        granite::println!("users: answer failed: {e}");
+        granite::warn!("users: answer failed: {e}");
     }
 }
 
