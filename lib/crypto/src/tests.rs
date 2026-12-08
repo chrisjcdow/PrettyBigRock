@@ -422,3 +422,132 @@ fn chacha20_poly1305_against_python_and_refusing_any_change() {
         }
     }
 }
+
+// ---- Ed25519 -----------------------------------------------------------------------------
+
+use crate::ed25519;
+
+#[test]
+fn ed25519_rfc8032_vectors() {
+    // RFC 8032, section 7.1, tests 1 to 3.
+    let cases = [
+        (
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        ),
+        (
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "72",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        ),
+        (
+            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+            "af82",
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+        ),
+    ];
+    for (seed, public, msg, sig) in cases {
+        let key = ed25519::SecretKey::from_seed(&unhex(seed).try_into().unwrap());
+        let public: [u8; 32] = unhex(public).try_into().unwrap();
+        assert_eq!(key.public(), public);
+        let msg = unhex(msg);
+        let made = key.sign(&msg);
+        assert_eq!(hex(&made), sig);
+        assert!(ed25519::verify(&public, &msg, &made));
+    }
+}
+
+#[test]
+fn ed25519_refuses_what_it_should() {
+    let key = ed25519::SecretKey::from_seed(&[42; 32]);
+    let public = key.public();
+    let sig = key.sign(b"release 2.0.0-beta.1");
+    assert!(ed25519::verify(&public, b"release 2.0.0-beta.1", &sig));
+    assert!(!ed25519::verify(&public, b"release 2.0.0-beta.2", &sig), "another message");
+    let mut flipped = sig;
+    flipped[10] ^= 1;
+    assert!(!ed25519::verify(&public, b"release 2.0.0-beta.1", &flipped), "a changed R");
+    let mut flipped = sig;
+    flipped[40] ^= 1;
+    assert!(!ed25519::verify(&public, b"release 2.0.0-beta.1", &flipped), "a changed S");
+    let other = ed25519::SecretKey::from_seed(&[43; 32]).public();
+    assert!(!ed25519::verify(&other, b"release 2.0.0-beta.1", &sig), "another key");
+    // S + L is the same scalar modulo L, but not the canonical one: refused, so a signature
+    // can't be turned into a second valid one.
+    const L_BYTES: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+    let mut malleable = sig;
+    let mut carry = 0u16;
+    for i in 0..32 {
+        let v = u16::from(sig[32 + i]) + u16::from(L_BYTES[i]) + carry;
+        malleable[32 + i] = v as u8;
+        carry = v >> 8;
+    }
+    assert!(!ed25519::verify(&public, b"release 2.0.0-beta.1", &malleable), "S + L");
+    // A public key that isn't a point on the curve, and a non-canonical encoding (y = p + 1,
+    // which as a number is 1 more than p).
+    let mut not_canonical = [0xffu8; 32];
+    not_canonical[0] = 0xee;
+    not_canonical[31] = 0x7f;
+    assert!(!ed25519::verify(&not_canonical, b"x", &sig));
+}
+
+/// Ed25519 against OpenSSL both ways: OpenSSL's signatures (made from the same seeds) are the
+/// same bytes as ours, since Ed25519 signing is deterministic, and ours check out in OpenSSL.
+#[test]
+fn ed25519_against_openssl() {
+    let dir = std::env::temp_dir().join(format!("pbr-ed25519-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(0xed25_5190);
+    for round in 0..12 {
+        let seed: [u8; 32] = rng.bytes(32).try_into().unwrap();
+        // At least one byte: OpenSSL can't sign an empty file this way (the empty message is
+        // RFC 8032's first vector, above).
+        let msg = rng.bytes(round * 37 % 300 + 1);
+        // A private key file OpenSSL reads: the PKCS #8 wrapping of an Ed25519 seed, in DER.
+        let mut der = unhex("302e020100300506032b657004220420");
+        der.extend_from_slice(&seed);
+        let key_path = dir.join("key.der");
+        let msg_path = dir.join("msg");
+        let sig_path = dir.join("sig");
+        std::fs::write(&key_path, &der).unwrap();
+        std::fs::write(&msg_path, &msg).unwrap();
+        let sign = Command::new("openssl")
+            .args(["pkeyutl", "-sign", "-rawin", "-keyform", "DER", "-inkey"])
+            .arg(&key_path)
+            .arg("-in")
+            .arg(&msg_path)
+            .arg("-out")
+            .arg(&sig_path)
+            .status();
+        let Ok(status) = sign else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        assert!(status.success(), "openssl couldn't sign");
+        let theirs = std::fs::read(&sig_path).unwrap();
+        let key = ed25519::SecretKey::from_seed(&seed);
+        let ours = key.sign(&msg);
+        assert_eq!(hex(&ours), hex(&theirs), "round {round}");
+        // And OpenSSL checks ours.
+        std::fs::write(&sig_path, ours).unwrap();
+        let ok = Command::new("openssl")
+            .args(["pkeyutl", "-verify", "-rawin", "-keyform", "DER", "-inkey"])
+            .arg(&key_path)
+            .arg("-in")
+            .arg(&msg_path)
+            .arg("-sigfile")
+            .arg(&sig_path)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(ok.success(), "OpenSSL refused our signature in round {round}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
