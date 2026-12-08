@@ -30,8 +30,10 @@ should all use it.
    and every past change follow by themselves. The old `±HH:MM` form stays valid as a fixed
    offset, typed with `set timezone`, so existing settings files keep working, and so that
    someone who would rather not name where they live needn't: an offset is shared by many
-   places, while a zone such as `Africa/Johannesburg` narrows it down (section 3). Absent means
-   UTC, as now.
+   places, while a zone such as `Africa/Johannesburg` narrows it down (section 3). It is also
+   what a ship keeps: at sea, clocks follow nautical time zones, fixed offsets changed by hand
+   as the ship crosses them, which is why IANA keeps its `Etc/GMT±N` zones. Absent means UTC,
+   as now.
 2. **The IANA tzdb's source files are kept in the repository** (`data/tzdata/`, release 2026f,
    with its version and SHA-512 recorded), and **our own compiler** (`cargo xtask tzdata`, in
    Rust) turns them into one compact table in **`lib/tz`**: 312 zones from 1970 onwards, about
@@ -116,7 +118,15 @@ the caller must say which it wants; nothing silently picks.
   on; a place name tells it roughly where you live, an offset only a band of the world. Other
   systems' fixed offsets are awkward (Linux's `TZ='<+02>-2'` and IANA's `Etc/GMT-2` both mean
   +02:00, with the sign backwards, and cover whole hours only); ours reads as it looks and
-  covers +05:30 and +05:45. `zones` ends with a line saying an offset such as
+  covers +05:30 and +05:45.
+- **Further afield.** The International Space Station keeps UTC, which PrettyBigRock already
+  does by default. A future colonist on Mars will find that no offset helps: a Martian day (a
+  "sol") is 24 hours 39 minutes long, so Mars time drifts against Earth's by 39 minutes a day,
+  and the tzdb has no `Mars/Jezero_Crater`. Mars's clocks would be a new kind of `Zone` with a
+  different length of day, which this design leaves room for (callers only ever ask "what is
+  the local time, and when does it next change?"), and which we shall build when somebody
+  needs it.
+- `zones` ends with a line saying an offset such as
   `set timezone +02:00` can be used instead, without summer time.
 - **The desktop's clock** shows local time and the abbreviation on hover, and sets its timer to
   the next minute or the next change, whichever comes first. **Files** shows each file's time
@@ -194,5 +204,5 @@ the caller must say which it wants; nothing silently picks.
 
 - 8 December 2026: accepted by Chris from its key decisions, after asking whether to drop
   the `±HH:MM` form: kept, typed only, for those who don't want to name a place; the dialog and
-  `zones` offer places and UTC.
+  `zones` offer places and UTC. Chris added ships at sea, and spacecraft and other planets.
 - 8 December 2026: first draft.
