@@ -138,6 +138,15 @@ image writer.** Opus.
 - Fuzzing in CI from stage 1 (Q2), the hostile-network tests (Q7), the soak test on Impala,
   Roxy's visits, and the release (Q12).
 
+**0044 Clocks for other worlds.** Opus. *Added 8 December at Chris's request, after note 0041
+gained Mars's clocks.* A catalogue (`data/worlds/`, each line with its published source: the
+IAU's rotation models, JPL's orbits, NASA's Exoplanet Archive) of planets, moons, dwarf
+planets, visited asteroids and comets, spacecraft and exoplanets; local solar time where a body
+has a defined rotation, day and year counts, light-time from Earth, exoplanets' years from
+their orbits, and saying plainly where a time of day isn't known. Any of them can be one of
+note 0041's extra clocks. Not part of M8's "done when": built as a late stage of its own, which
+moves to the start of M9 if M8 runs long.
+
 ## 3. Questions, with recommendations
 
 **Q1. Roxy's RTL8168E.** *Answered by Chris (7 December):* an RTL8168E (XID `0x2c2`, section
@@ -292,6 +301,7 @@ Website certificates stay classical until the web moves; decision 3 lets us foll
    real website).
 9. **Releases people can trust**: reproducible builds, signing, updates that fall back, Secure
    Boot, the image writer.
-10. **Soak test**, the review, the release (Q12).
+10. **Clocks for other worlds** (note 0044), or at M9's start if M8 runs long.
+11. **Soak test**, the review, the release (Q12).
 
 Stages 2 to 5 don't need the network, so a midway `2.0.0-alpha.3` (Q13) would follow stage 5.
