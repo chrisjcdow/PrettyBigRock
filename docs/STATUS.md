@@ -28,7 +28,12 @@ cover every existing parser (`a335647`); the first find, an overflow in `lib/elf
 `draft` and `publish`, watching files, `lib/files`' `save`/`overwrite`, `Dialog::changed`, and
 Notepad; x86-64 UEFI passes both boots locally. Chris (8 December): nothing before 2.0.0 binds
 PrettyBigRock 2's design, 1.x included (DESIGN.md section 17; ROCKFS.md's rule for older
-formats). **Next**: stage 3, kernel 1.6 (random numbers) and `lib/crypto`'s first parts.
+formats). **Stage 3 is built**: kernel interface 1.6 (`random` and
+`random_add`, the `ENTROPY` right, start-up role 15, `class random` drivers,
+`drivers/virtio-rng`), and `lib/crypto` with SHA-2, SHA-3/SHAKE, ChaCha20-Poly1305, Ed25519,
+SLH-DSA-SHAKE-256s, BLAKE2b and Argon2id, each checked against its standard's vectors and
+Python or OpenSSL. CI's OpenSSL is 3.0, so the SLH-DSA and Argon2id cross-checks skip there
+until CI builds a newer one (note 0043). **Next**: stage 4, pictures (note 0040).
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2

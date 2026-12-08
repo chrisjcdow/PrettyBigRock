@@ -1866,3 +1866,14 @@ file watches. The hostile-client test found a draft that could read through a wr
 capability: drafts now have exactly their maker's rights. Apps save through drafts
 (`save`/`overwrite`), and Notepad reloads or warns when the file it shows changes, and asks
 Overwrite, Reload or Save a copy. The desktop boot checks it with Terminal's `write`.
+
+Stage 3 built. Kernel interface 1.6 replaces SplitMix64 with a SHA-256 pool and per-core
+ChaCha20 generators with fast key erasure, ready before the first program; the report says
+`Random: firmware seed, RDSEED, jitter` on Impala, jitter alone on the Roxy-like machine.
+`lib/crypto` gained SHA-2, SHA-3/SHAKE, ChaCha20-Poly1305, Ed25519, SLH-DSA-SHAKE-256s, BLAKE2b
+and Argon2id. Reading against the standards caught a lost carry in Poly1305 and a reduction
+starting one shift too high in Ed25519 before any test ran; a cross-check that silently skipped
+(a NUL byte in its script) was found. SLH-DSA and Ed25519 match OpenSSL byte for byte.
+`drivers/virtio-rng` (Sonnet, reviewed) feeds QEMU's generator to the pool. Committing a
+`Cargo.toml` a subagent was editing broke CI for an hour; while subagents work, only my own files
+are staged.
