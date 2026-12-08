@@ -383,8 +383,8 @@ pub fn last_gallery_view(text: &str) -> Option<GalleryView> {
 /// `screens` is the desktop's Screens window, whose lines the desktop writes as
 /// `desktop: screens …`.
 pub fn last_program_view(text: &str, program: &str) -> Option<GalleryView> {
-    let prefix = if program == "screens" {
-        String::from("[desktop] desktop: screens ")
+    let prefix = if program == "screens" || program == "wallpaper" {
+        format!("[desktop] desktop: {program} ")
     } else {
         format!("[{program}] {program}: ")
     };
@@ -1098,7 +1098,7 @@ impl Run<'_> {
         // What the first boot saved through Notepad and Paint is still there.
         for (line, shows) in [
             ("ls Documents", "terminal: [console] rock notes.txt"),
-            ("ls Pictures", "terminal: [console] Drawing 1.bmp"),
+            ("ls Pictures", "terminal: [console] Drawing 1.png"),
             // The first start's log was kept on the system volume, and this is the second
             // (note 0032): the next to be numbered is the third.
             (logs.as_str(), "terminal: [console] start-0001.jsonl"),
@@ -1132,6 +1132,12 @@ impl Run<'_> {
     /// wallpaper, on the main screen the icons and the taskbar. The clock is left out (and the
     /// pointer is put on it).
     fn desktop_pictures(&mut self) -> Result<(), String> {
+        self.desktop_pictures_of(None)
+    }
+
+    /// As [`Run::desktop_pictures`], with the wallpaper the `wallpaper` setting names (none:
+    /// the default).
+    fn desktop_pictures_of(&mut self, wallpaper: Option<&str>) -> Result<(), String> {
         // The taskbar too: when the screens come after the desktop has started (they can, after
         // a restart), the wallpaper's window is made before the taskbar's, and a view between
         // the two isn't the finished desktop.
@@ -1175,7 +1181,7 @@ impl Run<'_> {
             // The default wallpaper, the photo (note 0040, section 6), made by the same code
             // the desktop uses, so every pixel must match.
             use pbr_desktop::wallpapers::{self, Kind};
-            let mut want = match wallpapers::named(None).kind {
+            let mut want = match wallpapers::named(wallpaper).kind {
                 Kind::Photo(p) => pbr_desktop::photo::cover(&p, pw, ph)
                     .map_err(|e| format!("the photo wallpaper on the host: {e:?}"))?,
                 Kind::Drawn => {
@@ -2460,6 +2466,7 @@ impl Run<'_> {
         // First, while the root program waits for Calculator: after the last app it goes on to
         // its next step, which stops the display server.
         self.screens_dialog(first)?;
+        self.wallpaper_dialog(first)?;
         self.calculator(first)?;
         self.snake(first)?;
         self.paint(first)?;
@@ -2732,7 +2739,7 @@ impl Run<'_> {
         // Saved through the picker, in Pictures, as the name it offers.
         let saved = self.count("paint: saved ");
         self.app_picker("Rock Art", &["ctrl", "s"], "saving a picture")?;
-        self.program_view("picker", "Drawing N.bmp offered", |g| {
+        self.program_view("picker", "Drawing N.png offered", |g| {
             g.widget("name").is_some_and(|w| w.focused && w.value.starts_with("Drawing "))
         })?;
         self.chord(&["ret"])?;
@@ -2744,8 +2751,9 @@ impl Run<'_> {
             .find_map(|l| l.split_once("paint: saved ").map(|(_, r)| r.to_string()))
             .unwrap_or_default();
         let (path, size) = line.rsplit_once(" (").ok_or(format!("Paint saved {line}"))?;
-        if size != "651654 bytes)" {
-            return Err(format!("Paint saved {path} as {size}, not 651654 bytes"));
+        // A PNG (note 0040): its size depends on the drawing, so only the name is checked.
+        if !path.ends_with(".png") || size == "0 bytes)" {
+            return Err(format!("Paint saved {path} as {size}, not a .png with something in it"));
         }
         let name = path.rsplit_once('/').map(|(_, n)| n.to_string()).unwrap_or_default();
         // New (1.3's Clear, now File > New), then open what was saved: the same picture.
@@ -2909,12 +2917,9 @@ impl Run<'_> {
     fn close_app(&mut self, title: &str, program: &str) -> Result<(), String> {
         let closing = format!("{program}: closing");
         let before = self.count(&closing);
-        let v = self.view(&format!("{title} shown"), |v| v.window(title).is_some())?;
-        let w = v.window(title).cloned().ok_or(format!("no {title}"))?;
-        self.click_at(w.x + 120, w.y - 13)?;
-        self.view(&format!("{title} focused"), |v| {
-            v.window(title).is_some_and(|w| w.is("focused"))
-        })?;
+        // Through its taskbar button: its title bar may be under another window, depending on
+        // how many windows the session has opened before it.
+        self.focus_window(title)?;
         self.chord(&["ctrl", "w"])?;
         self.lines(&closing, before + 1)
     }
@@ -3073,7 +3078,7 @@ impl Run<'_> {
         let names = g.names(start).unwrap_or_default();
         let drawing = names
             .iter()
-            .find(|n| n.starts_with("Drawing ") && n.ends_with(".bmp"))
+            .find(|n| n.starts_with("Drawing ") && n.ends_with(".png"))
             .cloned()
             .ok_or(format!("no drawing in Pictures: {names:?}"))?;
         // Paint opened this drawing in its own step: count the lines that say so.
@@ -3126,6 +3131,47 @@ impl Run<'_> {
             v.screens.len() == 2 && v.screens.iter().all(|s| s.mirrors == 0)
         })
         .map(|_| ())
+    }
+
+    /// The desktop's Wallpaper dialog (note 0040, section 6): a right click on the wallpaper,
+    /// Wallpaper…, Table Mountain at dusk chosen (the desktop sets the `wallpaper` setting and
+    /// the screens show the drawn wallpaper, compared with the host's drawing), then the photo
+    /// chosen again and the screens compared with it. It leaves the photo chosen, so that the
+    /// second boot, after a restart, still shows the photo.
+    fn wallpaper_dialog(&mut self, first: &ScreenLine) -> Result<(), String> {
+        use pbr_desktop::wallpapers::{DRAWN, PHOTO};
+        for (name, entry) in [(DRAWN, 1), (PHOTO, 0)] {
+            // Somewhere on the main screen's wallpaper with no icon or window: its top right.
+            let (x, y) = (first.x + first.width - 120, first.y + 60);
+            let menus = self.count("desktop: wallpaper menu open.");
+            self.right_click_at(x, y)?;
+            self.lines("desktop: wallpaper menu open.", menus + 1)?;
+            // The menu's second row (4 of room above, rows of 26).
+            self.click_at(x + 30, y + 4 + 26 + 13)?;
+            self.line("desktop: wallpaper window open")?;
+            let other = if entry == 1 { PHOTO } else { DRAWN };
+            self.program_view("wallpaper", "the wallpapers listed", |g| {
+                g.widget("gallery").is_some() && g.other(&format!("{other} chosen")).is_some()
+            })?;
+            let g =
+                self.program_view("wallpaper", "the gallery", |g| g.widget("gallery").is_some())?;
+            let gallery = g.widget("gallery").cloned().ok_or("no gallery")?;
+            let (_, win) = self.program_window(&g, "Wallpaper", gallery.window)?;
+            let set = format!("desktop: wallpaper set {name}");
+            let before = self.count(&set);
+            // Each entry is 106 high (a 90 picture and 8 above and below).
+            self.click_at(win.x + gallery.x + 40, win.y + gallery.y + 106 * entry + 50)?;
+            self.lines(&set, before + 1)?;
+            self.program_view("wallpaper", "the new one in use", |g| {
+                g.other(&format!("{name} chosen")).is_some()
+            })?;
+            let closed = self.count("desktop: wallpaper window closed");
+            self.click_program_widget("wallpaper", "Wallpaper", "Close")?;
+            self.lines("desktop: wallpaper window closed", closed + 1)?;
+            // Every screen shows it, as the host draws it.
+            self.desktop_pictures_of(Some(name))?;
+        }
+        Ok(())
     }
 
     /// Types `line` into Terminal and presses Enter, after waiting for its prompt; waits until

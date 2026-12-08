@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-//! The small menu on a right click on the wallpaper, with one item, Screens…
+//! The small menu on a right click on the wallpaper, with two items, Screens… and Wallpaper…
 //! (docs/design/0024-the-session-desktop.md, section 6).
 //!
 //! It is drawn in the same way as the start menu (`menu.rs`): a popup window that is exactly
@@ -12,8 +12,27 @@
 use crate::look;
 use pbr_draw::{Canvas, Rect, TextStyle};
 
-/// The only item's words.
-pub const LABEL: &str = "Screens\u{2026}";
+/// The menu's items, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallItem {
+    /// Arrange the screens.
+    Screens,
+    /// Choose the wallpaper.
+    Wallpaper,
+}
+
+impl WallItem {
+    /// Every item, in order.
+    pub const ALL: [WallItem; 2] = [WallItem::Screens, WallItem::Wallpaper];
+
+    /// The item's words.
+    pub fn label(self) -> &'static str {
+        match self {
+            WallItem::Screens => "Screens\u{2026}",
+            WallItem::Wallpaper => "Wallpaper\u{2026}",
+        }
+    }
+}
 /// The menu's size, in logical pixels: the item's row and the room around it.
 const WIDTH: i32 = 132;
 const PAD: i32 = 4;
@@ -21,23 +40,26 @@ const ROW: i32 = 26;
 /// Where the label starts, from the left edge.
 const TEXT_X: i32 = 14;
 
-/// The menu: whether its item is under the pointer decides how it is drawn.
+/// The menu: which item is under the pointer decides how it is drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WallMenu {
-    /// The item is under the pointer, so it is drawn highlighted.
-    pub hovered: bool,
+    /// The item under the pointer, drawn highlighted.
+    pub hovered: Option<WallItem>,
 }
 
 impl WallMenu {
     /// Its size in logical pixels.
     pub fn size() -> (i32, i32) {
-        (WIDTH, ROW + 2 * PAD)
+        (WIDTH, ROW * WallItem::ALL.len() as i32 + 2 * PAD)
     }
 
-    /// Whether (`x`, `y`), in the menu's own logical pixels, is on its item.
-    pub fn hits(x: i32, y: i32) -> bool {
+    /// The item (`x`, `y`), in the menu's own logical pixels, is on, if any.
+    pub fn hits(x: i32, y: i32) -> Option<WallItem> {
         let (w, h) = Self::size();
-        x >= 0 && x < w && y >= PAD && y < h - PAD
+        if x < 0 || x >= w || y < PAD || y >= h - PAD {
+            return None;
+        }
+        WallItem::ALL.get(((y - PAD) / ROW) as usize).copied()
     }
 
     /// Draws it into `canvas` (sized [`WallMenu::size`], any scale) at 0, 0. The four corners
@@ -45,9 +67,16 @@ impl WallMenu {
     pub fn draw(&self, canvas: &mut Canvas<'_>) {
         let (w, h) = Self::size();
         canvas.fill_round_rect(Rect::new(0, 0, w, h), 6, look::C_MENU);
-        if self.hovered {
-            canvas.fill_round_rect(Rect::new(PAD, PAD, w - 2 * PAD, ROW), 4, look::C_MENU_HOVER);
+        for (n, item) in WallItem::ALL.into_iter().enumerate() {
+            let top = PAD + ROW * n as i32;
+            if self.hovered == Some(item) {
+                canvas.fill_round_rect(
+                    Rect::new(PAD, top, w - 2 * PAD, ROW),
+                    4,
+                    look::C_MENU_HOVER,
+                );
+            }
+            crate::text(canvas, TEXT_X, top + 9, item.label(), look::C_MENU_TEXT, TextStyle::PLAIN);
         }
-        crate::text(canvas, TEXT_X, PAD + 9, LABEL, look::C_MENU_TEXT, TextStyle::PLAIN);
     }
 }

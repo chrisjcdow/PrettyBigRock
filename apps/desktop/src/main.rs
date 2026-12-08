@@ -13,7 +13,8 @@
 //! - the start menu (the start button, the Windows key or Ctrl+Esc), a popup of the panel: the
 //!   user's name, every app that has windows and isn't hidden, then Restart and Shut down;
 //! - a right click on a wallpaper opens a small menu with Screens…, a window for arranging the
-//!   screens, scales, rotations, mirroring, the pointer and the tablets ([`screens_window`]).
+//!   screens, scales, rotations, mirroring, the pointer and the tablets ([`screens_window`]), and
+//!   Wallpaper…, a window for choosing the wallpaper ([`wallpaper_window`]).
 //!
 //! What it holds is little (note 0024, section 6): its window capability, with the `Desktop`
 //! flag; its own folder, where it keeps `screens.txt`, the screens' arrangement; a `pbr.sandbox`
@@ -44,7 +45,8 @@ use pbr_desktop::screens::Arrangement;
 use pbr_desktop::screens_window::{self, Pending, SETTLED, ScreensWindow};
 use pbr_desktop::shortcuts::{self, Shortcut};
 use pbr_desktop::taskbar::{self, Part, TaskButton, Taskbar};
-use pbr_desktop::wallmenu::WallMenu;
+use pbr_desktop::wallmenu::{WallItem, WallMenu};
+use pbr_desktop::wallpaper_window::{self, WallpaperWindow};
 use pbr_desktop::wallpapers::{self, Kind};
 use pbr_desktop::{clock, wallpaper};
 use pbr_draw::Damage;
@@ -118,13 +120,20 @@ struct Menu {
 /// The menu of a right click on the wallpaper, while it is open.
 struct WallPopup {
     win: Win,
-    hovered: bool,
+    hovered: Option<WallItem>,
 }
 
 /// The Screens window while it is open: a sandstone app run inside this one, as the question
 /// before Shut down is, and what it last wrote to the log (so that only changes are written).
 struct Arranging {
     rt: Runtime<ScreensWindow>,
+    last: Vec<String>,
+    views: u32,
+}
+
+/// The Wallpaper window while it is open, run as the Screens window is.
+struct Choosing {
+    rt: Runtime<WallpaperWindow>,
     last: Vec<String>,
     views: u32,
 }
@@ -161,6 +170,8 @@ struct Desktop {
     noticed: Option<Notice>,
     /// The Screens window, while it is open (one at a time).
     arranging: Option<Arranging>,
+    /// The Wallpaper window, while it is open (one at a time).
+    choosing: Option<Choosing>,
     /// The taskbar, and the screen it is on.
     panel: Option<(u32, Win)>,
     menu: Option<Menu>,
@@ -200,6 +211,30 @@ impl Arranging {
                 say!("screens {l}");
             }
             say!("screens view {} done", self.views);
+            self.last = lines;
+        }
+    }
+}
+
+impl Choosing {
+    /// Writes what the Wallpaper window shows to the log when it has changed, as the Screens
+    /// window does, for the desktop boot's test runner.
+    fn report(&mut self) {
+        let mut lines = Vec::new();
+        for (id, win) in self.rt.windows() {
+            lines.push(format!("window {} is {}", id.0, win.number()));
+            for d in self.rt.describe(id) {
+                lines.push(format!("widget {} {}", id.0, d.line()));
+            }
+        }
+        lines.extend(self.rt.app().lines());
+        if lines != self.last {
+            self.views += 1;
+            say!("wallpaper view {}", self.views);
+            for l in &lines {
+                say!("wallpaper {l}");
+            }
+            say!("wallpaper view {} done", self.views);
             self.last = lines;
         }
     }
@@ -258,6 +293,7 @@ fn main(mut start: granite::Start) -> i32 {
         asking: None,
         noticed: None,
         arranging: None,
+        choosing: None,
         panel: None,
         menu: None,
         wall_menu: None,
@@ -300,6 +336,10 @@ fn main(mut start: granite::Start) -> i32 {
             None => continue,
         };
         let event = match d.for_screens(event) {
+            Some(e) => e,
+            None => continue,
+        };
+        let event = match d.for_wallpapers(event) {
             Some(e) => e,
             None => continue,
         };
@@ -641,10 +681,7 @@ impl Desktop {
                 .map(|s| s.value.clone());
             if wallpaper != self.wallpaper {
                 self.wallpaper = wallpaper;
-                let wins: Vec<Win> = self.backgrounds.iter().map(|b| b.win).collect();
-                for w in wins {
-                    self.draw_background(w);
-                }
+                self.redraw_backgrounds();
             }
         }
         self.tick();
@@ -924,7 +961,7 @@ impl Desktop {
             p.serial,
         ) {
             Ok(win) => {
-                self.wall_menu = Some(WallPopup { win, hovered: false });
+                self.wall_menu = Some(WallPopup { win, hovered: None });
                 say!("wallpaper menu open.");
             }
             Err(e) => say!("the wallpaper's menu: {e:?}"),
@@ -950,7 +987,7 @@ impl Desktop {
         }
     }
 
-    /// A pointer event in the wallpaper's menu: its one item is chosen when the button is let
+    /// A pointer event in the wallpaper's menu: an item is chosen when the button is let
     /// go over it, as in the start menu.
     fn wall_menu_pointer(&mut self, p: PointerEvent) {
         let Some(m) = &mut self.wall_menu else { return };
@@ -960,13 +997,17 @@ impl Desktop {
                 m.hovered = over;
                 self.draw_wall_menu();
             }
-            PointerKind::Left if m.hovered => {
-                m.hovered = false;
+            PointerKind::Left if m.hovered.is_some() => {
+                m.hovered = None;
                 self.draw_wall_menu();
             }
-            PointerKind::Button { button: LEFT, pressed: false } if over => {
+            PointerKind::Button { button: LEFT, pressed: false } if over.is_some() => {
                 self.close_wall_menu();
-                self.open_screens();
+                match over {
+                    Some(WallItem::Screens) => self.open_screens(),
+                    Some(WallItem::Wallpaper) => self.open_wallpapers(),
+                    None => {}
+                }
             }
             _ => {}
         }
@@ -1001,6 +1042,89 @@ impl Desktop {
             self.give_keyboard(win, "Screens");
         }
         self.arranging = Some(Arranging { rt, last: Vec::new(), views: 0 });
+    }
+
+    /// Opens the Wallpaper window, or brings the one that is open forward.
+    fn open_wallpapers(&mut self) {
+        if let Some(c) = &self.choosing {
+            if let Some((_, win)) = c.rt.windows().first().copied() {
+                self.give_keyboard(win, "Wallpaper");
+            }
+            return;
+        }
+        let window = WallpaperWindow::new(self.wallpaper.as_deref());
+        let mut rt = Runtime::new(window, wallpaper_window::settings());
+        if !rt.open(&mut self.conn) {
+            say!("couldn't open the wallpaper window.");
+            return;
+        }
+        say!("wallpaper window open");
+        if let Some((_, win)) = rt.windows().first().copied() {
+            self.give_keyboard(win, "Wallpaper");
+        }
+        let mut c = Choosing { rt, last: Vec::new(), views: 0 };
+        c.report();
+        self.choosing = Some(c);
+    }
+
+    /// Gives `event` to the Wallpaper window if it is for that window, carries out what it
+    /// chose, and closes it when it ends; returns the event if it is the desktop's.
+    fn for_wallpapers(&mut self, event: Event) -> Option<Event> {
+        let Some(c) = self.choosing.as_ref() else { return Some(event) };
+        let lost = matches!(event, Event::Lost(_));
+        let ours =
+            window_of(&event).is_some_and(|w| c.rt.windows().iter().any(|(_, win)| *win == w));
+        if !lost && !ours {
+            return Some(event);
+        }
+        let mut c = self.choosing.take()?;
+        c.rt.handle(&mut self.conn, event);
+        let mut answered = false;
+        while let Some(name) = c.rt.app_mut().take_choice() {
+            match self.set_wallpaper(name) {
+                Ok(()) => c.rt.app_mut().accepted(name, Ok(())),
+                Err(why) => c.rt.app_mut().refused(&why),
+            }
+            answered = true;
+        }
+        if answered {
+            c.rt.handle(&mut self.conn, Event::Notified(wallpaper_window::SETTLED));
+        }
+        for line in c.rt.app_mut().take_log() {
+            say!("wallpaper {line}");
+        }
+        if c.rt.finished() {
+            for (_, win) in c.rt.windows() {
+                let _ = self.conn.destroy(win);
+            }
+            say!("wallpaper window closed");
+        } else {
+            c.report();
+            self.choosing = Some(c);
+        }
+        lost.then_some(event)
+    }
+
+    /// Sets the user's `wallpaper` setting through the users service (which keeps it in their
+    /// settings file, so it survives a restart) and draws every screen's wallpaper again.
+    fn set_wallpaper(&mut self, name: &str) -> Result<(), String> {
+        let Some(u) = &self.users else { return Err(String::from("there is no users service")) };
+        if let Err(e) = u.set(pbr_manifest::settings::WALLPAPER, name) {
+            say!("wallpaper not set: {e}");
+            return Err(format!("{e}"));
+        }
+        say!("wallpaper set {name}");
+        self.wallpaper = Some(String::from(name));
+        self.redraw_backgrounds();
+        Ok(())
+    }
+
+    /// Draws every screen's wallpaper again.
+    fn redraw_backgrounds(&mut self) {
+        let wins: Vec<Win> = self.backgrounds.iter().map(|b| b.win).collect();
+        for w in wins {
+            self.draw_background(w);
+        }
     }
 
     /// Gives `event` to the Screens window if it is for that window, answers what the window

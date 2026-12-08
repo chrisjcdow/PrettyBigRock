@@ -19,6 +19,7 @@
 //! - [`screens`]: its screen arrangement, `screens.txt`;
 //! - [`arrange`]: what the Screens dialog works out, the choices turned into an arrangement;
 //! - [`screens_window`]: the Screens dialog itself;
+//! - [`wallpaper_window`]: the Wallpaper dialog, choosing the wallpaper;
 //! - [`wallmenu`]: the small menu on a right click on the wallpaper;
 //! - [`clock`]: the taskbar's time and date;
 //! - [`confirm`]: asking before Shut down and Restart.
@@ -45,6 +46,7 @@ pub mod shortcuts;
 pub mod taskbar;
 pub mod wallmenu;
 pub mod wallpaper;
+pub mod wallpaper_window;
 pub mod wallpapers;
 
 use pbr_draw::{Canvas, Colour, TextStyle};
