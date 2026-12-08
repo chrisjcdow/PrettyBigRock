@@ -1,0 +1,205 @@
+# 0043: How M8 is tested, the order of building, and the release
+
+Status: Draft · 8 December 2026 · Related: notes 0026 (the boot tests), 0031 (M7's
+configurations, stages and release), 0032 (log levels), 0033 (fuzzing and soak tests), 0035 to
+0042 and 0044 (what M8 builds); `docs/m8-plan.md` Q2, Q7, Q12, Q13 and Q14; milestone M8
+
+## The problem
+
+M8 is the largest milestone yet and the first that reads what strangers send at their own
+pace. Notes 0035 to 0042 each say how their own parts are tested. This note says what holds
+them together: the fuzzing every parser gets, the test networks that stand in for the internet
+(which tests never touch, plan Q7), what each boot configuration gains, the soak test, Roxy's
+and Harriet's visits, the stages in order with who builds each, and the release.
+
+## Key decisions
+
+1. **Fuzzing comes first and stays** (plan Q2): stage 1 sets up `fuzz/`, a workspace of its
+   own with its own pinned nightly toolchain, and a fuzz target for every parser that exists.
+   From then on **a parser isn't finished without its fuzz target**. Every push fuzzes each
+   target briefly; each night fuzzes them for hours. Every crash found becomes an ordinary test
+   before it is fixed.
+2. **Our own test network instead of the internet** (Q7): `tools/testnet.py`, a Python program
+   the boot tests connect to QEMU by a socket, plays a home router: DHCP, IPv6 router
+   advertisements, DNS, NTP (with a time it chooses), and web servers (HTTP, and HTTPS with a
+   test certificate authority only the test build trusts). In its **hostile mode** it attacks:
+   bad checksums, overlapping fragments, TCP segments outside the window, floods, lying DNS
+   answers, a clock that jumps, certificates wrong in every way. QEMU's own built-in network
+   (slirp) is used too, on one configuration, as a second, independent router. Neither can
+   reach the outside world.
+3. **Every configuration gains a network, except one, on purpose**:
+
+   | | x86-64 UEFI | x86-64 BIOS, Roxy-like | ARM64 UEFI (EL1) | ARM64 EL2 |
+   |---|---|---|---|---|
+   | Card | virtio-net (modern) | virtio-net (**legacy ID** `1af4:1000`) | virtio-net (modern) | **none** |
+   | Network | `testnet.py`, then hostile mode | QEMU's slirp | `testnet.py`, **IPv6 only** (Roxy's network has no global IPv6, so it is tested here) | — |
+   | Random | virtio-rng | none (RDRAND, jitter) | virtio-rng | none (RNDR or jitter) |
+   | Secure Boot | a **fifth configuration**: OVMF with Secure Boot on and our key (note 0042) | | | |
+
+   EL2 checks that a machine without a network starts, says so plainly, and that `fetch` fails
+   cleanly. QEMU has no RTL8168, so `lib/rtl8168` is tested against a simulated chip on the host
+   (note 0037) and for real on Roxy.
+4. **The soak test** (note 0033): the desktop configuration under KVM on Impala for **72
+   hours**, driven from outside, with apps opened and closed, files written and changed, pages
+   fetched, screenshots taken, USB devices plugged and pulled, services crashed on purpose and
+   an update installed and fallen back from. Every ten minutes it records memory, objects,
+   handles, sockets and log size; after the first hour none may keep growing. Then **24 hours
+   on Roxy**, on Chris's network, fetching a page each minute.
+5. **The review that tries to break our cryptography** (Q14) is a stage of its own (stage 8b),
+   and so is the **review of everything that hands out capabilities** (as in M7): the network
+   grants, screenshots, the update service, `ENTROPY` and `CLOCK`.
+6. **Roxy visits four times, Harriet twice** (section 4): link up; an address; a real website;
+   the release candidate. Harriet tries Secure Boot and the image writer's Windows window.
+7. **The order** (section 5): notes, log levels, fuzzing, files that change, random numbers and
+   the first cryptography, pictures, time zones, network devices, the stack, TLS and HTTP,
+   releases people can trust, clocks for other worlds, then the soak test, reviews and release.
+   An optional **`2.0.0-alpha.3`** after stage 5 (Q13) if Chris wants the pictures and
+   wallpaper on Roxy early.
+8. **The release is `2.0.0-beta.1`** (Q12), the first signed one, reproduced on Impala before
+   Chris signs it, with the image writer for Linux and Windows. If signing or the two slots
+   aren't ready, it is `2.0.0-alpha.3` instead, and the beta waits.
+
+## The design
+
+### 1. Fuzzing
+
+- **`fuzz/`**: its own workspace (the system's `Cargo.toml` never names it), using `cargo fuzz`
+  (libFuzzer and two small crates, `libfuzzer-sys` and `arbitrary`, allowed here only: Q2), with
+  `fuzz/rust-toolchain.toml` pinning a nightly. DESIGN.md section 14 lists it under tools.
+- **Targets in stage 1**: partition tables, RockFS (mounting and checking a hostile image),
+  FAT32, `lib/archive`, manifests and settings, the log's records, the shell's command line,
+  USB descriptors, HID reports, AML, BMP, the font file, ELF, the message codec of `pbr.*`
+  interfaces. **Added with their parsers**: PNG, DEFLATE, JPEG; time zones; MIME detection;
+  Ethernet, ARP, IPv4, IPv6, ICMP, UDP, TCP, DHCP, DNS, NTP; the RTL8168's PHY patch; DER,
+  X.509, every TLS message, HTTP; the release manifest and key list.
+- **Invariants, not just crashes**: where a parser has a writer, the target checks that what it
+  reads, written and read again, is the same (round trips); `lib/net`'s TCP target runs two
+  stacks against each other through a mangling network and checks the bytes arrive intact.
+- **Differential targets** give the same input to ours and to another implementation, linked
+  into the fuzz binary only: `lib/crypto` against OpenSSL (note 0039), and `lib/deflate`
+  against zlib. (`lib/tz` and `lib/jpeg` are compared with `zic` and `djpeg` by host tests,
+  which call those programs.)
+- **In CI**: every push runs each target for 30 seconds in a job of its own, in parallel with
+  the boot tests; a nightly workflow runs each for an hour, keeps the corpus (the interesting
+  inputs found so far) as a cache, and opens an issue for any crash. Corpora are seeded from the
+  test files we already have, and small minimised seeds are committed in `fuzz/seeds/`.
+- **OpenSSL 3.5 or later** is needed for ML-KEM and SLH-DSA cross-checks; Impala has 3.5.5, but
+  GitHub's Ubuntu 24.04 has 3.0. CI builds an OpenSSL release once and caches it by version, as
+  the Stress workflow does for QEMU.
+
+### 2. The test networks
+
+- **`tools/testnet.py`** (Python's standard library only, like the other tools) talks to QEMU
+  through `-netdev stream` (a socket carrying whole Ethernet frames). It is written from the
+  RFCs, independently of `lib/net`, so the two check each other. It holds a fixed address plan
+  (`192.168.77.0/24`, `fd77::/64`), a DNS zone (`test.pbr`, with names for each test), an NTP
+  server whose time the test sets, and HTTP and HTTPS servers (Python's `ssl` module, so
+  OpenSSL is the TLS peer) with pages of known content and size, including one of 10 MB.
+- **Hostile mode** is a list of named attacks, each run against a running system, which must
+  then still answer a ping, still fetch a page, and have logged the attack where it should. The
+  list grows with each bug found.
+- **QEMU's slirp** on the Roxy-like configuration, with `restrict=on` (so the guest can reach
+  nothing outside) and the test's web server reached by `guestfwd`.
+- **The desktop boot** gains M8's "done when" as steps: `net` shows an address; `fetch
+  https://www.test.pbr/` saves the page and its contents match; Print Screen, then Paint opens
+  the screenshot; the wallpaper is the photo and, after the Wallpaper… dialog, Table Mountain at
+  dusk (reference pictures).
+
+### 3. The boot configurations
+
+Section 3 of the key decisions' table, plus:
+- **Secure Boot** (note 0042, section 7): a fifth, x86-64 only and self-test only, so it costs
+  one boot: OVMF's Secure Boot firmware with our test key enrolled, which must start; and the
+  same with one byte of the loader changed, which the firmware must refuse.
+- **Updates that fall back** (note 0042, Testing): their boots run on x86-64 UEFI and the
+  Roxy-like configuration, which between them start through UEFI and the BIOS.
+- **CI time**: measured before and after each stage that adds boots; if the longest job grows
+  by more than a quarter, I report it to Chris with what could be cut, as in M7.
+
+### 4. Roxy and Harriet
+
+| Visit | Stage | What Chris does | What it shows |
+|------|------|------|------|
+| Roxy 1 | 6 | Start the stick 20 times, through UEFI and the BIOS, with `log=debug` | The RTL8168E's link comes up every time, with and without the PHY patch (note 0037) |
+| Roxy 2 | 7 | Start, then `net`, `ping` the router, `lookup` a name, `date` | An address from his router, IPv6 on the local network, the clock from NTP |
+| Roxy 3 | 8 | `fetch` three real websites; Print Screen; Paint; the wallpaper | M8's "done when", on real hardware and the real internet |
+| Roxy 4 | 11 | The release candidate, written with the image writer; an update installed from a stick, then one that fails and falls back; the 24-hour soak | The release as people will get it |
+| Harriet 1 | 9 | Add our test key to the firmware's Secure Boot list; start the stick | The firmware accepts our signed loader |
+| Harriet 2 | 9 | The image writer's window | It lists only removable drives, writes, checks, and the stick starts on Roxy |
+
+Each visit has a short sheet of steps in `docs/roxy/` (as M7's did), and its results go into
+DEVLOG and the notes.
+
+### 5. The order of building
+
+Each stage ends as before: every test passing on all configurations on GitHub's CI, small
+commits pushed to `m8`, notes, STATUS, DEVLOG and ROADMAP up to date, and a report to Chris.
+
+| Stage | What | Who |
+|-------|------|-----|
+| 0 | Notes 0036 to 0044 accepted. **Log levels** (note 0032, section 2): every program's messages given their level | Opus; moving programs to the macros may be Sonnet's |
+| 1 | **Fuzzing** (section 1) for every existing parser, in CI and nightly | Opus sets it up; Sonnet writes targets for existing parsers |
+| 2 | **Files that change** (note 0035) | Opus |
+| 3 | **Kernel 1.6** (note 0036), `drivers/virtio-rng`; `lib/crypto`'s hashes, ChaCha20-Poly1305, Argon2id, Ed25519 and SLH-DSA | Opus; virtio-rng by Sonnet |
+| 4 | **Pictures** (note 0040): `lib/deflate`, `lib/png`, `lib/jpeg`, screenshots, Paint, wallpapers | Decoders by Sonnet from the note, with Opus's review; `capture` and the screenshot right by Opus |
+| 5 | **Time zones and kinds of file** (note 0041): `cargo xtask tzdata`, `lib/tz` with Mars, the clocks, `lib/mime`, `opens` | Opus; the `lib/mime` table by Sonnet |
+| — | *Optional `2.0.0-alpha.3`* (Q13) | |
+| 6 | **Network devices** (note 0037): `pbr.net`, `lib/netdev`, virtio-net, `lib/rtl8168` and its driver. Roxy 1 | Opus; virtio-net by Sonnet |
+| 7 | **The stack** (note 0038): `lib/net` on the host and fuzzed, `services/net`, kernel 1.7, DHCP, IPv6, DNS, NTP, the network capability, `lib/socket`, the shell's commands; `testnet.py`. Roxy 2 | Opus |
+| 8a | **TLS and HTTP** (note 0039): the rest of `lib/crypto`, `lib/x509`, the root store, `lib/tls`, `lib/http`, `fetch`, NTS. Roxy 3 | Opus |
+| 8b | **The review that tries to break it** (Q14), round after round until one finds nothing new | Separate Opus sessions |
+| 9 | **Releases people can trust** (note 0042): reproducible builds, signing, two slots, the update service, Secure Boot, the image writer (command line, then window). Harriet 1 and 2 | Opus; the writer's window by Sonnet |
+| 10 | **Clocks for other worlds** (note 0044), or at M9's start if M8 runs long | Opus; the catalogue's data checked by Sonnet against its sources |
+| 11 | **The soak test**, the capability review, README, ROADMAP, DESIGN.md, every M8 note marked built, the release. Roxy 4. Stress with 120 boots of each kind | Opus; Haiku summarises the soak and stress logs |
+
+Things that can overlap: fuzz targets for existing parsers while stage 2 is built; `testnet.py`
+while stage 6 waits for Roxy; `lib/mime`'s table at any time.
+
+### 6. The release, `2.0.0-beta.1`
+
+- **Attached** (with the version in every name):
+  - the stick image, zipped, with its `README.txt`;
+  - the launcher with the QEMU images and data disk, as before;
+  - **an update file** (`.pbu`) of `beta.1` itself, so installing an update and falling back can
+    be tried before a real one exists;
+  - **the image writer** for Linux and Windows;
+  - the release manifest and its `.sig`, the Secure Boot certificate, and the loader's
+    Authenticode signature on its own (note 0042, section 7);
+  - `SHA256SUMS`, kept for people used to it.
+- **The steps**: the tag; CI builds and keeps the results; Chris runs `cargo xtask release` on
+  Impala, which builds again and compares byte for byte; if they match, `cargo xtask sign` with
+  his passphrase; the signed files are published as a pre-release.
+- **The release notes** say what a beta means (ready to be tried by others, not yet for
+  important data), what is new, how to enroll the Secure Boot key, that sticks from alpha.2 must
+  be written again with the writer, and Intel's microcode and the RTL8168E patch (if carried)
+  are under their own licences.
+
+## Testing this note's own parts
+
+- `testnet.py` against Linux: a host test runs it with a Linux network namespace as the client
+  where the CI runner allows (DHCP from `udhcpc` or `dhclient`, names from `dig`, a page from
+  `curl`), so the stand-in router is itself checked against an independent stack.
+- The soak test's measurements: a planted leak (a test build that keeps one handle a minute)
+  must make it fail within six hours.
+- The fuzz setup: a planted bug in a test-only parser must be found by its target within the
+  30-second CI run.
+
+## Alternatives considered
+
+- **Testing against the real internet**: results would depend on other people's servers and
+  networks, and CI would leak traffic; Roxy's visits cover the real internet.
+- **Only QEMU's slirp**: it can't attack, can't serve NTP, and only has IPv6 in a basic form;
+  `testnet.py` can do everything a test needs.
+- **A shorter soak** (a night): the slow leaks note 0033 is after (a handle every few minutes)
+  show only over days.
+- **Our own fuzzer**: weeks of work to be worse than libFuzzer (Q2).
+
+## Open questions
+
+- Whether the nightly fuzzing should also run on ARM64 (libFuzzer on GitHub's ARM runners).
+- A permanent public server (`testnet.py`'s sites on the internet) for people trying the beta
+  to check their network, later.
+
+## Changes
+
+- 8 December 2026: first draft.
