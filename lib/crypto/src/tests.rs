@@ -11,7 +11,7 @@ use crate::sha2::{Sha256, Sha384, Sha512};
 use crate::sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
 use std::format;
 use std::process::{Command, Stdio};
-use std::string::String;
+use std::string::{String, ToString};
 use std::vec::Vec;
 
 fn hex(bytes: &[u8]) -> String {
@@ -648,4 +648,96 @@ fn slhdsa_against_openssl() {
     damaged[100] ^= 1;
     assert!(slhdsa::SecretKey::from_bytes(&damaged).is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- BLAKE2b and Argon2id ----------------------------------------------------------------
+
+use crate::argon2;
+use crate::blake2b::Blake2b;
+
+#[test]
+fn blake2b_against_python_at_every_length() {
+    let mut rng = Rng(0xb1a2_2b00);
+    let data = rng.bytes(400);
+    let cases: Vec<(usize, usize)> = (0..=300).map(|n| (n, 1 + n % 64)).collect();
+    let script = "import sys,hashlib\nfor l in sys.stdin:\n n,h=l.split(); print(hashlib.blake2b(bytes.fromhex(h[1:]),digest_size=int(n)).hexdigest())";
+    let lines: String = cases.iter().map(|(n, o)| format!("{o} x{}\n", hex(&data[..*n]))).collect();
+    let Some(out) = run("python3", &["-I", "-c", script], lines.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let answers = String::from_utf8(out).unwrap();
+    for ((n, o), want) in cases.iter().zip(answers.lines()) {
+        let mut h = Blake2b::new(*o);
+        for piece in data[..*n].chunks(1 + n % 9) {
+            h.update(piece);
+        }
+        let mut got = std::vec![0u8; *o];
+        h.finish_into(&mut got);
+        assert_eq!(hex(&got), want, "{n} bytes, {o} out");
+    }
+    assert_eq!(answers.lines().count(), cases.len());
+}
+
+#[test]
+fn argon2id_rfc9106_vector() {
+    // RFC 9106, section 5.3.
+    let params = argon2::Params {
+        passes: 3,
+        memory_kib: 32,
+        lanes: 4,
+        salt: &[2; 16],
+        secret: &[3; 8],
+        associated: &[4; 12],
+    };
+    let mut tag = [0u8; 32];
+    argon2::argon2id(&[1; 32], &params, &mut tag).unwrap();
+    assert_eq!(hex(&tag), "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659");
+}
+
+#[test]
+fn argon2id_against_openssl() {
+    let cases = [
+        ("correct horse battery staple", "saltsaltsalt", 1u32, 8u32, 1u32, 32usize),
+        ("a passphrase", "0123456789abcdef", 2, 64, 2, 32),
+        ("another", "pepper and salt!", 3, 256, 4, 64),
+        ("short tag", "sixteen bytes!!!", 1, 100, 3, 16),
+        ("long tag", "salt salt salt s", 2, 32, 1, 100),
+    ];
+    for (pass, salt, iter, mem, lanes, len) in cases {
+        let args = [
+            "kdf".to_string(),
+            "-keylen".into(),
+            len.to_string(),
+            "-kdfopt".into(),
+            format!("pass:{pass}"),
+            "-kdfopt".into(),
+            format!("salt:{salt}"),
+            "-kdfopt".into(),
+            format!("iter:{iter}"),
+            "-kdfopt".into(),
+            format!("memcost:{mem}"),
+            "-kdfopt".into(),
+            format!("lanes:{lanes}"),
+            "ARGON2ID".into(),
+        ];
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let Some(out) = run("openssl", &args, &[]) else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        let want: String =
+            String::from_utf8(out).unwrap().trim().split(':').collect::<String>().to_lowercase();
+        let params = argon2::Params {
+            passes: iter,
+            memory_kib: mem,
+            lanes,
+            salt: salt.as_bytes(),
+            secret: &[],
+            associated: &[],
+        };
+        let mut tag = std::vec![0u8; len];
+        argon2::argon2id(pass.as_bytes(), &params, &mut tag).unwrap();
+        assert_eq!(hex(&tag), want, "{pass:?} t={iter} m={mem} p={lanes} len={len}");
+    }
 }
