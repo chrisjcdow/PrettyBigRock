@@ -60,6 +60,20 @@ struct Space { total: u64, free: u64, label: string<64>, filesystem: string<16> 
 @12 fn set_size(size: u64) -> () error FileError;
 /// Makes this file's changes durable (needs `Write`). Returns when they are on the disk.
 @13 fn sync() -> () error FileError;
+/// This file's version (docs/design/0035-files-that-change.md, section 1): it changes with
+/// every committed change to the file, and only then. Opaque: compare versions for equality
+/// only. Needs `Read`.
+@14 fn version() -> (version: bytes<32>) error FileError;
+/// A private draft of this file (note 0035, section 2), starting as its committed contents, if
+/// the file is at version `expected` now (`Changed` if not; empty `expected` takes whatever it
+/// is). Read and write the draft as a file; nobody else sees it until `publish`. Needs `Write`.
+@15 fn draft(expected: bytes<32>) -> (draft: handle<pbr.file>) error FileError;
+/// On a draft: makes it the file's contents in one step, durably, if the file is still at the
+/// version the draft started from and has no changes waiting through another capability;
+/// answers the new version, and the draft has gone. `Changed` otherwise, and the draft is kept,
+/// so it can still be saved elsewhere. `force` publishes whatever the file is now (the user
+/// chose to keep their own).
+@16 fn publish(force: bool) -> (version: bytes<32>) error FileError;
 
 /// Opens what `path` names, with at most this capability's rights.
 @20 fn open(path: string<4096>, rights: FileRights) -> (node: handle<pbr.file>, info: NodeInfo)
@@ -77,8 +91,9 @@ struct Space { total: u64, free: u64, label: string<64>, filesystem: string<16> 
 
 /// Signals `note` with `bits` whenever this folder's entries change: one is made, removed or
 /// renamed in it, or a file in it is written or changes size (docs/design/0034-being-told.md,
-/// section 1). A folder with `READ` only. One watch per capability: a second replaces the first;
-/// it ends when the capability goes. Several changes may come as one signal: list again.
+/// section 1); or, on a file, whenever a new version of it is committed (note 0035, section 3).
+/// Needs `READ`. One watch per capability: a second replaces the first; it ends when the
+/// capability goes. Several changes may come as one signal: list again, or compare versions.
 @25 fn watch(note: handle<notification>, bits: u64) -> () error FileError;
 
 /// What can go wrong.
@@ -107,4 +122,6 @@ flexible enum FileError {
     BadArgument @16,
     /// This server can't do it (a folder that can't be watched, note 0034).
     NotSupported @17,
+    /// The file isn't at the version expected: it was changed meanwhile (note 0035).
+    Changed @18,
 }

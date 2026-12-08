@@ -45,6 +45,7 @@ fn error(e: Error) -> FileError {
         Error::DiskError => FileError::DiskError,
         Error::TooManyOpen => FileError::TooManyOpen,
         Error::BadArgument => FileError::BadArgument,
+        Error::Changed => FileError::Changed,
     }
 }
 
@@ -187,6 +188,37 @@ impl<F: Filesystem> file::Server for Files<'_, F> {
         })
     }
 
+    fn version(&mut self, reply: file::version::Reply) {
+        let b = reply.badge();
+        answered(match self.core.version(b) {
+            Ok(v) => reply.ok(&v),
+            Err(e) => reply.err(self.error(e)),
+        })
+    }
+
+    fn draft(&mut self, expected: Vec<u8>, reply: file::draft::Reply) {
+        let b = reply.badge();
+        let result = self.core.draft(b, &expected);
+        // As with `open`: the draft's capability is derived from the caller's, and if the
+        // answer can't be delivered the draft goes at once.
+        match result {
+            Ok(d) => {
+                if reply.ok(OutCap::derived(d, rights::ALL)).is_err() {
+                    self.core.gone(d);
+                }
+            }
+            Err(e) => answered(reply.err(self.error(e))),
+        }
+    }
+
+    fn publish(&mut self, force: bool, reply: file::publish::Reply) {
+        let b = reply.badge();
+        answered(match self.core.publish(b, force) {
+            Ok(v) => reply.ok(&v),
+            Err(e) => reply.err(self.error(e)),
+        })
+    }
+
     fn open(&mut self, path: String, r: FileRights, reply: file::open::Reply) {
         let b = reply.badge();
         let result = self.core.open(b, &path, r.0);
@@ -312,6 +344,10 @@ pub fn run<F: Filesystem>(
         return 1;
     }
     let mut core = Core::new(fs);
+    // Versions this server keeps itself (for FAT32) must differ from an earlier start's: the
+    // wall clock and the time since the machine started, together, do that well enough until
+    // random numbers come (note 0036; note 0035, section 1).
+    core.set_session(time::wall_now().unwrap_or(0) ^ time::now().rotate_left(32));
     let Ok(root) = core.root() else { return 1 };
     // The root's capability is the only one the server mints itself; everything else is
     // derived from it, or from something derived from it.

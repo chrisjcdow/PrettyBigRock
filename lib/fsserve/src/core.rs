@@ -16,7 +16,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
-use pbr_fs::{Entry, Filesystem, FsError, Kind, NodeId, Space, Stat};
+use pbr_fs::{Entry, Filesystem, FsError, Kind, NodeId, Space, Stat, Version};
 
 /// The right to read: a file's contents, a folder's listing.
 pub const READ: u32 = 1;
@@ -35,8 +35,12 @@ pub const MAX_NAME: usize = 255;
 pub const MAX_IO: usize = 65536;
 /// The most entries in one listing (`list<Entry, 56>` in `pbr.file`).
 pub const MAX_LIST: usize = 56;
-/// The most folder watches at once (note 0034, section 1): past it, `TooManyOpen`.
+/// The most watches at once, of folders and files (note 0034, section 1): past it,
+/// `TooManyOpen`.
 pub const MAX_WATCHES: usize = 256;
+/// The most bytes the server holds in drafts kept in memory, all together (for filesystems
+/// without drafts of their own, FAT32; note 0035, section 2): past it, `TooBig`.
+pub const MAX_MEMORY_DRAFTS: usize = 16 << 20;
 
 /// A badge: a record's slot in the low 32 bits, the slot's generation in bits 32 to 62. Never
 /// 0 (slot 0 is never used), and bit 63 is never set, so badges with it set (like the control
@@ -78,6 +82,8 @@ pub enum Error {
     TooManyOpen,
     /// Anything else wrong with the request.
     BadArgument,
+    /// The file isn't at the version expected: someone else changed it (note 0035, section 2).
+    Changed,
 }
 
 impl From<FsError> for Error {
@@ -125,6 +131,25 @@ struct Object {
     /// The folder it was found in (`None` for the root, or a node opened as itself), whose
     /// watchers hear when it is written (note 0034).
     parent: Option<NodeId>,
+    /// For a draft (note 0035, section 2): which one, in [`Core`]'s drafts. `node` is then the
+    /// file it is a draft of.
+    draft: Option<u32>,
+}
+
+/// A draft: a private copy of a file, published into it in one step (note 0035, section 2).
+struct Draft {
+    /// The file's version when the draft started: publishing checks it is still that.
+    base: Version,
+    /// Where the draft's contents are.
+    store: Store,
+}
+
+/// Where a draft's contents are kept.
+enum Store {
+    /// In the filesystem, as its own node (RockFS: an extent list sharing the file's blocks).
+    Native(NodeId),
+    /// In this server's memory, for a filesystem with no drafts of its own.
+    Memory(Vec<u8>),
 }
 
 /// A share of the records (note 0026, section 4): what is opened, created, reduced or limited
@@ -163,8 +188,20 @@ pub struct Core<F: Filesystem> {
     shares: Vec<Option<Share>>,
     /// Folder watches (note 0034): which folder each watching badge watches.
     watches: BTreeMap<Badge, NodeId>,
-    /// Folders changed since the watchers were last told.
+    /// Folders and files changed since the watchers were last told.
     changed: BTreeSet<NodeId>,
+    /// Drafts, by number; numbers aren't reused while the server runs.
+    drafts: BTreeMap<u32, Draft>,
+    next_draft: u32,
+    /// Bytes held in drafts kept in memory.
+    memory_drafts: usize,
+    /// Files changed through a record and not yet committed: their next commit is a new version.
+    dirty: BTreeSet<NodeId>,
+    /// For filesystems that keep no versions of their own: how many versions each file has
+    /// been through since the server started, and a number that is different for each start of
+    /// the server ([`Core::set_session`]), so a version from an earlier start never matches.
+    counts: BTreeMap<NodeId, u64>,
+    session: u64,
 }
 
 /// Checks a path against note 0014's rules and splits it into names.
@@ -214,7 +251,20 @@ impl<F: Filesystem> Core<F> {
             shares: Vec::new(),
             watches: BTreeMap::new(),
             changed: BTreeSet::new(),
+            drafts: BTreeMap::new(),
+            next_draft: 1,
+            memory_drafts: 0,
+            dirty: BTreeSet::new(),
+            counts: BTreeMap::new(),
+            session: 0,
         }
+    }
+
+    /// Sets the number that tells this start of the server from others (the time it started,
+    /// say), used in the versions it keeps for filesystems that keep none (note 0035,
+    /// section 1).
+    pub fn set_session(&mut self, session: u64) {
+        self.session = session;
     }
 
     /// How many records there are.
@@ -283,7 +333,7 @@ impl<F: Filesystem> Core<F> {
             }
         };
         let slot = &mut self.slots[index as usize];
-        slot.object = Some(Object { node, kind, rights, wrote: false, limit, parent });
+        slot.object = Some(Object { node, kind, rights, wrote: false, limit, parent, draft: None });
         self.live += 1;
         Ok(u64::from(slot.generation) << 32 | u64::from(index))
     }
@@ -306,6 +356,9 @@ impl<F: Filesystem> Core<F> {
     pub fn gone(&mut self, badge: Badge) {
         let Ok(o) = self.get(badge) else { return };
         self.watches.remove(&badge);
+        if let Some(id) = o.draft {
+            self.drop_draft(id);
+        }
         let index = (badge & 0xFFFF_FFFF) as usize;
         let slot = &mut self.slots[index];
         slot.object = None;
@@ -334,7 +387,9 @@ impl<F: Filesystem> Core<F> {
             if left == 0 {
                 self.writers.remove(&o.node);
                 // A file removed meanwhile is `Gone`: there's nothing left to save.
-                let _ = self.fs.commit(o.node);
+                if self.fs.commit(o.node).is_ok() {
+                    self.committed(o.node);
+                }
             }
         }
     }
@@ -374,13 +429,29 @@ impl<F: Filesystem> Core<F> {
     /// Facts about what `badge` names.
     pub fn info(&mut self, badge: Badge) -> Result<Info, Error> {
         let o = self.get(badge)?;
-        let stat = self.fs.stat(o.node)?;
+        let stat = match o.draft {
+            Some(id) => match &self.drafts.get(&id).ok_or(Error::Gone)?.store {
+                Store::Native(d) => self.fs.stat(*d)?,
+                Store::Memory(bytes) => Stat {
+                    kind: Kind::File,
+                    size: bytes.len() as u64,
+                    created: 0,
+                    modified: 0,
+                    hidden: false,
+                },
+            },
+            None => self.fs.stat(o.node)?,
+        };
         Ok(Info { stat, rights: o.rights, read_only: self.fs.read_only() })
     }
 
     /// A new record for the same node with only `rights` (which must be a subset).
     pub fn reduce(&mut self, badge: Badge, rights: u32) -> Result<Badge, Error> {
         let o = self.get(badge)?;
+        if o.draft.is_some() {
+            // A draft belongs to the one record that made it.
+            return Err(Error::BadArgument);
+        }
         if rights & !ALL != 0 {
             return Err(Error::BadArgument);
         }
@@ -395,7 +466,7 @@ impl<F: Filesystem> Core<F> {
     /// above it: `records` may not be more than the nearest limit's own.
     pub fn limit(&mut self, badge: Badge, rights: u32, records: u32) -> Result<Badge, Error> {
         let o = self.get(badge)?;
-        if rights & !ALL != 0 || records == 0 {
+        if rights & !ALL != 0 || records == 0 || o.draft.is_some() {
             return Err(Error::BadArgument);
         }
         if let Some(i) = o.limit
@@ -438,6 +509,21 @@ impl<F: Filesystem> Core<F> {
         let o = self.file(badge)?;
         Self::need(&o, READ)?;
         let max = (max as usize).min(MAX_IO);
+        if let Some(id) = o.draft {
+            match &self.drafts.get(&id).ok_or(Error::Gone)?.store {
+                Store::Memory(bytes) => {
+                    let from = usize::try_from(offset).unwrap_or(usize::MAX).min(bytes.len());
+                    return Ok(bytes[from..(from + max).min(bytes.len())].to_vec());
+                }
+                Store::Native(d) => {
+                    let d = *d;
+                    let mut buf = vec![0u8; max];
+                    let n = self.fs.read(d, offset, &mut buf)?;
+                    buf.truncate(n.min(max));
+                    return Ok(buf);
+                }
+            }
+        }
         let mut buf = vec![0u8; max];
         let n = self.fs.read(o.node, offset, &mut buf)?;
         buf.truncate(n.min(max));
@@ -454,6 +540,7 @@ impl<F: Filesystem> Core<F> {
             }
             *self.writers.entry(o.node).or_insert(0) += 1;
         }
+        self.dirty.insert(o.node);
     }
 
     /// Writes `data` at `offset`.
@@ -462,6 +549,20 @@ impl<F: Filesystem> Core<F> {
         Self::need(&o, WRITE)?;
         if data.len() > MAX_IO {
             return Err(Error::BadArgument);
+        }
+        if let Some(id) = o.draft {
+            let end = offset.checked_add(data.len() as u64).ok_or(Error::TooBig)?;
+            self.draft_resize(id, None, Some(end))?;
+            match &mut self.drafts.get_mut(&id).ok_or(Error::Gone)?.store {
+                Store::Memory(bytes) => {
+                    bytes[offset as usize..end as usize].copy_from_slice(data);
+                }
+                Store::Native(d) => {
+                    let d = *d;
+                    self.fs.write(d, offset, data)?;
+                }
+            }
+            return Ok(data.len() as u32);
         }
         let n = self.fs.write(o.node, offset, data)?;
         self.wrote(badge, o);
@@ -473,6 +574,9 @@ impl<F: Filesystem> Core<F> {
     pub fn set_size(&mut self, badge: Badge, size: u64) -> Result<(), Error> {
         let o = self.file(badge)?;
         Self::need(&o, WRITE)?;
+        if let Some(id) = o.draft {
+            return self.draft_resize(id, Some(size), None);
+        }
         self.fs.set_size(o.node, size)?;
         self.wrote(badge, o);
         self.changed_in(o.parent);
@@ -486,7 +590,13 @@ impl<F: Filesystem> Core<F> {
     pub fn sync(&mut self, badge: Badge) -> Result<(), Error> {
         let o = self.file(badge)?;
         Self::need(&o, WRITE)?;
-        Ok(self.fs.commit(o.node)?)
+        if let Some(id) = o.draft {
+            // A draft becomes durable only by being published.
+            return self.drafts.get(&id).map(|_| ()).ok_or(Error::Gone);
+        }
+        self.fs.commit(o.node)?;
+        self.committed(o.node);
+        Ok(())
     }
 
     /// Opens `path` below the folder `badge` names, with `rights` (at most the folder's).
@@ -603,11 +713,205 @@ impl<F: Filesystem> Core<F> {
         Ok(())
     }
 
-    /// Watches the folder `badge` names (note 0034): from now on [`Core::take_signals`] answers
-    /// `badge` after something changes in it. Needs `READ`; replaces this badge's earlier watch
-    /// (the same folder, so nothing else changes); at most [`MAX_WATCHES`] at once.
+    /// The version of the file `badge` names (note 0035, section 1). Needs `READ`.
+    pub fn version(&mut self, badge: Badge) -> Result<Version, Error> {
+        let o = self.file(badge)?;
+        Self::need(&o, READ)?;
+        if o.draft.is_some() {
+            return Err(Error::BadArgument);
+        }
+        self.version_of(o.node)
+    }
+
+    /// The version of `node`: the filesystem's own, or else one this server keeps: its start's
+    /// number, its count of the file's versions, and the file's time and size.
+    fn version_of(&mut self, node: NodeId) -> Result<Version, Error> {
+        if let Some(v) = self.fs.version(node)? {
+            return Ok(v);
+        }
+        let stat = self.fs.stat(node)?;
+        let mut v = [0u8; 32];
+        v[0..8].copy_from_slice(&self.session.to_le_bytes());
+        v[8..16].copy_from_slice(&self.counts.get(&node).copied().unwrap_or(0).to_le_bytes());
+        v[16..24].copy_from_slice(&stat.modified.to_le_bytes());
+        v[24..32].copy_from_slice(&stat.size.to_le_bytes());
+        Ok(v)
+    }
+
+    /// Notes that `node` was committed: if it had changes, that's a new version, and anyone
+    /// watching it is told.
+    fn committed(&mut self, node: NodeId) {
+        if self.dirty.remove(&node) {
+            *self.counts.entry(node).or_insert(0) += 1;
+            self.changed_in(Some(node));
+        }
+    }
+
+    /// Starts a draft of the file `badge` names, holding its committed contents, if it is at
+    /// version `expected` now (`Changed` if not; an empty `expected` takes whatever it is).
+    /// Needs `WRITE`. The draft is a new record with the same rights as `badge`'s, counted
+    /// against the same limits (note 0035, section 2): never more, since a draft starts as a
+    /// copy of the file, and a record that may only write must not read the file through it.
+    pub fn draft(&mut self, badge: Badge, expected: &[u8]) -> Result<Badge, Error> {
+        let o = self.file(badge)?;
+        Self::need(&o, WRITE)?;
+        if o.draft.is_some() || expected.len() > 32 {
+            return Err(Error::BadArgument);
+        }
+        let base = self.version_of(o.node)?;
+        if !expected.is_empty() && expected != base {
+            return Err(Error::Changed);
+        }
+        let store = match self.fs.draft(o.node)? {
+            Some(d) => Store::Native(d),
+            None => Store::Memory(self.read_committed(o.node)?),
+        };
+        let id = self.next_draft;
+        self.next_draft = self.next_draft.checked_add(1).ok_or(Error::TooManyOpen)?;
+        if let Store::Memory(bytes) = &store {
+            self.memory_drafts += bytes.len();
+        }
+        self.drafts.insert(id, Draft { base, store });
+        match self.add(o.node, Kind::File, o.rights, o.limit, o.parent) {
+            Ok(b) => {
+                if let Some(Slot { object: Some(obj), .. }) =
+                    self.slots.get_mut((b & 0xFFFF_FFFF) as usize)
+                {
+                    obj.draft = Some(id);
+                }
+                Ok(b)
+            }
+            Err(e) => {
+                self.drop_draft(id);
+                Err(e)
+            }
+        }
+    }
+
+    /// The whole of a file, for a draft kept in memory: within what memory drafts may hold.
+    fn read_committed(&mut self, node: NodeId) -> Result<Vec<u8>, Error> {
+        let size = self.fs.stat(node)?.size;
+        let size = usize::try_from(size).map_err(|_| Error::TooBig)?;
+        if self.memory_drafts.saturating_add(size) > MAX_MEMORY_DRAFTS {
+            return Err(Error::TooBig);
+        }
+        let mut out = vec![0u8; size];
+        let mut done = 0;
+        while done < size {
+            let end = (done + MAX_IO).min(size);
+            let n = self.fs.read(node, done as u64, &mut out[done..end])?;
+            if n == 0 {
+                out.truncate(done);
+                break;
+            }
+            done += n;
+        }
+        Ok(out)
+    }
+
+    /// Makes draft `id` `size` bytes long, or at least `at_least` bytes long.
+    fn draft_resize(
+        &mut self,
+        id: u32,
+        size: Option<u64>,
+        at_least: Option<u64>,
+    ) -> Result<(), Error> {
+        let used = self.memory_drafts;
+        let d = self.drafts.get_mut(&id).ok_or(Error::Gone)?;
+        match &mut d.store {
+            Store::Native(node) => {
+                if let Some(size) = size {
+                    self.fs.set_size(*node, size)?;
+                }
+            }
+            Store::Memory(bytes) => {
+                let now = bytes.len();
+                let want = match (size, at_least) {
+                    (Some(s), _) => s,
+                    (None, Some(a)) => a.max(now as u64),
+                    (None, None) => now as u64,
+                };
+                let want = usize::try_from(want).map_err(|_| Error::TooBig)?;
+                if want > now && used + (want - now) > MAX_MEMORY_DRAFTS {
+                    return Err(Error::TooBig);
+                }
+                bytes.resize(want, 0);
+                self.memory_drafts = used - now + want;
+            }
+        }
+        Ok(())
+    }
+
+    /// Throws draft `id` away.
+    fn drop_draft(&mut self, id: u32) {
+        match self.drafts.remove(&id).map(|d| d.store) {
+            Some(Store::Native(node)) => {
+                let _ = self.fs.discard(node);
+            }
+            Some(Store::Memory(bytes)) => self.memory_drafts -= bytes.len(),
+            None => {}
+        }
+    }
+
+    /// Publishes the draft `badge` names (note 0035, section 2): makes it the file's contents,
+    /// durably and in one step, if the file is still at the version the draft started from and
+    /// has no changes waiting to be committed through another record; `Changed` otherwise, and
+    /// the draft is kept (it can still be saved somewhere else). `force` publishes whatever the
+    /// file is now: the user chose to keep their own. Answers the file's new version; the
+    /// draft has gone afterwards.
+    pub fn publish(&mut self, badge: Badge, force: bool) -> Result<Version, Error> {
+        let o = self.file(badge)?;
+        let id = o.draft.ok_or(Error::BadArgument)?;
+        let base = self.drafts.get(&id).ok_or(Error::Gone)?.base;
+        if !force && (self.version_of(o.node)? != base || self.dirty.contains(&o.node)) {
+            return Err(Error::Changed);
+        }
+        match self.drafts.remove(&id).map(|d| d.store) {
+            Some(Store::Native(d)) => {
+                if let Err(e) = self.fs.publish(d) {
+                    self.drafts.insert(id, Draft { base, store: Store::Native(d) });
+                    return Err(e.into());
+                }
+            }
+            Some(Store::Memory(bytes)) => {
+                // Without drafts of its own, the filesystem is given the whole file and one
+                // commit: as safe as that filesystem's commit is (on FAT32, not through a power
+                // cut, as note 0014's section 6 says).
+                let result = self.copy_in(o.node, &bytes);
+                self.memory_drafts -= bytes.len();
+                if let Err(e) = result {
+                    self.memory_drafts += bytes.len();
+                    self.drafts.insert(id, Draft { base, store: Store::Memory(bytes) });
+                    return Err(e);
+                }
+            }
+            None => return Err(Error::Gone),
+        }
+        // The file's uncommitted changes were replaced; this is a new version.
+        self.dirty.insert(o.node);
+        self.committed(o.node);
+        self.changed_in(o.parent);
+        self.version_of(o.node)
+    }
+
+    /// Writes `bytes` as the whole of file `node` and commits it.
+    fn copy_in(&mut self, node: NodeId, bytes: &[u8]) -> Result<(), Error> {
+        for (i, chunk) in bytes.chunks(MAX_IO).enumerate() {
+            self.fs.write(node, (i * MAX_IO) as u64, chunk)?;
+        }
+        self.fs.set_size(node, bytes.len() as u64)?;
+        Ok(self.fs.commit(node)?)
+    }
+
+    /// Watches the folder or file `badge` names (note 0034; note 0035, section 3): from now on
+    /// [`Core::take_signals`] answers `badge` after something changes in the folder, or after a
+    /// new version of the file is committed. Needs `READ`; replaces this badge's earlier watch
+    /// (the same node, so nothing else changes); at most [`MAX_WATCHES`] at once.
     pub fn watch(&mut self, badge: Badge) -> Result<(), Error> {
-        let o = self.folder(badge)?;
+        let o = self.get(badge)?;
+        if o.draft.is_some() {
+            return Err(Error::BadArgument);
+        }
         Self::need(&o, READ)?;
         if !self.watches.contains_key(&badge) && self.watches.len() >= MAX_WATCHES {
             return Err(Error::TooManyOpen);

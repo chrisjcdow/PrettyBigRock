@@ -154,6 +154,7 @@ impl From<FileError> for Reason {
             FileError::TooManyOpen => Reason::TooManyOpen,
             FileError::BadArgument => Reason::BadArgument,
             FileError::NotSupported => Reason::Text(String::from("the filesystem can't do that")),
+            FileError::Changed => Reason::Text(String::from("someone else changed it meanwhile")),
             FileError::Unknown(n) => Reason::Text(format!("the filesystem gave error {n}")),
         }
     }

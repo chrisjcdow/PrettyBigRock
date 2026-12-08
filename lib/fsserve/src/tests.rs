@@ -263,7 +263,7 @@ fn a_hostile_client() {
         let b = if rng.next().is_multiple_of(10) { rng.next() & 0x7FFF_FFFF_FFFF_FFFF } else { b };
         let p = rng.pick(&paths);
         let want = (rng.next() % 4) as u32;
-        let new = match rng.next() % 12 {
+        let new = match rng.next() % 15 {
             0 => c.open(b, p, want).map(|x| x.0),
             1 => c
                 .create(
@@ -282,6 +282,9 @@ fn a_hostile_client() {
             8 => c.list(b, rng.next() % 3, 5).map(|_| 0),
             9 => c.sync(b).map(|_| 0),
             10 => c.info(b).map(|_| 0),
+            11 => c.version(b).map(|_| 0),
+            12 => c.draft(b, &[]),
+            13 => c.publish(b, rng.next().is_multiple_of(2)).map(|_| 0),
             _ => {
                 if held.len() > 1 && i != 0 {
                     let (gone, _) = held.swap_remove(i);
@@ -476,10 +479,12 @@ fn a_watched_folder_tells_of_changes_in_it_and_only_in_it() {
 }
 
 #[test]
-fn only_a_readable_folder_can_be_watched_and_watches_are_bounded() {
+fn only_what_can_be_read_can_be_watched_and_watches_are_bounded() {
     let (mut c, root) = new();
     let (f, _) = c.create(root, "a.txt", Kind::File, ALL).unwrap();
-    assert_eq!(c.watch(f), Err(Error::NotAFolder));
+    // Files can be watched too (note 0035, section 3), with `READ` like folders.
+    c.watch(f).unwrap();
+    c.gone(f);
     let blind = c.reduce(root, WRITE).unwrap();
     assert_eq!(c.watch(blind), Err(Error::NoRight));
     // Watching again through the same capability replaces, and isn't counted twice.
@@ -499,4 +504,184 @@ fn only_a_readable_folder_can_be_watched_and_watches_are_bounded() {
     // One going makes room.
     c.gone(watchers[0]);
     c.watch(one_more).unwrap();
+}
+
+// --- Versions, drafts and watched files (docs/design/0035-files-that-change.md) ---------------
+
+/// Makes `path` hold `data`, committed, and gives a record for it with every right.
+fn file_with(c: &mut Core<MemFs>, root: u64, path: &str, data: &[u8]) -> u64 {
+    let (f, _) = c.create(root, path, Kind::File, ALL).unwrap();
+    c.write(f, 0, data).unwrap();
+    c.sync(f).unwrap();
+    f
+}
+
+#[test]
+fn versions_change_with_each_commit_and_only_then() {
+    let (mut c, root) = new();
+    let f = file_with(&mut c, root, "a.txt", b"one");
+    let v1 = c.version(f).unwrap();
+    assert_eq!(c.version(f).unwrap(), v1);
+    c.write(f, 0, b"two").unwrap();
+    c.sync(f).unwrap();
+    let v2 = c.version(f).unwrap();
+    assert_ne!(v2, v1, "same size, same second: still a new version");
+    c.sync(f).unwrap();
+    assert_eq!(c.version(f).unwrap(), v2, "a commit of nothing isn't a new version");
+    // Another start of the server: versions from before never match.
+    let (mut d, droot) = new();
+    d.set_session(7);
+    let g = file_with(&mut d, droot, "a.txt", b"one");
+    assert_ne!(d.version(g).unwrap(), v1);
+    // Reading the version needs `READ`; a folder has none.
+    let w = c.reduce(f, WRITE).unwrap();
+    assert_eq!(c.version(w), Err(Error::NoRight));
+    assert_eq!(c.version(root), Err(Error::NotAFile));
+}
+
+#[test]
+fn a_draft_is_private_until_published() {
+    let (mut c, root) = new();
+    let f = file_with(&mut c, root, "doc.txt", b"original");
+    let v1 = c.version(f).unwrap();
+    let d = c.draft(f, &v1).unwrap();
+    assert_eq!(c.read(d, 0, 100).unwrap(), b"original", "a draft starts as the file");
+    c.set_size(d, 0).unwrap();
+    c.write(d, 0, b"edited").unwrap();
+    assert_eq!(c.read(f, 0, 100).unwrap(), b"original", "nobody else sees a draft");
+    assert_eq!(c.info(d).unwrap().stat.size, 6);
+    let v2 = c.publish(d, false).unwrap();
+    assert_ne!(v2, v1);
+    assert_eq!(c.version(f).unwrap(), v2);
+    assert_eq!(c.read(f, 0, 100).unwrap(), b"edited");
+    assert_eq!(c.read(d, 0, 1), Err(Error::Gone), "a published draft has gone");
+    c.gone(d);
+    c.gone(f);
+    assert_eq!(c.records(), 1, "only the root's record is left");
+}
+
+#[test]
+fn a_save_over_someone_elses_change_is_refused_and_loses_nothing() {
+    let (mut c, root) = new();
+    let mine = file_with(&mut c, root, "shared.txt", b"start");
+    let (theirs, _) = c.open(root, "shared.txt", ALL).unwrap();
+    let v = c.version(mine).unwrap();
+    let d = c.draft(mine, &v).unwrap();
+    c.write(d, 0, b"MINE!").unwrap();
+    // Someone else saves meanwhile.
+    c.write(theirs, 0, b"THEIRS").unwrap();
+    assert_eq!(c.publish(d, false), Err(Error::Changed), "their change isn't committed yet");
+    c.sync(theirs).unwrap();
+    assert_eq!(c.publish(d, false), Err(Error::Changed));
+    assert_eq!(c.read(mine, 0, 100).unwrap(), b"THEIRS", "their save is untouched");
+    assert_eq!(c.read(d, 0, 100).unwrap(), b"MINE!", "and so is mine, kept in the draft");
+    // A draft can't start from a version that is gone either.
+    assert_eq!(c.draft(mine, &v), Err(Error::Changed));
+    // "Keep mine": publishing with force.
+    c.publish(d, true).unwrap();
+    assert_eq!(c.read(theirs, 0, 100).unwrap(), b"MINE!");
+}
+
+#[test]
+fn drafts_need_write_belong_to_their_record_and_go_with_it() {
+    let (mut c, root) = new();
+    let f = file_with(&mut c, root, "a.txt", b"x");
+    let reader = c.reduce(f, READ).unwrap();
+    assert_eq!(c.draft(reader, &[]), Err(Error::NoRight));
+    // A draft has its maker's rights and no more: one that may only write can't read the
+    // file's contents through its draft (the hostile-client test found this).
+    let writer = c.reduce(f, WRITE).unwrap();
+    let blind = c.draft(writer, &[]).unwrap();
+    assert_eq!(c.read(blind, 0, 1), Err(Error::NoRight));
+    assert_eq!(c.info(blind).unwrap().rights, WRITE);
+    c.gone(blind);
+    assert_eq!(c.draft(root, &[]), Err(Error::NotAFile));
+    assert_eq!(c.draft(f, &[0; 33]), Err(Error::BadArgument));
+    assert_eq!(c.publish(f, true), Err(Error::BadArgument), "only a draft is published");
+    let d = c.draft(f, &[]).unwrap();
+    assert_eq!(c.draft(d, &[]), Err(Error::BadArgument), "no draft of a draft");
+    assert_eq!(c.reduce(d, READ), Err(Error::BadArgument));
+    assert_eq!(c.limit(d, READ, 2), Err(Error::BadArgument));
+    assert_eq!(c.watch(d), Err(Error::BadArgument));
+    c.sync(d).unwrap(); // nothing to do: a draft is durable only when published
+    c.write(d, 0, b"y").unwrap();
+    c.gone(d);
+    assert_eq!(c.read(f, 0, 10).unwrap(), b"x", "a draft whose capability went is thrown away");
+}
+
+#[test]
+fn drafts_in_memory_are_bounded() {
+    let (mut c, root) = new();
+    let f = file_with(&mut c, root, "a", b"");
+    let d = c.draft(f, &[]).unwrap();
+    let big = alloc::vec![7u8; 65536];
+    let mut at = 0u64;
+    let refused = loop {
+        match c.write(d, at, &big) {
+            Ok(_) => at += big.len() as u64,
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(refused, Error::TooBig);
+    assert_eq!(at as usize, crate::core::MAX_MEMORY_DRAFTS);
+    c.set_size(d, 10).unwrap();
+    // The room is given back as drafts shrink and go.
+    let e = c.draft(f, &[]).unwrap();
+    c.write(e, 0, &big).unwrap();
+    c.gone(d);
+    c.gone(e);
+}
+
+#[test]
+fn a_watched_file_is_told_of_each_new_version() {
+    let (mut c, root) = new();
+    let f = file_with(&mut c, root, "a.txt", b"one");
+    let (watcher, _) = c.open(root, "a.txt", READ).unwrap();
+    c.watch(watcher).unwrap();
+    c.write(f, 0, b"two").unwrap();
+    assert!(c.take_signals().is_empty(), "uncommitted changes aren't a version");
+    c.sync(f).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    let d = c.draft(f, &[]).unwrap();
+    c.write(d, 0, b"three").unwrap();
+    assert!(c.take_signals().is_empty(), "a draft is private");
+    c.publish(d, false).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    // The last writer going commits, which is a new version too.
+    c.write(f, 0, b"four").unwrap();
+    c.gone(f);
+    assert_eq!(c.take_signals(), [watcher]);
+}
+
+/// The same rules over RockFS, whose drafts and versions are its own (an extent list sharing the
+/// file's blocks; the change count on the disk): the server must give the same answers.
+#[test]
+fn drafts_and_versions_over_rockfs() {
+    use pbr_fs::memdisk::MemDisk;
+    let mut disk = MemDisk::new(256 * 8);
+    pbr_rockfs::format(&mut disk, "Test", [7; 16], 1_700_000_000).unwrap();
+    let fs = pbr_rockfs::RockFs::mount(disk, || 1_800_000_000, false).unwrap();
+    let mut c = Core::new(fs);
+    let root = c.root().unwrap();
+    let (mine, _) = c.create(root, "doc.txt", Kind::File, ALL).unwrap();
+    c.write(mine, 0, b"start").unwrap();
+    c.sync(mine).unwrap();
+    let (theirs, _) = c.open(root, "doc.txt", ALL).unwrap();
+    let (watcher, _) = c.open(root, "doc.txt", READ).unwrap();
+    c.watch(watcher).unwrap();
+    let v = c.version(mine).unwrap();
+    let d = c.draft(mine, &v).unwrap();
+    c.write(d, 0, b"MINE!").unwrap();
+    assert_eq!(c.read(theirs, 0, 10).unwrap(), b"start");
+    c.write(theirs, 0, b"THEIRS").unwrap();
+    c.sync(theirs).unwrap();
+    assert_eq!(c.take_signals(), [watcher]);
+    assert_eq!(c.publish(d, false), Err(Error::Changed));
+    assert_eq!(c.read(d, 0, 10).unwrap(), b"MINE!");
+    let v2 = c.publish(d, true).unwrap();
+    assert_eq!(c.version(theirs).unwrap(), v2);
+    assert_eq!(c.read(theirs, 0, 10).unwrap(), b"MINE!");
+    assert_eq!(c.take_signals(), [watcher]);
+    c.unmount().unwrap();
+    assert!(c.fs.check(false).unwrap().is_empty());
 }

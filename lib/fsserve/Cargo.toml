@@ -16,3 +16,7 @@ pbr-interfaces = { path = "../interfaces" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The tests also run the server over the real RockFS, whose drafts are its own (note 0035).
+pbr-rockfs = { path = "../rockfs" }

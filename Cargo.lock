@@ -391,6 +391,7 @@ dependencies = [
  "pbr-fs",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-rockfs",
 ]
 
 [[package]]

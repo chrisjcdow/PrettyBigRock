@@ -449,6 +449,19 @@ impl file::Server for Volumes {
         answered(reply.err(FileError::NotAFile))
     }
 
+    // Versions and drafts are a file's (note 0035), and everything served here is a folder.
+    fn version(&mut self, reply: file::version::Reply) {
+        answered(reply.err(FileError::NotAFile))
+    }
+
+    fn draft(&mut self, _expected: Vec<u8>, reply: file::draft::Reply) {
+        answered(reply.err(FileError::NotAFile))
+    }
+
+    fn publish(&mut self, _force: bool, reply: file::publish::Reply) {
+        answered(reply.err(FileError::NotAFile))
+    }
+
     fn open(&mut self, path: String, r: FileRights, reply: file::open::Reply) {
         let opened = (|| {
             let (number, rights) = self.node(reply.badge())?;
