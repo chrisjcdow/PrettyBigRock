@@ -25,6 +25,7 @@
 #![no_std]
 
 pub mod chacha20;
+pub mod poly1305;
 pub mod sha2;
 pub mod sha3;
 pub mod wipe;

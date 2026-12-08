@@ -6,6 +6,7 @@
 //! (note 0039, section 6). A cross-check whose tool isn't installed says so and is skipped.
 
 use crate::chacha20;
+use crate::poly1305;
 use crate::sha2::{Sha256, Sha384, Sha512};
 use crate::sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
 use std::format;
@@ -306,4 +307,118 @@ fn sha3_and_shake_against_python() {
         assert_eq!(hex(&got), w[3], "SHAKE256 of {}", input.len());
     }
     assert_eq!(answers.lines().count(), inputs.len());
+}
+
+// ---- Poly1305 and ChaCha20-Poly1305 ------------------------------------------------------
+
+#[test]
+fn poly1305_known_answer() {
+    // RFC 8439, section 2.5.2.
+    let key: [u8; 32] = unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+        .try_into()
+        .unwrap();
+    let tag = poly1305::poly1305(&key, b"Cryptographic Forum Research Group");
+    assert_eq!(hex(&tag), "a8061dc1305136c6c22b8baf0c0127a9");
+}
+
+#[test]
+fn poly1305_against_openssl() {
+    let mut rng = Rng(0x9017_1305);
+    for round in 0..60 {
+        let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+        // Every length near a block's, including 0.
+        let msg = rng.bytes(round * 3 % 70 + if round > 50 { 300 } else { 0 });
+        let macopt = format!("hexkey:{}", hex(&key));
+        let Some(out) = run("openssl", &["mac", "-macopt", &macopt, "Poly1305"], &msg) else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        let want = String::from_utf8(out).unwrap().trim().to_lowercase();
+        assert_eq!(hex(&poly1305::poly1305(&key, &msg)), want, "round {round}");
+    }
+}
+
+/// An independent ChaCha20-Poly1305, written in Python straight from RFC 8439 with whole
+/// numbers (nothing shared with the Rust code): answers the ciphertext and tag for each
+/// "key nonce aad plaintext" line, all in hex.
+const PY_AEAD: &str = r#"
+import sys
+def rotl(v, c): return ((v << c) & 0xffffffff) | (v >> (32 - c))
+def qr(s, a, b, c, d):
+    s[a] = (s[a] + s[b]) & 0xffffffff; s[d] = rotl(s[d] ^ s[a], 16)
+    s[c] = (s[c] + s[d]) & 0xffffffff; s[b] = rotl(s[b] ^ s[c], 12)
+    s[a] = (s[a] + s[b]) & 0xffffffff; s[d] = rotl(s[d] ^ s[a], 8)
+    s[c] = (s[c] + s[d]) & 0xffffffff; s[b] = rotl(s[b] ^ s[c], 7)
+def block(key, counter, nonce):
+    w = lambda b: [int.from_bytes(b[i:i+4], 'little') for i in range(0, len(b), 4)]
+    st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574] + w(key) + [counter] + w(nonce)
+    s = list(st)
+    for _ in range(10):
+        qr(s,0,4,8,12); qr(s,1,5,9,13); qr(s,2,6,10,14); qr(s,3,7,11,15)
+        qr(s,0,5,10,15); qr(s,1,6,11,12); qr(s,2,7,8,13); qr(s,3,4,9,14)
+    return b''.join(((s[i] + st[i]) & 0xffffffff).to_bytes(4, 'little') for i in range(16))
+def poly(key, msg):
+    r = int.from_bytes(key[:16], 'little') & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    s = int.from_bytes(key[16:], 'little'); p = (1 << 130) - 5; acc = 0
+    for i in range(0, len(msg), 16):
+        n = int.from_bytes(msg[i:i+16] + b'\x01', 'little')
+        acc = (acc + n) * r % p
+    return ((acc + s) % (1 << 128)).to_bytes(16, 'little')
+pad = lambda b: b'\x00' * ((16 - len(b) % 16) % 16)
+for line in sys.stdin:
+    key, nonce, aad, pt = [bytes.fromhex(x) for x in line.split(',')]
+    stream = b''.join(block(key, 1 + i, nonce) for i in range(len(pt) // 64 + 1))
+    ct = bytes(a ^ b for a, b in zip(pt, stream))
+    mac = poly(block(key, 0, nonce)[:32], aad + pad(aad) + ct + pad(ct) + len(aad).to_bytes(8, 'little') + len(ct).to_bytes(8, 'little'))
+    print(ct.hex() + ',' + mac.hex())
+"#;
+
+#[test]
+fn chacha20_poly1305_against_python_and_refusing_any_change() {
+    let mut rng = Rng(0xaead_8439);
+    // (key, nonce, associated data, plaintext)
+    type Case = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+    let cases: Vec<Case> = (0..40)
+        .map(|i| (rng.bytes(32), rng.bytes(12), rng.bytes(i % 20), rng.bytes(i * 7 % 150)))
+        .collect();
+    let lines: String = cases
+        .iter()
+        .map(|(k, n, a, p)| format!("{},{},{},{}\n", hex(k), hex(n), hex(a), hex(p)))
+        .collect();
+    let Some(out) = run("python3", &["-I", "-c", PY_AEAD], lines.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let answers = String::from_utf8(out).unwrap();
+    assert_eq!(answers.lines().count(), cases.len());
+    for ((k, n, a, p), line) in cases.iter().zip(answers.lines()) {
+        let key: [u8; 32] = k.as_slice().try_into().unwrap();
+        let nonce: [u8; 12] = n.as_slice().try_into().unwrap();
+        let mut data = p.clone();
+        let tag = poly1305::seal(&key, &nonce, a, &mut data);
+        let (want_ct, want_tag) = line.split_once(',').unwrap();
+        assert_eq!(hex(&data), want_ct);
+        assert_eq!(hex(&tag), want_tag);
+        // Opening gives the plaintext back.
+        let mut back = data.clone();
+        assert!(poly1305::open(&key, &nonce, a, &mut back, &tag));
+        assert_eq!(&back, p);
+        // Any one bit changed, in the ciphertext, the tag or the associated data: refused,
+        // and nothing decrypted.
+        if !data.is_empty() {
+            let mut bad = data.clone();
+            bad[data.len() / 2] ^= 1;
+            let before = bad.clone();
+            assert!(!poly1305::open(&key, &nonce, a, &mut bad, &tag));
+            assert_eq!(bad, before, "a refused message was still decrypted");
+        }
+        let mut bad_tag = tag;
+        bad_tag[15] ^= 0x80;
+        assert!(!poly1305::open(&key, &nonce, a, &mut data.clone(), &bad_tag));
+        if !a.is_empty() {
+            let mut bad_aad = a.clone();
+            bad_aad[0] ^= 1;
+            assert!(!poly1305::open(&key, &nonce, &bad_aad, &mut data.clone(), &tag));
+        }
+    }
 }
