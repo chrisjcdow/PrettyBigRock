@@ -35,11 +35,17 @@ in formats that name their algorithms and let keys be replaced.
    good** (Q14). Each names its algorithm and key, so either can be replaced later without a
    new format. If someone breaks one algorithm, quantum computer or not, the other still holds.
 4. **Two kinds of key, as the update framework TUF (designed for Python's package index) does**:
-   - **release keys** (an Ed25519 key and an SLH-DSA key) sign releases. They live on a USB
-     stick, encrypted with a passphrase, kept apart and plugged into Impala only to sign;
+   - **release keys** (an Ed25519 key and an SLH-DSA key) sign releases. They are kept as one
+     file locked with a long passphrase (six or more random words), stored in Chris's password
+     manager or cloud drive with a second copy elsewhere: those services only ever hold
+     scrambled bytes. The file is unlocked in memory on Impala only while signing, and never
+     written anywhere unlocked;
    - **root keys** sign only the list of trusted release keys. They are kept on paper (they are
      128 bytes or less) in two safe places, and used only to replace a lost or stolen release
      key, by an update that carries the new list.
+
+   No hardware is needed. A hardware security key, which never lets its key out, can be added
+   later by the same route: a new key list, signed by the root keys (open questions).
 5. **The loaders check the system on every start** (verified boot): the slot's manifest, both
    signatures, and every file's SHA-512, before the kernel runs (about 0.1 s on Roxy). A slot
    that fails isn't started; the other slot is tried; if both fail the screen says so and
@@ -143,12 +149,18 @@ file sha512 …       10223616 PBR/x86_64/startup.arc
 
 ### 3. Signing
 
-- **`cargo xtask sign`** (in `xtask`, using `lib/crypto`): takes the manifest and the key stick's
-  folder, asks for the passphrase, and writes the `.sig` file; it also makes the Secure Boot
-  signatures (section 7). It never writes a key anywhere but the stick.
+- **`cargo xtask sign`** (in `xtask`, using `lib/crypto`): takes the manifest and the locked key file,
+  asks for the passphrase, and writes the `.sig` file; it also makes the Secure Boot
+  signatures (section 7). It never writes a key to disk unlocked, and clears it from memory when done.
 - **The key files** are encrypted with a key made from the passphrase by **Argon2id** (RFC 9106;
   added to `lib/crypto`, with RFC 9106's test vectors), which makes guessing slow even for an
-  attacker with many machines, and sealed with ChaCha20-Poly1305. A second stick holds a copy.
+  attacker with many machines, and sealed with ChaCha20-Poly1305. Wherever the locked file is kept, guessing the passphrase
+  is the only way in, and with six random words (about 77 bits) and Argon2id that is out of
+  reach.
+- **What remains**: a signing computer taken over at the moment of signing could see the key.
+  Reproducible builds (anyone can check a release is what the code makes), keeping Impala
+  up to date, and the root keys (which can replace a release key at once) limit that; a
+  hardware security key would remove it.
 - **`cargo xtask keys new`** makes the keys from `random` (note 0036), on the signing machine,
   prints the root keys as words to copy onto paper, with a check digit per line, and reads them
   back to make sure the copy is right.
@@ -317,10 +329,15 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 - The window for installing updates, and downloading them (M9).
 - Whether to sign the writer's Windows `.exe` with a code-signing certificate, so Windows
   doesn't warn about it (costs money and needs a company or a verified person).
+- A hardware security key (YubiKey, Nitrokey) for the Ed25519 release key, so it can never be
+  copied; SLH-DSA waits until such keys support it.
 - Measured boot with a TPM (each stage recorded in the TPM), beyond M8.
 - A transparency log for releases (as Go's checksum database and Sigstore do), so a release
   signed in secret would be noticed.
 
 ## Changes
 
+- 8 December 2026: release keys kept as a passphrase-locked file in Chris's password manager
+  or cloud drive instead of on a USB stick, at his request; a hardware security key left as an
+  open question.
 - 8 December 2026: first draft.
