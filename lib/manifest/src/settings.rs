@@ -121,33 +121,6 @@ pub fn good_layout_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Reads a fixed offset, `+HH:MM` or `-HH:MM`, as minutes east of UTC: the setting's older
-/// form, which programs that haven't yet moved to [`Settings::timezone`] still read (a place's
-/// name gives `None` here). The sign, both digits of
-/// each part and the colon are all required; the hours are at most 14 and the minutes at most
-/// 59, and the whole is between -12:00 and +14:00, which covers every zone in use.
-pub fn timezone_minutes(value: &str) -> Option<i32> {
-    let b = value.as_bytes();
-    if b.len() != 6 || b[3] != b':' {
-        return None;
-    }
-    let sign = match b[0] {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let two = |i: usize| {
-        (b[i].is_ascii_digit() && b[i + 1].is_ascii_digit())
-            .then(|| i32::from(b[i] - b'0') * 10 + i32::from(b[i + 1] - b'0'))
-    };
-    let (hours, minutes) = (two(1)?, two(4)?);
-    if minutes > 59 {
-        return None;
-    }
-    let total = sign * (hours * 60 + minutes);
-    (-12 * 60..=14 * 60).contains(&total).then_some(total)
-}
-
 /// Whether `value` is one `key` may have. Keys this version doesn't know may have any value
 /// of a sensible size: one word or several, printable ASCII.
 fn good_value(key: &str, value: &str) -> bool {
@@ -361,16 +334,10 @@ mod tests {
 
     #[test]
     fn time_zones_are_checked_exactly() {
-        for (text, minutes) in [
-            ("+00:00", 0),
-            ("-00:00", 0),
-            ("+02:00", 120),
-            ("+05:45", 345),
-            ("-09:30", -570),
-            ("+14:00", 840),
-            ("-12:00", -720),
-        ] {
-            assert_eq!(timezone_minutes(text), Some(minutes), "{text}");
+        // A fixed offset is the sign, both digits of each part and the colon, between -12:00
+        // and +14:00 (which covers every zone in use).
+        for text in ["+00:00", "-00:00", "+02:00", "+05:45", "-09:30", "+14:00", "-12:00"] {
+            assert!(good_value(TIMEZONE, text), "{text}");
         }
         for bad in [
             "",
@@ -391,7 +358,7 @@ mod tests {
             "+02:00:00",
             "\u{2212}02:00",
         ] {
-            assert_eq!(timezone_minutes(bad), None, "{bad:?}");
+            assert!(!good_value(TIMEZONE, bad), "{bad:?}");
         }
     }
 
