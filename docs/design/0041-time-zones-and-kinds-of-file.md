@@ -272,6 +272,15 @@ Allison and McEwen (2000). In short:
 
 ## Changes
 
+- 9 December 2026, built (stage 5): the table holds 344 zones and 597 names in 79,665 bytes
+  (2026f; zone1970.tab's 312 places are the ones offered for choosing, the rest are `Etc/` and
+  zones kept for old settings). Each zone's changes run to the last year its rules name (2038
+  for most, 2087 for Gaza and Hebron), not to 2037 for all, and its POSIX rule takes over from
+  there. Names and abbreviations come back as a small inline string (`Text`), since `lib/tz`
+  has no heap; `FromLocal`'s "none" is `Never`. `lib/tz` and `lib/mime` are MPL-2.0, as other
+  libraries third-party programs use are. The cross-check against `zic` and `zoneinfo` found no
+  differences, 1970 to 2500. `lib/mime` has 61 kinds; our own and C, Rust and shell source
+  use RFC 6838's `x.` tree (`application/x.pbr-archive`, `text/x.rust`).
 - 8 December 2026: clocks for Mars (MTC and local mean solar time, by NASA's Mars24 method)
   and up to four extra clocks on the taskbar, at Chris's request: decisions 9 and 10, section 5.
 - 8 December 2026: accepted by Chris from its key decisions, after asking whether to drop

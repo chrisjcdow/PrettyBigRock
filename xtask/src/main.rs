@@ -12,6 +12,7 @@
 //! cargo xtask test                            unit tests that run on this computer
 //! cargo xtask ci                              all of the above, as GitHub Actions runs it
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
+//! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
 //! cargo xtask microcode                       fetch Intel's microcode updates (note 0027)
 //! cargo xtask acpidump                        save QEMU's ACPI tables for the AML tests (note 0028)
 //! cargo xtask doctor                          explain how the Rust toolchain was found
@@ -37,6 +38,7 @@ mod pictures;
 mod qemu;
 mod symbols;
 mod testdisks;
+mod tzdata;
 mod vnc;
 
 /// A processor family PrettyBigRock is built for.
@@ -285,6 +287,8 @@ const HOST_CRATES: &[&str] = &[
     "pbr-partition",
     "pbr-platform",
     "pbr-png",
+    "pbr-mime",
+    "pbr-tz",
     "pbr-ranges",
     "pbr-rockfs",
     "pbr-sandstone",
@@ -336,6 +340,7 @@ fn run(args: &[String]) -> Result {
         }
         "microcode" => microcode::fetch(&root),
         "fuzz" => fuzz::run(&root),
+        "tzdata" => tzdata::run(&root),
         "acpidump" => {
             let imgs = build_all(&root, &Toolchain::find(&root)?, false, "acpidump")?;
             acpidump::run(&root, &imgs.stick, &work_dir(&root)?)
@@ -410,6 +415,8 @@ PrettyBigRock build tool
                                          (PBR_FUZZ_SECONDS=<s>, 30; PBR_FUZZ_ONLY=<text>;
                                          needs `cargo install cargo-fuzz --locked`)
   cargo xtask interfaces                 print the code generated from interfaces/
+  cargo xtask tzdata                     check data/tzdata's SHA-512s and compile it into
+                                         lib/tz/src/zones.bin (note 0041), saying what changed
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into
@@ -1248,6 +1255,8 @@ fn licence_for(rel: &Path) -> &'static str {
         || under("lib/sandstone/")
         || under("lib/browse/")
         || under("lib/bmp/")
+        || under("lib/tz/")
+        || under("lib/mime/")
         || under("targets/")
     {
         "MPL-2.0"

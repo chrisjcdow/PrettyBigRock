@@ -42,6 +42,7 @@ pbr-partition = { path = "../lib/partition" }
 pbr-png = { path = "../lib/png" }
 pbr-rockfs = { path = "../lib/rockfs" }
 pbr-shell = { path = "../lib/shell" }
+pbr-tz = { path = "../lib/tz" }
 pbr-usb = { path = "../lib/usb" }
 
 # Fuzzers are built with optimisation but keep debug assertions and overflow checks, so an
@@ -166,6 +167,13 @@ bench = false
 [[bin]]
 name = "png"
 path = "fuzz_targets/png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tz"
+path = "fuzz_targets/tz.rs"
 test = false
 doc = false
 bench = false

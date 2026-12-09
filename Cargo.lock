@@ -496,6 +496,10 @@ name = "pbr-microcode"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-mime"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-notepad"
 version = "0.0.0"
 dependencies = [
@@ -828,6 +832,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-tz"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-usb"
 version = "0.0.0"
 
@@ -889,6 +897,7 @@ dependencies = [
  "pbr-bmp",
  "pbr-bootinfo",
  "pbr-crc",
+ "pbr-crypto",
  "pbr-desktop",
  "pbr-devices",
  "pbr-draw",

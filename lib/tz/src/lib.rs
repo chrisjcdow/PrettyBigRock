@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! Time zones by place (note 0041).
+//!
+//! A *time zone* here is a rule for turning the one steady count of seconds a computer keeps,
+//! UTC (note 0013), into the time on a wall clock in some place. For `Africa/Johannesburg` that
+//! is always two hours more; for `Europe/London` it is none in winter and an hour more in
+//! summer, on dates that governments set and sometimes change. The IANA time zone database
+//! ("tzdb") records every such rule since 1970, and `cargo xtask tzdata` compiles it into the
+//! compact table in `zones.bin`, which this library reads in place (see [`table`] for the
+//! format). A *fixed offset* such as `+05:30` is a zone too, so callers handle one kind of
+//! thing.
+//!
+//! ```
+//! use pbr_tz::{FromLocal, LocalDateTime, zone};
+//!
+//! let london = zone("Europe/London").unwrap();
+//! // 25 October 2026, 00:59 UTC: still summer time, and the clocks go back in a minute.
+//! let (now, next) = london.at(1_792_889_940);
+//! assert_eq!((now.offset_seconds, &*now.abbreviation, now.summer), (3600, "BST", true));
+//! assert_eq!(next, Some(1_792_889_940 + 60));
+//! // The time 01:30 on that day happens twice.
+//! let ambiguous = LocalDateTime::new(2026, 10, 25, 1, 30, 0).unwrap();
+//! assert!(matches!(london.from_local(ambiguous), FromLocal::Two(_, _)));
+//! ```
+//!
+//! # Rust notes
+//!
+//! `#![no_std]` means this library uses only Rust's `core` library, not the standard library
+//! (which needs an operating system underneath) and not `alloc` (which needs a heap): it never
+//! allocates, so the kernel, programs and the host can all use it. Where other code would
+//! return a `String` it returns [`Text`], a short string kept inline. `Option<T>` is "a `T` or
+//! nothing", and `Result<T, E>` is "a `T` or an error `E`"; both are checked with `match`,
+//! `if let`, or `?` (which returns early with the error).
+//!
+//! # Time and the calendar
+//!
+//! A *UTC second count* (`utc_seconds` below) is the number of seconds since 00:00 on
+//! 1 January 1970 UTC, leap seconds not counted, as every computer counts. A zone's *local
+//! offset* is how many seconds to add to it to get the wall clock's time. All functions accept
+//! any `i64` and never panic or overflow: moments beyond about a million years either way are
+//! treated as that far, with no further change coming.
+
+#![cfg_attr(not(test), no_std)]
+
+mod civil;
+mod posix;
+pub mod table;
+
+#[cfg(test)]
+mod tests;
+
+use core::fmt;
+use core::ops::Deref;
+
+use civil::{civil_from_days, days_from_civil, month_length, weekday_of};
+pub use table::{Error, Table, ZoneData, ZoneInfo};
+
+/// The built-in table, made by `cargo xtask tzdata` from `data/tzdata`.
+static BUILTIN: &[u8] = include_bytes!("zones.bin");
+
+/// The bytes of the built-in table, for tools and tests that read it themselves (the fuzzer
+/// edits copies of it).
+pub fn builtin_bytes() -> &'static [u8] {
+    BUILTIN
+}
+
+/// The longest string a [`Text`] holds (the longest zone name is 32 bytes).
+const TEXT_CAP: usize = 40;
+
+/// The fixed offsets `fixed` accepts, in minutes: -12:00 to +14:00, the range the world's
+/// clocks have used.
+const FIXED_MIN: i32 = -12 * 60;
+const FIXED_MAX: i32 = 14 * 60;
+
+/// A short string kept inline, so that a zone's name or abbreviation can be given back by
+/// value without a heap. It behaves as a `&str` (it *dereferences* to one: `text.len()`,
+/// comparing with `==`, printing with `{}` all work).
+#[derive(Clone, Copy)]
+pub struct Text {
+    len: u8,
+    bytes: [u8; TEXT_CAP],
+}
+
+impl Text {
+    /// A text holding `s`, cut at 40 bytes if longer (which no name here is).
+    fn new(s: &str) -> Text {
+        let mut len = s.len().min(TEXT_CAP);
+        while !s.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut bytes = [0u8; TEXT_CAP];
+        bytes[..len].copy_from_slice(&s.as_bytes()[..len]);
+        Text { len: len as u8, bytes }
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        // The bytes were copied from a `str`, cut at a character boundary, so this holds.
+        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Text {}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+/// What the clocks show for a while: a *local time type*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Local {
+    /// Seconds east of UTC (negative to the west): add it to UTC to get the wall clock.
+    pub offset_seconds: i32,
+    /// The abbreviation people use: `SAST`, `BST`, or for zones without one, `+03`; for a
+    /// fixed offset, `+05:30`.
+    pub abbreviation: Text,
+    /// Whether this is summer time ("daylight saving": time added to the zone's standard
+    /// time). Ireland's winter time, which the tz database counts as a negative summer
+    /// time, is not summer here and Irish summer is: this follows the database's own flag.
+    pub summer: bool,
+}
+
+/// The day of a [`LocalTime`]. It is an enum so that other worlds' calendars (Mars counts
+/// sols, note 0041 section 5) can be added without breaking code that matches on it, which
+/// must therefore have a `_` arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Day {
+    /// A date in Earth's calendar.
+    Date {
+        /// The year (negative before year 1 of the proleptic Gregorian calendar).
+        year: i32,
+        /// The month, 1 to 12.
+        month: u8,
+        /// The day of the month, 1 to 31.
+        day: u8,
+        /// The weekday: 0 for Sunday to 6 for Saturday.
+        weekday: u8,
+    },
+}
+
+/// A moment as a wall clock shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    /// The day.
+    pub day: Day,
+    /// The hour, 0 to 23.
+    pub hour: u8,
+    /// The minute, 0 to 59.
+    pub minute: u8,
+    /// The second, 0 to 59.
+    pub second: u8,
+    /// The zone's local time type at that moment.
+    pub local: Local,
+}
+
+/// A date and time as typed, in Earth's calendar, to be turned into UTC by
+/// [`Zone::from_local`]. (It has no zone: it means the wall clock of whichever zone is asked.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LocalDateTime {
+    /// The year, between -999,999 and 999,999.
+    pub year: i32,
+    /// The month, 1 to 12.
+    pub month: u8,
+    /// The day of the month, valid for the month.
+    pub day: u8,
+    /// The hour, 0 to 23.
+    pub hour: u8,
+    /// The minute, 0 to 59.
+    pub minute: u8,
+    /// The second, 0 to 59.
+    pub second: u8,
+}
+
+impl LocalDateTime {
+    /// A date and time, or `None` if any part is out of range for it (30 February, 24:00).
+    pub fn new(
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+    ) -> Option<LocalDateTime> {
+        let valid = year.unsigned_abs() < 1_000_000
+            && (1..=12).contains(&month)
+            && day >= 1
+            && day <= month_length(i64::from(year), month)
+            && hour < 24
+            && minute < 60
+            && second < 60;
+        valid.then_some(LocalDateTime { year, month, day, hour, minute, second })
+    }
+
+    /// The wall clock reading as seconds since 1970 *as if it were UTC*.
+    fn as_seconds(&self) -> i64 {
+        days_from_civil(i64::from(self.year), i64::from(self.month), i64::from(self.day)) * 86_400
+            + i64::from(self.hour) * 3600
+            + i64::from(self.minute) * 60
+            + i64::from(self.second)
+    }
+}
+
+/// The answer to "what UTC moment is this wall clock time?", which for a real zone can be
+/// one moment, two, or none. Nothing here picks silently: the caller decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FromLocal {
+    /// Exactly one moment (a UTC second count).
+    One(i64),
+    /// The clocks went back and the time happened twice: the earlier moment (before the
+    /// change) and the later one (after it). If a zone somehow shows a time three times,
+    /// these are the first and the last.
+    Two(i64, i64),
+    /// The clocks jumped forward over this time, so it never happened.
+    Never,
+}
+
+/// A time zone: a place's rule, or a fixed offset. The way it is represented is private, so
+/// that other kinds (Mars's clocks) can be added later.
+#[derive(Clone, Copy, Debug)]
+pub struct Zone(Repr);
+
+#[derive(Clone, Copy, Debug)]
+enum Repr {
+    /// A zone from the built-in table.
+    Earth(ZoneData<'static>),
+    /// A fixed offset, in minutes east of UTC.
+    Fixed(i16),
+}
+
+impl PartialEq for Zone {
+    /// Two zones are equal when they are the same zone (an old name equals its new one).
+    fn eq(&self, other: &Zone) -> bool {
+        self.name() == other.name()
+    }
+}
+
+impl Eq for Zone {}
+
+/// The built-in table.
+fn builtin() -> Table<'static> {
+    Table::builtin()
+}
+
+impl Table<'static> {
+    /// The table built into this library. It was checked when the library was tested (and
+    /// is checked again the first time it is used); if that ever failed, which would be a bug
+    /// in the compiler, this table has no zones rather than wrong ones.
+    pub fn builtin() -> Table<'static> {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        // An atomic is a number that several threads may read and write safely; here it only
+        // remembers that the table has been through `parse` once, which is the slow part.
+        static CHECKED: AtomicBool = AtomicBool::new(false);
+        if CHECKED.load(Ordering::Relaxed) {
+            return Table::parse_trusted(BUILTIN);
+        }
+        match Table::parse(BUILTIN) {
+            Ok(table) => {
+                CHECKED.store(true, Ordering::Relaxed);
+                table
+            }
+            Err(_) => Table::empty(),
+        }
+    }
+}
+
+/// The tz database release the built-in table is from, such as `2026f`.
+pub fn release() -> &'static str {
+    builtin().release()
+}
+
+/// A zone by name (`Europe/London`) or by an old name for one (`Europe/Belfast`,
+/// `Asia/Calcutta`). Names are matched exactly.
+pub fn zone(name: &str) -> Option<Zone> {
+    builtin().lookup(name).map(|z| Zone(Repr::Earth(z)))
+}
+
+/// A fixed offset, in minutes east of UTC: -720 (`-12:00`) to 840 (`+14:00`). Its name and
+/// abbreviation are written `+02:00`.
+pub fn fixed(offset_minutes: i32) -> Option<Zone> {
+    if !(FIXED_MIN..=FIXED_MAX).contains(&offset_minutes) {
+        return None;
+    }
+    Some(Zone(Repr::Fixed(offset_minutes as i16)))
+}
+
+/// The value of the `timezone` setting (note 0041, section 3): a zone's name, or a fixed
+/// offset written `±HH:MM` with two digits each (`+05:30`, `-12:00`).
+pub fn setting(value: &str) -> Option<Zone> {
+    let b = value.as_bytes();
+    if matches!(b.first(), Some(b'+' | b'-')) {
+        let digit = |i: usize| b.get(i).filter(|c| c.is_ascii_digit()).map(|c| i32::from(c - b'0'));
+        if b.len() != 6 || b[3] != b':' {
+            return None;
+        }
+        let hours = digit(1)? * 10 + digit(2)?;
+        let minutes = digit(4)? * 10 + digit(5)?;
+        if minutes > 59 {
+            return None;
+        }
+        let total = hours * 60 + minutes;
+        return fixed(if b[0] == b'-' { -total } else { total });
+    }
+    zone(value)
+}
+
+/// Every zone to choose from: the ones in the database's `zone1970.tab`, in order of name,
+/// each with its countries and comment. (Old names, and zones such as `Etc/GMT+5` that have
+/// no place, are not listed; they can still be found with [`zone`].)
+pub fn zones() -> impl Iterator<Item = ZoneInfo<'static>> {
+    builtin().zones()
+}
+
+impl Zone {
+    /// The zone's own name: `Asia/Kolkata` for `Asia/Calcutta`; `+02:00` for a fixed offset.
+    pub fn name(&self) -> Text {
+        match &self.0 {
+            Repr::Earth(z) => Text::new(z.name()),
+            Repr::Fixed(minutes) => fixed_text(*minutes),
+        }
+    }
+
+    /// What the clocks show at `utc_seconds`, and the moment (a UTC second count) of the next
+    /// change of that, if there is one. A zone with no summer time and no future changes,
+    /// such as `Africa/Johannesburg` or any fixed offset, has none.
+    ///
+    /// A zone's changes before 1970 aren't kept: for earlier moments this is the time type
+    /// in force at the start of 1970.
+    pub fn at(&self, utc_seconds: i64) -> (Local, Option<i64>) {
+        match &self.0 {
+            Repr::Earth(z) => z.at(utc_seconds),
+            Repr::Fixed(minutes) => (
+                Local {
+                    offset_seconds: i32::from(*minutes) * 60,
+                    abbreviation: fixed_text(*minutes),
+                    summer: false,
+                },
+                None,
+            ),
+        }
+    }
+
+    /// The UTC moment or moments at which this zone's wall clock showed `local`.
+    pub fn from_local(&self, local: LocalDateTime) -> FromLocal {
+        let seconds = local.as_seconds();
+        // Walk the stretches of time (between changes) from two days before the wanted time
+        // until two days after, and in each ask whether the wall clock there could show it.
+        // Offsets never exceed a day, so any moment that shows it is in that window.
+        const WINDOW: i64 = 2 * 86_400;
+        let mut found = [0i64; 8];
+        let mut count = 0usize;
+        let mut start = seconds - WINDOW;
+        // A zone has a few changes a year; this bound only stops a faulty table looping.
+        for _ in 0..256 {
+            let (zone_local, next) = self.at(start);
+            let moment = seconds - i64::from(zone_local.offset_seconds);
+            if moment >= start && next.is_none_or(|n| moment < n) && count < found.len() {
+                found[count] = moment;
+                count += 1;
+            }
+            match next {
+                Some(n) if n <= seconds + WINDOW => start = n,
+                _ => break,
+            }
+        }
+        match count {
+            0 => FromLocal::Never,
+            1 => FromLocal::One(found[0]),
+            _ => FromLocal::Two(found[0], found[count - 1]),
+        }
+    }
+}
+
+impl ZoneData<'_> {
+    /// What the clocks show at `utc_seconds`, and the moment of the next change (see
+    /// [`Zone::at`]).
+    pub fn at(&self, utc_seconds: i64) -> (Local, Option<i64>) {
+        let (ty, next) = self.raw_at(utc_seconds);
+        (
+            Local {
+                offset_seconds: ty.offset,
+                abbreviation: Text::new(ty.abbreviation),
+                summer: ty.summer,
+            },
+            next,
+        )
+    }
+}
+
+/// `+02:00` as a [`Text`].
+fn fixed_text(minutes: i16) -> Text {
+    let m = i32::from(minutes);
+    let a = m.abs();
+    let mut buf = [b'0'; 6];
+    buf[0] = if m < 0 { b'-' } else { b'+' };
+    buf[1] = b'0' + (a / 600) as u8;
+    buf[2] = b'0' + (a / 60 % 10) as u8;
+    buf[3] = b':';
+    buf[4] = b'0' + (a % 60 / 10) as u8;
+    buf[5] = b'0' + (a % 10) as u8;
+    // Every byte is ASCII, so this can't fail.
+    Text::new(core::str::from_utf8(&buf).unwrap_or("+00:00"))
+}
+
+/// The date and time of day on `zone`'s clocks at `utc_seconds`.
+pub fn local(zone: &Zone, utc_seconds: i64) -> LocalTime {
+    let (local, _) = zone.at(utc_seconds);
+    // Far beyond a million years either way the calendar is meaningless; keep the arithmetic
+    // in range (the zone applies the same bound to its own lookups).
+    const FAR: i64 = 1 << 45;
+    let seconds = utc_seconds.clamp(-FAR, FAR) + i64::from(local.offset_seconds);
+    let days = seconds.div_euclid(86_400);
+    let in_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    LocalTime {
+        day: Day::Date { year: year as i32, month, day, weekday: weekday_of(days) },
+        hour: (in_day / 3600) as u8,
+        minute: (in_day % 3600 / 60) as u8,
+        second: (in_day % 60) as u8,
+        local,
+    }
+}

@@ -18,6 +18,7 @@ pbr-elf = { path = "../lib/elf", features = ["alloc"] }
 pbr-testpng = { path = "../lib/testpng" }
 pbr-bmp = { path = "../lib/bmp" }
 pbr-crc = { path = "../lib/crc" }
+pbr-crypto = { path = "../lib/crypto" }
 pbr-desktop = { path = "../lib/desktop" }
 pbr-draw = { path = "../lib/draw" }
 pbr-fs = { path = "../lib/fs" }
