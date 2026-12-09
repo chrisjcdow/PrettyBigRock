@@ -2,6 +2,8 @@ build/
 target/
 *.o
 *.bin
+# ...except the time zone table, which `cargo xtask tzdata` makes and the source includes.
+!lib/tz/src/zones.bin
 *.elf
 # your own files, made by run-prettybigrock.bat
 data.img
