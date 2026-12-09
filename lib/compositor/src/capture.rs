@@ -14,11 +14,18 @@
 //! picture each time the user asks for one. Print Screen alone takes the whole desktop; with
 //! Alt, the focused window, just its frame and contents, never what overlaps it. The pointer is
 //! never in the picture.
+//!
+//! Composing a picture of every screen is slow work (millions of pixels, at the highest scale),
+//! so it isn't done on the display server's event loop, which would stop drawing and answering
+//! everyone meanwhile. The loop makes a [`Snapshot`]: a copy of the scene, the screens and the
+//! pixels of every window shown, taken in an instant; a thread of its own composes that. It
+//! never touches the clients' memory, which a client may free at any moment.
 
-use crate::desk::{ClientId, Desk, WindowId, flags};
+use crate::desk::{ClientId, Desk, Shown, WindowId, flags};
 use crate::draw::{Frames, Target, compose};
 use crate::event::{Event, kind};
 use crate::scene::Scene;
+use crate::space::Space;
 use alloc::vec;
 use alloc::vec::Vec;
 use pbr_draw::Rect;
@@ -126,30 +133,89 @@ impl Desk {
 }
 
 /// Draws what `what` names from `desk`, without the pointer or any open menu. `None` if there
-/// is nothing to draw or it would be too big.
+/// is nothing to draw or it would be too big. (A [`Snapshot`] taken and composed at once.)
 pub fn capture(desk: &Desk, frames: &dyn Frames, what: What) -> Option<Picture> {
-    let mut scene: Scene = desk.scene();
-    scene.pointer = None;
-    scene.menu = None;
-    match what {
-        What::Desktop => desktop(desk, frames, &scene),
-        What::Window(w) => {
+    Snapshot::take(desk, frames, what).compose()
+}
+
+/// One window's frame, copied.
+struct Copied {
+    id: WindowId,
+    shown: Shown,
+    pixels: Vec<u32>,
+    alpha: bool,
+}
+
+/// Everything a capture draws from, copied out of the desk and the clients' memory at one
+/// moment, so that it can be composed later and elsewhere (a thread of its own) with nothing
+/// shared: the scene (without the pointer or any open menu), the screens, and the frame each
+/// window shows.
+pub struct Snapshot {
+    scene: Scene,
+    space: Space,
+    frames: Vec<Copied>,
+    what: What,
+}
+
+impl Snapshot {
+    /// Copies what capturing `what` needs. Only the frames of the windows drawn are copied.
+    pub fn take(desk: &Desk, frames: &dyn Frames, what: What) -> Snapshot {
+        let mut scene: Scene = desk.scene();
+        scene.pointer = None;
+        scene.menu = None;
+        if let What::Window(w) = what {
             scene.windows.retain(|s| s.id == w);
-            let shown = scene.windows.first()?;
-            let bounds = crate::decor::bounds(shown.content, shown.decorated);
-            window(desk, frames, &scene, bounds)
         }
+        let copied = scene
+            .windows
+            .iter()
+            .filter_map(|w| {
+                let shown = w.shown?;
+                let picture = frames.picture(w.id, &shown)?;
+                Some(Copied {
+                    id: w.id,
+                    shown,
+                    pixels: picture.to_vec(),
+                    alpha: picture.has_alpha(),
+                })
+            })
+            .collect();
+        Snapshot { scene, space: desk.space().clone(), frames: copied, what }
+    }
+
+    /// The picture, without the pointer or any open menu. `None` if there is nothing to draw
+    /// or it would be too big.
+    pub fn compose(&self) -> Option<Picture> {
+        let frames: &dyn Frames = self;
+        match self.what {
+            What::Desktop => desktop(&self.space, frames, &self.scene),
+            What::Window(_) => {
+                let shown = self.scene.windows.first()?;
+                let bounds = crate::decor::bounds(shown.content, shown.decorated);
+                window(&self.space, frames, &self.scene, bounds)
+            }
+        }
+    }
+}
+
+impl Frames for Snapshot {
+    /// The copy of the frame the window showed when the snapshot was taken.
+    fn picture(&self, id: WindowId, shown: &Shown) -> Option<pbr_draw::Picture<'_>> {
+        let c = self.frames.iter().find(|c| c.id == id && c.shown == *shown)?;
+        let (w, h) = (shown.buffers.width, shown.buffers.height);
+        let p = pbr_draw::Picture::new(&c.pixels, w, h, w)?;
+        Some(if c.alpha { p.with_alpha() } else { p })
     }
 }
 
 /// One screen drawn whole into a buffer of its own device size.
 fn draw_screen(
-    desk: &Desk,
+    space: &Space,
     frames: &dyn Frames,
     scene: &Scene,
     number: u32,
 ) -> Option<(Vec<u32>, u32, u32)> {
-    let s = desk.space().screen(number)?;
+    let s = space.screen(number)?;
     let (w, h) = s.device_size();
     if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > MAX_PIXELS {
         return None;
@@ -157,15 +223,16 @@ fn draw_screen(
     let (w, h) = (w as u32, h as u32);
     let mut pixels = vec![0u32; (w * h) as usize];
     let mut scratch = Vec::new();
-    let target = Target { pixels: &mut pixels, width: w, height: h, stride: w * 4 };
-    compose(scene, desk.space(), number, target, None, frames, &mut scratch);
+    // (`stride` is in pixels: a canvas refuses a buffer too short for it, which drew nothing.)
+    let target = Target { pixels: &mut pixels, width: w, height: h, stride: w };
+    compose(scene, space, number, target, None, frames, &mut scratch);
     Some((pixels, w, h))
 }
 
 /// Every screen that shows a part of the space of its own (not mirroring another), placed as
 /// arranged, at the largest scale among them; anything between screens black.
-fn desktop(desk: &Desk, frames: &dyn Frames, scene: &Scene) -> Option<Picture> {
-    let screens: Vec<_> = desk.space().screens().iter().filter(|s| s.place.mirrors == 0).collect();
+fn desktop(space: &Space, frames: &dyn Frames, scene: &Scene) -> Option<Picture> {
+    let screens: Vec<_> = space.screens().iter().filter(|s| s.place.mirrors == 0).collect();
     let first = screens.first()?;
     let mut area = first.rect();
     for s in &screens {
@@ -181,17 +248,28 @@ fn desktop(desk: &Desk, frames: &dyn Frames, scene: &Scene) -> Option<Picture> {
     // Opaque black where no screen is.
     let mut out = vec![0xFF00_0000u32; w * h];
     for s in &screens {
-        let Some((pixels, sw, sh)) = draw_screen(desk, frames, scene, s.number) else { continue };
+        let Some((pixels, sw, sh)) = draw_screen(space, frames, scene, s.number) else { continue };
         let x0 = ((s.place.x - area.x) * factor) as usize;
         let y0 = ((s.place.y - area.y) * factor) as usize;
-        for row in 0..sh as usize {
-            let y = y0 + row;
-            if y >= h {
-                break;
+        // The screen's part of the picture, at the picture's scale: a screen at a lower scale
+        // than the highest (1x beside 2x) is enlarged to fill it, each of its pixels repeated
+        // (nearest neighbour), as it would look at that scale.
+        let r = s.rect();
+        let (dw, dh) = ((r.width * factor) as usize, (r.height * factor) as usize);
+        let (sw, sh) = (sw as usize, sh as usize);
+        if sw == 0 || sh == 0 {
+            continue;
+        }
+        for row in 0..dh.min(h.saturating_sub(y0)) {
+            let from = &pixels[row * sh / dh * sw..][..sw];
+            let to = &mut out[(y0 + row) * w + x0..][..dw.min(w.saturating_sub(x0))];
+            if dw == sw {
+                to.copy_from_slice(&from[..to.len()]);
+            } else {
+                for (x, p) in to.iter_mut().enumerate() {
+                    *p = from[x * sw / dw];
+                }
             }
-            let take = (sw as usize).min(w.saturating_sub(x0));
-            let src = &pixels[row * sw as usize..row * sw as usize + take];
-            out[y * w + x0..y * w + x0 + take].copy_from_slice(src);
         }
     }
     Some(Picture { pixels: out, width: w as u32, height: h as u32 })
@@ -200,13 +278,12 @@ fn desktop(desk: &Desk, frames: &dyn Frames, scene: &Scene) -> Option<Picture> {
 /// One window: drawn alone on the screen holding most of it, and cut out at that screen's scale.
 /// On a turned screen the device buffer is turned too, so the window's place in it isn't its
 /// place in the space: there the whole screen is given instead (an open question in note 0040).
-fn window(desk: &Desk, frames: &dyn Frames, scene: &Scene, bounds: Rect) -> Option<Picture> {
-    let screen =
-        desk.space().screens().iter().filter(|s| s.place.mirrors == 0).max_by_key(|s| {
-            let i = s.rect().intersect(&bounds);
-            i64::from(i.width.max(0)) * i64::from(i.height.max(0))
-        })?;
-    let (pixels, sw, sh) = draw_screen(desk, frames, scene, screen.number)?;
+fn window(space: &Space, frames: &dyn Frames, scene: &Scene, bounds: Rect) -> Option<Picture> {
+    let screen = space.screens().iter().filter(|s| s.place.mirrors == 0).max_by_key(|s| {
+        let i = s.rect().intersect(&bounds);
+        i64::from(i.width.max(0)) * i64::from(i.height.max(0))
+    })?;
+    let (pixels, sw, sh) = draw_screen(space, frames, scene, screen.number)?;
     if screen.sideways() || screen.place.rotation != 0 {
         return Some(Picture { pixels, width: sw, height: sh });
     }

@@ -561,3 +561,36 @@ fn a_hostile_scene_draws_what_is_inside_and_never_panics() {
         }
     }
 }
+
+/// A screenshot is composed from a snapshot on a thread of its own (note 0040): once taken, it
+/// draws what was on the screens then, even if every client's frames change or go meanwhile,
+/// and it draws the same as composing at once did.
+#[test]
+fn a_snapshot_keeps_what_was_shown_when_it_was_taken() {
+    use pbr_compositor::capture::{Snapshot, What, capture};
+    use pbr_compositor::desk::WindowId;
+    let mut rig = across();
+    let c = rig.client("Calculator", 0);
+    let n = rig.open(c, WindowKind::Normal, "", (100, 80));
+    let calculator = WindowId { client: c, number: n };
+    for what in [What::Desktop, What::Window(calculator)] {
+        let at_once = capture(&rig.desk, &rig.patterns, what).unwrap();
+        let snapshot = Snapshot::take(&rig.desk, &rig.patterns, what);
+        // Every frame gone, as if each client had freed its memory.
+        let kept = core::mem::take(&mut rig.patterns);
+        let later = snapshot.compose().unwrap();
+        rig.patterns = kept;
+        assert_eq!((later.width, later.height), (at_once.width, at_once.height));
+        assert!(later.pixels == at_once.pixels, "{what:?} drew differently from its snapshot");
+        // The windows' own pixels are in it (the checkerboards' colours), not only frames.
+        let ours = [0xe8b04b, 0xfbe3b0, 0x4b8fe8, 0xc4dcfb, 0xe86a8f, 0xfbc4d4];
+        // (Until 9 December 2026 every screenshot was black: the screens were drawn with a
+        // stride in bytes, which the canvas refused.)
+        assert!(later.pixels.iter().any(|p| ours.contains(&(p & 0xFF_FFFF))), "{what:?}");
+        let name = match what {
+            What::Desktop => "capture-desktop",
+            What::Window(_) => "capture-window",
+        };
+        Sheet { pixels: later.pixels, width: later.width, height: later.height }.check(name);
+    }
+}

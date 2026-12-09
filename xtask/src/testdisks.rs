@@ -5,7 +5,7 @@
 //! (docs/design/0018-supervision-shell-and-m5-tests.md, section 7, test 2):
 //! - `test-mbr.img`: an MBR, a RockFS volume labelled `Data` (8 MiB from 1 MiB) and a FAT32
 //!   volume labelled `USB` (34 MiB);
-//! - `test-gpt.img`: a GPT, a RockFS volume labelled `Home` (4 MiB) and a FAT32 volume (34 MiB)
+//! - `test-gpt.img`: a GPT, a RockFS volume labelled `Home` (24 MiB) and a FAT32 volume (34 MiB)
 //!   typed as basic data, labelled `PICTURES`. `Home` is also the system volume for the users
 //!   and sandbox tests (note 0018, section 7, test 6): see [`SYSTEM`];
 //! - `test-empty.img`: 2 MiB of zeros.
@@ -28,9 +28,11 @@ pub const MBR_FAT: (u64, u64) = (9 * MIB, 34 * MIB);
 /// A partition no filesystem server uses (its contents are zeros, so it counts as empty), for
 /// the storage test's raw writes: writing under a mounted filesystem would damage it.
 pub const MBR_RAW: (u64, u64) = (43 * MIB, 4 * MIB);
-/// And the GPT test disk's.
-pub const GPT_ROCKFS: (u64, u64) = (MIB, 4 * MIB);
-pub const GPT_FAT: (u64, u64) = (5 * MIB, 34 * MIB);
+/// And the GPT test disk's. `Home` holds the test users' files, the desktop boot's two
+/// screenshots among them: 1.5 MiB each of a real desktop (4 MiB was enough only while every
+/// screenshot was black, until 9 December 2026).
+pub const GPT_ROCKFS: (u64, u64) = (MIB, 24 * MIB);
+pub const GPT_FAT: (u64, u64) = (25 * MIB, 34 * MIB);
 
 /// A README on each FAT32 test volume, so it isn't empty.
 const README: &[u8] = b"A FAT32 test volume for PrettyBigRock's storage tests.\n";

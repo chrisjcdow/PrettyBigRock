@@ -217,6 +217,17 @@ Note 0026's Paint changes (recorded there under Changes when built):
 
 ## Changes
 
+- 9 December 2026 (M8 stage 5), Chris: **a screenshot is drawn on a thread of its own.** The
+  event loop checks the rules and copies what the picture is drawn from (the scene, the screens
+  and every shown window's frame: a `Snapshot`), then a thread composes it and answers the
+  tool, so the display server goes on drawing and answering meanwhile. The thread never reads a
+  client's memory, which a client may free at any moment. The display server's budget rose from
+  192 to 240 MiB for the copies. Two bugs were found on the way: **every screenshot since stage
+  4 was black** (the screens were drawn with a stride in bytes, which the canvas refused, and
+  the boot test checked only the picture's size; it now checks the PNG is too big to be one
+  colour), and a 1x screen beside a 2x one filled only a quarter of its part of the picture (it
+  is now enlarged). The compositor's tests keep the picture of a capture of both kinds.
+
 - 8 December 2026 (M8 stage 4, being built). What building settled so far:
   - `lib/jpeg` decodes to exactly `djpeg -dct int`'s pixels at every scale, on the photo and 44
     test files: the allowance of 1 for upsampling was never needed. `lib/png` and `lib/deflate`

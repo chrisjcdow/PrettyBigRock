@@ -107,6 +107,31 @@ impl<'a> Picture<'a> {
         self.height as u32
     }
 
+    /// Whether the top byte of a pixel means alpha ([`Picture::with_alpha`]).
+    pub fn has_alpha(&self) -> bool {
+        self.alpha
+    }
+
+    /// Row `y`'s `width` pixels, or `None` past the last row.
+    pub fn row(&self, y: u32) -> Option<&'a [u32]> {
+        if y >= self.height() {
+            return None;
+        }
+        let start = (y as usize).checked_mul(self.stride)?;
+        self.pixels.get(start..start.checked_add(self.width as usize)?)
+    }
+
+    /// The pixels copied, row after row with nothing between: a picture of its own, for
+    /// keeping after the pixels it was made from may have gone (a screenshot composed on a
+    /// thread of its own, after the window's owner has changed or freed its frame).
+    pub fn to_vec(&self) -> alloc::vec::Vec<u32> {
+        let mut out = alloc::vec::Vec::with_capacity(self.width as usize * self.height as usize);
+        for y in 0..self.height() {
+            out.extend_from_slice(self.row(y).unwrap_or(&[]));
+        }
+        out
+    }
+
     /// The part of the picture inside `area` (in the picture's own pixels), as a picture. The
     /// part of `area` outside the picture is left out, so the result may be smaller, or empty.
     /// It keeps the picture's alpha.

@@ -3467,6 +3467,20 @@ impl Run<'_> {
         let (path, rest) = after.split_once(" (").ok_or(format!("odd saved line: {line}"))?;
         let size = rest.split(',').next().unwrap_or_default().to_string();
         let name = path.rsplit_once('/').map(|(_, n)| n.to_string()).unwrap_or_default();
+        // The picture shows the desktop, not one colour: a PNG of one colour is tiny (a black
+        // 3584x1600 one, which every screenshot was until 9 December 2026, is 16,776 bytes),
+        // while the desktop with the photo wallpaper takes at least a byte for every 16 pixels.
+        let (w, h) = size.split_once('x').ok_or(format!("odd size in: {line}"))?;
+        let pixels = w.parse::<u64>().unwrap_or(0) * h.parse::<u64>().unwrap_or(0);
+        let bytes: u64 = rest
+            .split(", ")
+            .nth(1)
+            .and_then(|b| b.strip_suffix(" bytes)"))
+            .and_then(|b| b.parse().ok())
+            .ok_or(format!("no size in bytes in: {line}"))?;
+        if bytes < pixels / 16 {
+            return Err(format!("the screenshot is too small to show the desktop: {line}"));
+        }
         // The note: a window of its own, with the words.
         self.lines(note, notes + 1)?;
         let v = self.view("the screenshot note", |v| {

@@ -136,6 +136,21 @@ fn answered(r: granite::Result<()>) {
     }
 }
 
+/// `pixels` as new memory an app may only read and map: four little-endian bytes each, copied
+/// 64 KiB at a time through one buffer.
+fn picture_memory(pixels: &[u32]) -> granite::Result<Memory> {
+    let bytes = pixels.len() as u64 * 4;
+    let m = Memory::create(bytes.max(1))?;
+    let mut raw = vec![0u8; 16384 * 4];
+    for (i, chunk) in pixels.chunks(16384).enumerate() {
+        for (out, p) in raw.chunks_exact_mut(4).zip(chunk) {
+            out.copy_from_slice(&p.to_le_bytes());
+        }
+        m.write(i as u64 * 16384 * 4, &raw[..chunk.len() * 4])?;
+    }
+    Ok(Memory(m.0.duplicate(rights::READ | rights::MAP | rights::TRANSFER)?))
+}
+
 impl Service {
     fn serve(&mut self, endpoint: &Endpoint) -> Result<(), String> {
         let size = window_if::REQUEST_BUFFER
@@ -674,6 +689,13 @@ impl window_if::Server for WindowCalls<'_> {
     /// A screenshot (note 0040, section 4): allowed by the desk's rules (the `Capture` flag, one
     /// Print Screen press, within 5 seconds), then drawn without the pointer and given as new
     /// memory the app may only read.
+    ///
+    /// The rules are checked here, on the event loop, and what the picture is drawn from is
+    /// copied here too, at that moment (a [`Snapshot`]). Drawing it, millions of pixels for
+    /// two screens, is a thread's own work, which answers the app when it is done: the event
+    /// loop goes on drawing the screens and answering everyone else meanwhile.
+    ///
+    /// [`Snapshot`]: pbr_compositor::capture::Snapshot
     fn capture(&mut self, kind: window_if::CaptureKind, reply: window_if::capture::Reply) {
         let now = time::now();
         let kind = match kind {
@@ -687,33 +709,34 @@ impl window_if::Server for WindowCalls<'_> {
                 return answered(reply.err(e));
             }
         };
-        let Some(picture) = pbr_compositor::capture::capture(&self.0.desk, &self.0.clients, what)
-        else {
-            return answered(reply.err(WindowError::NoMemory));
-        };
-        granite::info!(
-            "display: captured {}x{} for client {}",
-            picture.width,
-            picture.height,
-            self.1
-        );
-        let made = || -> granite::Result<Memory> {
-            let bytes = picture.pixels.len() as u64 * 4;
-            let m = Memory::create(bytes.max(1))?;
-            // 64 KiB at a time through one buffer, each pixel as four little-endian bytes.
-            let mut raw = vec![0u8; 16384 * 4];
-            for (i, chunk) in picture.pixels.chunks(16384).enumerate() {
-                for (out, p) in raw.chunks_exact_mut(4).zip(chunk) {
-                    out.copy_from_slice(&p.to_le_bytes());
-                }
-                m.write(i as u64 * 16384 * 4, &raw[..chunk.len() * 4])?;
-            }
-            Ok(Memory(m.0.duplicate(rights::READ | rights::MAP | rights::TRANSFER)?))
-        };
-        answered(match made() {
-            Ok(m) => reply.ok(m, picture.width, picture.height),
-            Err(_) => reply.err(WindowError::NoMemory),
+        let snapshot = pbr_compositor::capture::Snapshot::take(&self.0.desk, &self.0.clients, what);
+        let client = self.1;
+        // `move` gives the closure the snapshot and the reply: the thread owns them, and
+        // nothing it touches is shared with the event loop.
+        let started = thread::spawn(move || {
+            let Some(picture) = snapshot.compose() else {
+                return answered(reply.err(WindowError::NoMemory));
+            };
+            // The copies are freed before the memory for the answer is made, so the two are
+            // never held at once (the display server's budget counts on it).
+            drop(snapshot);
+            granite::info!(
+                "display: captured {}x{} for client {}",
+                picture.width,
+                picture.height,
+                client
+            );
+            answered(match picture_memory(&picture.pixels) {
+                Ok(m) => reply.ok(m, picture.width, picture.height),
+                Err(_) => reply.err(WindowError::NoMemory),
+            });
         });
+        // If no thread could be started, the closure (and the reply in it) is dropped, and the
+        // app's call ends with the display server's endpoint having answered nothing: it is
+        // told the call failed.
+        if let Err(e) = started {
+            granite::warn!("display: no thread for client {client}'s capture: {e}");
+        }
     }
 
     fn screens(&mut self, reply: window_if::screens::Reply) {

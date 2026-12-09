@@ -113,8 +113,9 @@ impl Kind {
     /// its text grid and its threads (the buffer it draws in is the display driver's memory).
     /// The input service's holds its layouts, a thread for each device and the consumer's
     /// ring. The display server's holds every window's buffers (96 MiB a session, note 0022,
-    /// section 3), the clipboard (16 MiB), a screenshot being made (two copies of the desktop,
-    /// note 0040) and its own; a screen's buffers are its driver's.
+    /// section 3), the clipboard (16 MiB), a screenshot being made (a copy of the frame every
+    /// window shows, at most half a session's 96 MiB, then two copies of the desktop, note
+    /// 0040) and its own; a screen's buffers are its driver's.
     /// The power service's is next to nothing. The ACPI service's holds the tables, the
     /// namespace and what one evaluation may create (16 MiB, note 0028, section 2), and its 4 MiB
     /// stack.
@@ -126,7 +127,7 @@ impl Kind {
             Kind::Users => 704 * MIB,
             Kind::Console => 8 * MIB,
             Kind::Input => 8 * MIB,
-            Kind::Display => 192 * MIB,
+            Kind::Display => 240 * MIB,
             Kind::Power => MIB,
             Kind::Acpi => 24 * MIB,
         }
