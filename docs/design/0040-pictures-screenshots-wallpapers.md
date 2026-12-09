@@ -236,7 +236,7 @@ Note 0026's Paint changes (recorded there under Changes when built):
     and the decoder's 44 MiB); the screenshot tool 56 MiB, held while its note is up (a program's
     budget is fixed); a session 224 MiB (96 until now), so the note's Open can start Paint
     beside the desktop, the picker and the tool; the users service 704 MiB; the display server
-    192 MiB. The test machines grew to 2560 MiB (2800 on x86-64, still below 2.75 GiB).
+    192 MiB. The test machines grew to 3072 MiB (2800 on x86-64, still below 2.75 GiB).
   - **The note's Open** hands the saved file to Paint through the sandbox manager, as Files
     does, with a narrow right of its own (note 0024, Changes): only the one file it chose, as
     the only argument, to an app that opens files. The note opens where the display server

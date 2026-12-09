@@ -1227,8 +1227,8 @@ const TABLET_Y: u32 = 3000;
 /// 10, when a session's budget grew to 96 MiB (note 0026, Changes) and the users service's with
 /// it, leaving too little to start the display server again in 1 GiB. It was 2048 until M8,
 /// when a session grew to 224 MiB for photos, screenshots and Paint's large pictures (note
-/// 0040), and the users service's three sessions with it.
-const MEMORY_MIB: &str = "2560";
+/// 0040), and the users service's three sessions with it: 3072 then.
+const MEMORY_MIB: &str = "3072";
 
 /// The x86-64 machines have a little more, for a different reason: with less than 2.75 GiB,
 /// QEMU's PC keeps all of it below 4 GiB, so the firmware puts its ACPI tables near the top,

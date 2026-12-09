@@ -40,7 +40,7 @@ Alt+Print Screen with the screenshot tool (one capture per press, within 5 s, th
 flag), its note with Open into Paint (the sandbox manager's narrow opener badge); Chris's photo
 as the default wallpaper (cover crop around a focal point, made on a thread of the desktop's
 own); the Wallpaper… dialog; Paint opening PNG, JPEG and BMP with scrolling and saving PNG;
-About crediting the photo. Sessions are 224 MiB, the test machines 2560 MiB (2800 on x86-64).
+About crediting the photo. Sessions are 224 MiB, the test machines 3072 MiB (2800 on x86-64).
 Chris may move the photo's focal point, now (0.51, 0.50). **Next**: stage 5, time zones and
 MIME types (note 0041).
 
