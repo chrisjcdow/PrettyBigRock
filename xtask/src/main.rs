@@ -966,7 +966,14 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
     };
     // PBR_QEMU_BOOT=selftest or =desktop runs only that boot of each configuration.
     let boot = std::env::var("PBR_QEMU_BOOT").unwrap_or_default();
-    for cfg in qemu::TESTS.iter().filter(|c| c.name.contains(&only)) {
+    let chosen: Vec<&qemu::Config> =
+        qemu::TESTS.iter().filter(|c| c.name.contains(&only)).collect();
+    // A name that matches nothing would otherwise run nothing and report success.
+    if chosen.is_empty() {
+        let names: Vec<&str> = qemu::TESTS.iter().map(|c| c.name).collect();
+        return Err(format!("PBR_QEMU_ONLY={only:?} matches none of: {}", names.join("; ")));
+    }
+    for cfg in chosen.iter().copied() {
         if boot == "desktop" {
             desktop_boot(cfg, imgs, &work, &mut failed);
             continue;
@@ -992,7 +999,16 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
         }
     }
     if failed.is_empty() {
-        println!("qemu-test: all {} configurations started, twice each", qemu::TESTS.len());
+        let what = match boot.as_str() {
+            "selftest" => "the self-test boot",
+            "desktop" => "the desktop boot",
+            _ => "both boots",
+        };
+        println!(
+            "qemu-test: {} of {} configurations passed {what}",
+            chosen.len(),
+            qemu::TESTS.len()
+        );
         Ok(())
     } else {
         Err(format!("boot tests failed: {}", failed.join(", ")))
