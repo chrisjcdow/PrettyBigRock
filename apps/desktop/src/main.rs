@@ -33,9 +33,11 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
+use granite::lock::Lock;
 use granite::time;
 use pbr_desktop::arrange::{self, Request};
 use pbr_desktop::confirm::{self, Confirm, Notice, Power};
@@ -86,6 +88,10 @@ const SYSTEM_CHANGED: u64 = 1 << 40;
 /// The bit the users service signals when this user's settings change (`pbr.users`'
 /// `watch_settings`, note 0034): a `set timezone` in the terminal, say.
 const SETTINGS_CHANGED: u64 = 1 << 41;
+/// The bit the photo's worker thread signals when it has made a photo wallpaper.
+const PHOTO_MADE: u64 = 1 << 42;
+/// What a screen shows while its photo is being made: the photo's sea and sky, more or less.
+const PHOTO_WAITING: u32 = 0xFF5A_7A90;
 /// Two clicks on the same icon within this long are a double click (nanoseconds).
 const DOUBLE_CLICK: u64 = 500_000_000;
 /// The start menu's heading: the theme's heading style, which sandstone's dialogs use too, so
@@ -109,6 +115,26 @@ struct Background {
     /// The photo, made to cover this window (note 0040, section 6): which wallpaper, its size,
     /// and the pixels. Made once, and again only when the size or the wallpaper changes.
     photo: Option<(&'static str, u32, u32, Vec<u32>)>,
+    /// Its size in device pixels when last drawn.
+    size: (u32, u32),
+}
+
+/// What the photo's thread makes: the pixels, or why not.
+type Made = Result<Vec<u32>, pbr_desktop::photo::Error>;
+
+/// A photo wallpaper being made on a thread of its own (note 0040, section 6). Decoding the
+/// photo and shrinking it to a screen takes a moment on a fast machine and seconds on a slow
+/// one; done here, between events, it would keep a click waiting, and the display server opens
+/// a menu only within a second of the press that asked for it. One at a time, as the desktop's
+/// budget holds one decoding.
+struct PhotoJob {
+    name: &'static str,
+    width: u32,
+    height: u32,
+    /// Where the thread leaves what it made. `Arc` is a shared value counted by its owners, so
+    /// the thread and the desktop can both hold it; the `Lock` lets one at a time look inside.
+    made: Arc<Lock<Option<Made>>>,
+    _thread: granite::thread::JoinHandle,
 }
 
 /// The start menu, while it is open.
@@ -189,6 +215,8 @@ struct Desktop {
     menu_dismissed: Option<u64>,
     /// What the taskbar's clock last showed, as written to the log.
     clock_said: String,
+    /// The photo wallpaper being made, if one is.
+    photo_job: Option<PhotoJob>,
 }
 
 impl Arranging {
@@ -303,6 +331,7 @@ fn main(mut start: granite::Start) -> i32 {
         last_click: None,
         menu_dismissed: None,
         clock_said: String::new(),
+        photo_job: None,
     };
     d.who();
     d.find_apps();
@@ -492,7 +521,9 @@ impl Desktop {
                 at,
                 0,
             ) {
-                Ok(win) => self.backgrounds.push(Background { screen, win, photo: None }),
+                Ok(win) => {
+                    self.backgrounds.push(Background { screen, win, photo: None, size: (0, 0) })
+                }
                 Err(e) => say!("a wallpaper for screen {screen}: {e:?}"),
             }
         }
@@ -546,32 +577,36 @@ impl Desktop {
         let chosen = wallpapers::named(self.wallpaper.as_deref());
         let Some(bg) = self.backgrounds.iter_mut().find(|b| b.win == win) else { return };
         let photo = &mut bg.photo;
+        // The size a photo is still needed at, found while drawing.
+        let mut needed = None;
+        let mut size = bg.size;
         let r = self.conn.draw(win, |canvas| {
             let scale = canvas.scale();
             let (pixels, w, h, stride) = canvas.whole();
+            size = (w, h);
             match chosen.kind {
                 Kind::Drawn => wallpaper::draw(pixels, w, h, stride, scale),
                 Kind::Photo(p) => {
                     let made = photo
                         .as_ref()
                         .is_some_and(|(n, pw, ph, _)| *n == chosen.name && (*pw, *ph) == (w, h));
-                    if !made {
-                        *photo = match pbr_desktop::photo::cover(&p, w, h) {
-                            Ok(px) => Some((chosen.name, w, h, px)),
-                            Err(e) => {
-                                say!("the photo wallpaper: {e:?}; drawing Table Mountain at dusk");
-                                None
-                            }
-                        };
-                    }
                     match photo {
-                        Some((_, _, _, px)) => {
+                        Some((_, _, _, px)) if made => {
                             for (row, src) in px.chunks_exact(w as usize).enumerate() {
                                 let at = row * stride as usize;
                                 pixels[at..at + w as usize].copy_from_slice(src);
                             }
                         }
-                        None => wallpaper::draw(pixels, w, h, stride, scale),
+                        // A photo that couldn't be made: the drawn wallpaper instead.
+                        Some((name, 0, 0, _)) if *name == chosen.name => {
+                            wallpaper::draw(pixels, w, h, stride, scale)
+                        }
+                        _ => {
+                            for row in pixels.chunks_mut(stride as usize).take(h as usize) {
+                                row[..w as usize].fill(PHOTO_WAITING);
+                            }
+                            needed = Some((p, w, h));
+                        }
                     }
                 }
             }
@@ -580,8 +615,77 @@ impl Desktop {
             shortcuts::draw(canvas, &list, selected, height);
             Damage::new()
         });
+        bg.size = size;
         if let Err(e) = r {
             say!("drawing a wallpaper: {e:?}");
+        }
+        if let Some((p, w, h)) = needed {
+            self.make_photo(chosen.name, p, w, h);
+        }
+    }
+
+    /// Starts making `photo` at `width` x `height` on a thread, unless one is being made
+    /// already (when it is done, the screens still waiting ask again).
+    fn make_photo(
+        &mut self,
+        name: &'static str,
+        photo: pbr_desktop::photo::Photo,
+        width: u32,
+        height: u32,
+    ) {
+        if self.photo_job.is_some() {
+            return;
+        }
+        let Some(notifier) = self.conn.notifier().ok() else {
+            say!("the photo wallpaper: no way to hear when it is made");
+            return;
+        };
+        let made = Arc::new(Lock::new(None));
+        let theirs = made.clone();
+        // `move` gives the closure its own copies of what it uses, for the other thread.
+        let thread = granite::thread::spawn(move || {
+            let result = pbr_desktop::photo::cover(&photo, width, height);
+            *theirs.lock() = Some(result);
+            let _ = notifier.signal(PHOTO_MADE);
+        });
+        match thread {
+            Ok(t) => self.photo_job = Some(PhotoJob { name, width, height, made, _thread: t }),
+            Err(e) => say!("the photo wallpaper: a thread: {e:?}"),
+        }
+    }
+
+    /// The photo's thread is done: every screen of that size takes the photo (or, if it
+    /// couldn't be made, a mark that it can't), and the screens are drawn again.
+    fn photo_made(&mut self) {
+        let Some(job) = self.photo_job.take() else { return };
+        let Some(result) = job.made.lock().take() else {
+            // Not finished after all (a signal left from before): keep waiting.
+            self.photo_job = Some(job);
+            return;
+        };
+        let cover = match result {
+            Ok(px) => (job.name, job.width, job.height, px),
+            Err(e) => {
+                say!("the photo wallpaper: {e:?}; drawing Table Mountain at dusk");
+                (job.name, 0, 0, Vec::new())
+            }
+        };
+        // Only screens of its size take it (a copy each): one of another size keeps what it
+        // has, and asks for its own when drawn.
+        for bg in &mut self.backgrounds {
+            let fits = bg.size == (cover.1, cover.2) || cover.1 == 0;
+            let has = bg
+                .photo
+                .as_ref()
+                .is_some_and(|(n, w, h, _)| (*n, *w, *h) == (cover.0, cover.1, cover.2));
+            if fits && !has {
+                bg.photo = Some((cover.0, cover.1, cover.2, cover.3.clone()));
+            }
+        }
+        for bg in &self.backgrounds {
+            if !self.undrawn.contains(&bg.win) {
+                self.undrawn.push(bg.win);
+            }
         }
     }
 
@@ -1543,6 +1647,9 @@ impl Desktop {
                 }
                 if bits & SETTINGS_CHANGED != 0 {
                     self.settings_changed();
+                }
+                if bits & PHOTO_MADE != 0 {
+                    self.photo_made();
                 }
             }
             Event::Disconnected => {
