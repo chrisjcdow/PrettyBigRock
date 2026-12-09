@@ -53,9 +53,10 @@ itself (the dana boot starts its clock just before London's, 28 March 2027), wit
 on the taskbar and a Time zone… dialog. `lib/tz/src/zones.bin` was kept out of git by `*.bin`
 for most of a day: CI couldn't build, while every local run passed. **Next**: stage 6, network
 devices (virtio-net, the RTL8168; a Roxy visit). Open before stage 8: proven cryptography in
-place of our own (note 0039). Later: the display server composes and copies a screenshot
-within the one call, handling nothing else meanwhile (over 30 seconds for two screens on CI's
-emulated debug machines, now allowed two minutes); a thread of its own would end the pause.
+place of our own (note 0039). Since: the file picker shows times in the user's zone and follows a
+change while open (a `pbr.users` that may only read and watch settings); screenshots are drawn
+on a thread of their own, and were black since stage 4 (a stride in bytes), which the boot test
+now catches. A screenshot of a rotated screen still comes out as the screen's buffer is, turned.
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2
@@ -672,8 +673,6 @@ Note 0025's and 0026's Changes list everything settled.
   comes from formally proven sources (fiat-crypto, libcrux) vendored as source, as a narrow
   exception to D13, with reference libraries as test oracles only (note 0039, open
   questions). We write our own meanwhile; proven code can be swapped in.
-- The file picker shows times in UTC: it isn't given `pbr.users`, so it can't read the time
-  zone. Needs a read-only way to ask (after stage 5).
 - A lock-order checker for plain `SpinLock`s before M7.
 - Checking a volume while it stays mounted (note 0026).
 - Window options apps may ask for (style, size hints, full screen, staying on top), chosen from
