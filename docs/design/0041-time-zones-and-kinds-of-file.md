@@ -272,6 +272,16 @@ Allison and McEwen (2000). In short:
 
 ## Changes
 
+- 9 December 2026, the desktop's clocks built (stage 5). The display server has no tooltips (a
+  window that appears when the pointer rests), so the "hover" text is a popup a left click on
+  any of the clocks opens: one line for each clock, "London: Wednesday 9 December 2026, 08:52
+  GMT". A right click opens the menu with Time zone…. The extras are drawn only when all of them
+  fit while the window buttons keep one button's room (166 pixels); otherwise none is drawn and
+  they are only in that popup. The dialog's Remove of the last extra clock sets `clocks` to
+  nothing, which the users service takes as removing the setting. A screenshot taken while the
+  clock is on Mars is named by UTC's date, since a sol isn't a date other systems sort by. The
+  dialog offers the places of `zone1970.tab`, Mars's named clocks and UTC; the shell's `set
+  clocks` takes any zone.
 - 9 December 2026, Mars's clocks built in `lib/tz` (`world.rs`), with these departures: leap
   seconds are a second generated file, `lib/tz/src/leap.rs` (written by `cargo xtask tzdata`
   beside `zones.bin`, checked by the same staleness test), not a new section of the table, so
