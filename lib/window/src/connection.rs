@@ -41,6 +41,10 @@ const APP_BITS: u64 = !0xFF;
 /// unless it is busy with a display driver itself (setting a screen up on an emulated machine
 /// has taken ten seconds); an app shouldn't give up on it for that.
 const CALL_MS: u64 = 30_000;
+/// How long a screenshot may take: the display server composes every screen at the highest
+/// scale and copies the picture out within the one call, which for two screens is millions of
+/// pixels; on an emulated machine running a debug build that has taken over 30 seconds.
+const CAPTURE_MS: u64 = 120_000;
 /// How long `draw` waits for a frame to come back.
 const RELEASE_MS: u64 = 30_000;
 /// The most events taken from the ring in one go, so that a flood cannot keep the app here.
@@ -726,9 +730,13 @@ impl Connection {
     /// desktop, or with `window` the window that had the focus at the last Print Screen press.
     /// Only the screenshot tool may, once for each press (otherwise `NotAllowed`). Width,
     /// height and pixels, as the clipboard's picture.
-    pub fn capture(&self, window: bool) -> Result<(u32, u32, Vec<u32>), Error> {
+    pub fn capture(&mut self, window: bool) -> Result<(u32, u32, Vec<u32>), Error> {
         let kind = if window { CaptureKind::Window } else { CaptureKind::Desktop };
-        let r = self.client.capture(kind)?;
+        // This one call gets longer than the others (see [`CAPTURE_MS`]).
+        self.client.set_timeout_ms(CAPTURE_MS);
+        let r = self.client.capture(kind);
+        self.client.set_timeout_ms(CALL_MS);
+        let r = r?;
         // At most 64 Mi pixels: what `lib/png` takes (the display server makes no more).
         let length = u64::from(r.width) * u64::from(r.height) * 4;
         if length == 0 || length > (64 << 20) * 4 || length > r.picture.size()? {

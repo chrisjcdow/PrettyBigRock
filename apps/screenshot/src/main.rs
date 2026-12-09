@@ -96,7 +96,12 @@ mod program {
     /// Takes the picture and saves it: the path it was saved as, or why not. Everything big
     /// (the captured pixels, then the PNG) is freed when this returns, before the note's window
     /// opens. (The budget is still held while the note is up: a program's budget is fixed.)
-    fn save(conn: &Connection, files: &Files, window: bool, stamp: &str) -> Result<String, String> {
+    fn save(
+        conn: &mut Connection,
+        files: &Files,
+        window: bool,
+        stamp: &str,
+    ) -> Result<String, String> {
         let (width, height, pixels) = conn.capture(window).map_err(|e| {
             granite::warn!("screenshot: the display server refused the picture: {e:?}");
             String::from("the display server refused the picture.")
@@ -154,7 +159,7 @@ mod program {
                 return 3;
             }
         };
-        let result = save(&conn, &files, window, stamp);
+        let result = save(&mut conn, &files, window, stamp);
         let code = if result.is_ok() { 0 } else { 4 };
         let outcome = match result {
             Ok(path) => Outcome::Saved(path),

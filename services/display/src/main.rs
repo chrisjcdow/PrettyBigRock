@@ -700,9 +700,13 @@ impl window_if::Server for WindowCalls<'_> {
         let made = || -> granite::Result<Memory> {
             let bytes = picture.pixels.len() as u64 * 4;
             let m = Memory::create(bytes.max(1))?;
+            // 64 KiB at a time through one buffer, each pixel as four little-endian bytes.
+            let mut raw = vec![0u8; 16384 * 4];
             for (i, chunk) in picture.pixels.chunks(16384).enumerate() {
-                let raw: Vec<u8> = chunk.iter().flat_map(|p| p.to_le_bytes()).collect();
-                m.write(i as u64 * 16384 * 4, &raw)?;
+                for (out, p) in raw.chunks_exact_mut(4).zip(chunk) {
+                    out.copy_from_slice(&p.to_le_bytes());
+                }
+                m.write(i as u64 * 16384 * 4, &raw[..chunk.len() * 4])?;
             }
             Ok(Memory(m.0.duplicate(rights::READ | rights::MAP | rights::TRANSFER)?))
         };
