@@ -11,6 +11,10 @@ publish.workspace = true
 
 # Browsing a program's real file tree (`lib/files`) is only built for PrettyBigRock itself; on
 # the host the tests browse the tree in memory, `MemTree`.
+[dependencies]
+pbr-mime = { path = "../mime" }
+pbr-tz = { path = "../tz" }
+
 [target.'cfg(target_os = "prettybigrock")'.dependencies]
 pbr-files = { path = "../files" }
 pbr-interfaces = { path = "../interfaces" }

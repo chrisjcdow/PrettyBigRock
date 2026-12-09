@@ -14,7 +14,7 @@ const TABLE: &[(Kind, &[&str])] = &[
             "sh", "bat",
         ],
     ),
-    (Kind::Picture, &["bmp", "png", "jpg", "jpeg", "gif"]),
+    (Kind::Picture, &["bmp", "png", "jpg", "jpeg", "jpe", "gif"]),
     (Kind::Music, &["wav", "mp3", "ogg", "flac", "mid", "midi"]),
     (Kind::Video, &["avi", "mp4", "mkv", "webm", "mov"]),
     (Kind::Archive, &["zip", "tar", "gz", "tgz", "7z"]),
@@ -98,4 +98,13 @@ fn the_folder_icon_is_1_3s_manila_folder() {
     assert_eq!(icon[2 * 16 + 7], 0);
     // The front of the folder is yellow (`y`).
     assert_eq!(icon[8 * 16 + 5], 0xFFF5_D04A);
+}
+
+#[test]
+fn descriptions_come_from_the_media_type() {
+    use pbr_browse::kind::description_of;
+    assert_eq!(description_of("photo.PNG", false), "PNG picture");
+    assert_eq!(description_of("photo.jpe", false), description_of("photo.jpeg", false));
+    assert_eq!(description_of("a.unknown", false), "File");
+    assert_eq!(description_of("a.png", true), "Folder");
 }

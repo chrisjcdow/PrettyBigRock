@@ -23,13 +23,14 @@ bench = false
 
 [dependencies]
 pbr-browse = { path = "../../lib/browse" }
+pbr-mime = { path = "../../lib/mime" }
 pbr-sandstone = { path = "../../lib/sandstone" }
+pbr-tz = { path = "../../lib/tz" }
 
 [target.'cfg(target_os = "prettybigrock")'.dependencies]
 pbr-files = { path = "../../lib/files" }
 pbr-granite = { path = "../../lib/granite" }
 pbr-interfaces = { path = "../../lib/interfaces" }
-pbr-manifest = { path = "../../lib/manifest" }
 pbr-window = { path = "../../lib/window" }
 
 [dev-dependencies]

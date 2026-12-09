@@ -160,12 +160,12 @@ mod program {
     }
 
     impl System for Machine {
-        fn openers(&mut self) -> Vec<Opener> {
+        fn kinds(&mut self) -> Vec<Opener> {
             let Some(sandbox) = &self.sandbox else {
                 say!("couldn't list the apps: it was not given the sandbox manager");
                 return Vec::new();
             };
-            match sandbox.openers() {
+            match sandbox.kinds() {
                 Ok(list) => list
                     .into_iter()
                     .map(|o| Opener { app: o.app, title: o.title, opens: o.opens })
@@ -191,18 +191,18 @@ mod program {
         }
     }
 
-    /// The user's time zone, in minutes east of UTC, as `pbr.users` says in its `timezone`
-    /// setting (0 if it can't be told).
-    fn time_zone(users: &users::Client) -> i32 {
+    /// The user's time zone, as `pbr.users` says in its `timezone` setting (UTC if it isn't
+    /// set, or can't be told).
+    fn time_zone(users: &users::Client) -> pbr_tz::Zone {
         match users.settings() {
             Ok(list) => list
                 .iter()
                 .find(|s| s.key == "timezone")
-                .and_then(|s| pbr_manifest::settings::timezone_minutes(&s.value))
-                .unwrap_or(0),
+                .and_then(|s| pbr_tz::setting(&s.value))
+                .unwrap_or_else(pbr_tz::utc),
             Err(e) => {
                 say!("couldn't read the time zone: {e}");
-                0
+                pbr_tz::utc()
             }
         }
     }
@@ -233,7 +233,7 @@ mod program {
         if let Some(c) = &mut users {
             c.set_timeout_ms(SERVICE_TIMEOUT_MS);
         }
-        let offset = users.as_ref().map_or(0, time_zone);
+        let zone = users.as_ref().map_or_else(pbr_tz::utc, time_zone);
         let bell = match conn.notifier_to_share() {
             Ok(n) => Some(n),
             Err(e) => {
@@ -242,7 +242,7 @@ mod program {
             }
         };
         let machine = Machine { files, sandbox, bell, shown: None, volumes: None };
-        let mut manager = FileManager::new(machine, offset);
+        let mut manager = FileManager::new(machine, zone);
         if path.starts_with('/') {
             manager = manager.starting_at(&path);
         }

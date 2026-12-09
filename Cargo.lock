@@ -87,7 +87,9 @@ dependencies = [
  "pbr-draw",
  "pbr-files",
  "pbr-interfaces",
+ "pbr-mime",
  "pbr-testpng",
+ "pbr-tz",
 ]
 
 [[package]]
@@ -159,6 +161,7 @@ dependencies = [
  "pbr-manifest",
  "pbr-sandstone",
  "pbr-testpng",
+ "pbr-tz",
  "pbr-window",
 ]
 
@@ -173,6 +176,7 @@ dependencies = [
  "pbr-interfaces",
  "pbr-manifest",
  "pbr-sandstone",
+ "pbr-tz",
  "pbr-window",
 ]
 
@@ -389,8 +393,9 @@ dependencies = [
  "pbr-files",
  "pbr-granite",
  "pbr-interfaces",
- "pbr-manifest",
+ "pbr-mime",
  "pbr-sandstone",
+ "pbr-tz",
  "pbr-window",
 ]
 
@@ -555,6 +560,7 @@ dependencies = [
  "pbr-granite",
  "pbr-interfaces",
  "pbr-sandstone",
+ "pbr-tz",
  "pbr-window",
 ]
 
@@ -656,6 +662,7 @@ dependencies = [
  "pbr-files",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-mime",
  "pbr-png",
  "pbr-sandstone",
  "pbr-window",
@@ -679,6 +686,7 @@ dependencies = [
  "pbr-granite",
  "pbr-interfaces",
  "pbr-manifest",
+ "pbr-tz",
 ]
 
 [[package]]

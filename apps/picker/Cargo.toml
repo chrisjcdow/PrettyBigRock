@@ -23,6 +23,7 @@ bench = false
 [dependencies]
 pbr-browse = { path = "../../lib/browse" }
 pbr-sandstone = { path = "../../lib/sandstone" }
+pbr-tz = { path = "../../lib/tz" }
 
 [target.'cfg(target_os = "prettybigrock")'.dependencies]
 pbr-files = { path = "../../lib/files" }

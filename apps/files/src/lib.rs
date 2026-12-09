@@ -36,7 +36,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use pbr_browse::kind::kind_of;
+use pbr_browse::kind::{description_of, kind_of};
 use pbr_browse::places::{place_of, places};
 use pbr_browse::{
     BrowseError, Folders, Item, Place, Sort, SortBy, format as show, item as order, path,
@@ -46,14 +46,15 @@ use pbr_sandstone::{
     Length, List, ListColumn, ListRow, MenuItem, Panel, Row, Settings, Shortcut, Space, StatusBar,
     Stretch, Theme, Toolbar, WindowId, WindowSpec,
 };
+use pbr_tz::Zone;
 
 /// The bits of the event loop's notification the folder shown, and `/Volumes`, are watched
 /// with (note 0034): when one is signalled, Files lists it again. (Bits 8 and up are an app's.)
 pub const FOLDER_CHANGED: u64 = 1 << 16;
 /// See [`FOLDER_CHANGED`].
 pub const VOLUMES_CHANGED: u64 = 1 << 17;
-/// The app that opens a file no app lists the extension of, as 1.3 sent every file that wasn't
-/// a `.bmp` to Notepad.
+/// The app that opens a file whose media type no app lists, as 1.3 sent every file that wasn't
+/// a `.bmp` to Notepad (note 0041, section 4: "Files' fallback stays Notepad").
 pub const FALLBACK_APP: &str = "notepad";
 /// The folder Files opens in when it is not told another.
 pub const HOME: &str = "/Home";
@@ -76,14 +77,16 @@ pub const MIN_SIZE: (u32, u32) = (400, 220);
 // What Files asks of the system
 // ---------------------------------------------------------------------------------------------
 
-/// An app that can open files, as the sandbox manager's `openers` says (note 0025, section 3).
+/// An app that can open files, as the sandbox manager's `kinds` says (note 0025, section 3,
+/// and note 0041, decision 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opener {
     /// The app's name, as the sandbox manager launches it (`notepad`).
     pub app: String,
     /// Its manifest's title (`Notepad`), which is what the user reads.
     pub title: String,
-    /// The extensions it says it opens, without the dot (`txt`, `md`), in its manifest's order.
+    /// The media types it says it opens (`text/plain`, `image/png`, or `image/*` for any
+    /// picture), in its manifest's order.
     pub opens: Vec<String>,
 }
 
@@ -97,7 +100,7 @@ pub struct Opener {
 pub trait System: Folders {
     /// The apps that can open a file, in name order: every app with windows that isn't hidden.
     /// Empty if the sandbox manager couldn't say.
-    fn openers(&mut self) -> Vec<Opener>;
+    fn kinds(&mut self) -> Vec<Opener>;
     /// Starts `app` with the file at `path` (read and write if the user may write it) and gives
     /// back the new app's number, or says in words why not.
     fn open_with(&mut self, app: &str, path: &str) -> Result<u32, String>;
@@ -180,8 +183,40 @@ struct Choice {
     app: String,
     /// What the user reads.
     title: String,
-    /// It says it opens this file's extension (such apps are listed first).
+    /// It says it opens this file's media type, exactly or by `type/*` (such apps are listed
+    /// first).
     suggested: bool,
+}
+
+/// How well an app's `opens` list fits a file's media type, best first (so the derived order
+/// is the order apps are offered in: `Exact` before `Wildcard` before `No`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// It names the type itself (`image/png`).
+    Exact,
+    /// It names the type by its group (`image/*`).
+    Wildcard,
+    /// It doesn't.
+    No,
+}
+
+/// How `opens` (media types and `type/*` patterns) fits `media_type`: the best of its entries.
+fn fit(opens: &[String], media_type: &str) -> Fit {
+    let mut best = Fit::No;
+    for pattern in opens {
+        if pbr_mime::matches(pattern, media_type) {
+            // A pattern that matches and ends in `/*` is a group; any other is the type itself.
+            let this = if pattern.ends_with("/*") { Fit::Wildcard } else { Fit::Exact };
+            best = best.min(this);
+        }
+    }
+    best
+}
+
+/// The media type Files takes a file to be: by its name only, since listing a folder reads no
+/// file's contents (note 0041, decision 7).
+fn media_type_of(name: &str) -> &'static str {
+    pbr_mime::of(name, &[]).media_type
 }
 
 /// The Open with… window, while it is open.
@@ -191,8 +226,8 @@ struct WithWindow {
     /// The file's path and its name.
     path: String,
     name: String,
-    /// The extension the suggestions are for (as the file has it), if it has one.
-    ext: Option<String>,
+    /// What the file is called for people ("PNG picture"), shown beside the apps that open it.
+    kind: &'static str,
     choices: Vec<Choice>,
     selected: usize,
 }
@@ -200,8 +235,9 @@ struct WithWindow {
 /// The Files window, over a [`System`].
 pub struct FileManager<S: System> {
     sys: S,
-    /// The user's time zone, minutes east of UTC, for the Modified column.
-    offset_minutes: i32,
+    /// The user's time zone, for the Modified column: each file's time is shown in the offset
+    /// that was in force when it was saved (note 0041).
+    zone: Zone,
     places: Vec<Place>,
     /// The folder shown.
     folder: String,
@@ -245,13 +281,13 @@ fn places_of<S: System>(sys: &mut S) -> Vec<Place> {
 }
 
 impl<S: System> FileManager<S> {
-    /// A file manager over `sys`, showing Home. `offset_minutes` is the user's time zone.
-    pub fn new(mut sys: S, offset_minutes: i32) -> FileManager<S> {
+    /// A file manager over `sys`, showing Home. `zone` is the user's time zone.
+    pub fn new(mut sys: S, zone: Zone) -> FileManager<S> {
         sys.watch_volumes();
         let places = places_of(&mut sys);
         let mut m = FileManager {
             sys,
-            offset_minutes,
+            zone,
             places,
             folder: String::from("/"),
             items: Vec::new(),
@@ -442,18 +478,20 @@ impl<S: System> FileManager<S> {
         }
     }
 
-    /// Opens the file at `at` in the app whose manifest `opens` its extension, or in Notepad if
-    /// none does (note 0025, section 3).
+    /// Opens the file at `at` in the app whose manifest `opens` its media type, or in Notepad if
+    /// none does (note 0025, section 3). The first app that names the exact type wins, and
+    /// failing that the first that names it by `type/*`.
     fn open_file(&mut self, at: &str, cx: &mut Context<'_, Message>) {
-        let ext = path::extension(path::name(at)).map(str::to_ascii_lowercase);
-        let app = ext
-            .as_deref()
-            .and_then(|ext| {
-                self.load_openers()
-                    .into_iter()
-                    .find(|o| o.opens.iter().any(|e| e.eq_ignore_ascii_case(ext)))
-            })
-            .map_or_else(|| String::from(FALLBACK_APP), |o| o.app);
+        let media_type = media_type_of(path::name(at));
+        let app = self
+            .load_openers()
+            .into_iter()
+            .map(|o| (fit(&o.opens, media_type), o))
+            .filter(|(fit, _)| *fit != Fit::No)
+            // `min_by_key` keeps the first of equal keys, so the sandbox manager's order
+            // decides between two apps that fit equally well.
+            .min_by_key(|(fit, _)| *fit)
+            .map_or_else(|| String::from(FALLBACK_APP), |(_, o)| o.app);
         self.launch(&app, at, cx);
     }
 
@@ -475,25 +513,23 @@ impl<S: System> FileManager<S> {
     /// (and again if it couldn't say: the program waits only a few seconds for it).
     fn load_openers(&mut self) -> Vec<Opener> {
         if self.openers.is_empty() {
-            self.openers = self.sys.openers();
+            self.openers = self.sys.kinds();
         }
         self.openers.clone()
     }
 
-    /// Opens the Open with… window for the selected file: every app that opens its extension
-    /// first, then every other app, each group by title.
+    /// Opens the Open with… window for the selected file: every app that opens its media type
+    /// first, then those that open its kind of thing (`image/*`), then every other app, each
+    /// group by title (note 0041, decision 8).
     fn ask_open_with(&mut self, cx: &mut Context<'_, Message>) {
         let Some((item, at)) = self.picked().filter(|(item, _)| !item.folder) else { return };
-        let ext = path::extension(&item.name).map(str::to_ascii_lowercase);
-        let mut choices: Vec<Choice> = self
+        let media_type = media_type_of(&item.name);
+        let mut choices: Vec<(Fit, Choice)> = self
             .load_openers()
             .into_iter()
-            .map(|o| Choice {
-                suggested: ext
-                    .as_deref()
-                    .is_some_and(|ext| o.opens.iter().any(|e| e.eq_ignore_ascii_case(ext))),
-                app: o.app,
-                title: o.title,
+            .map(|o| {
+                let fit = fit(&o.opens, media_type);
+                (fit, Choice { suggested: fit != Fit::No, app: o.app, title: o.title })
             })
             .collect();
         if choices.is_empty() {
@@ -502,7 +538,8 @@ impl<S: System> FileManager<S> {
             return;
         }
         // `sort_by_key` is stable: apps with the same title stay in the sandbox manager's order.
-        choices.sort_by_key(|c| (!c.suggested, c.title.to_lowercase()));
+        choices.sort_by_key(|(fit, c)| (*fit, c.title.to_lowercase()));
+        let choices: Vec<Choice> = choices.into_iter().map(|(_, c)| c).collect();
         let window = cx.open_window(WindowSpec {
             dialog: true,
             modal: true,
@@ -510,8 +547,14 @@ impl<S: System> FileManager<S> {
             size: (WITH_SIZE.0, WITH_SIZE.1),
         });
         cx.focus_in(window, "apps");
-        self.with =
-            Some(WithWindow { window, path: at, name: item.name, ext, choices, selected: 0 });
+        self.with = Some(WithWindow {
+            window,
+            path: at,
+            kind: description_of(&item.name, false),
+            name: item.name,
+            choices,
+            selected: 0,
+        });
     }
 
     /// Opens the file in the Open with… window with the app picked there, and closes it.
@@ -663,7 +706,7 @@ impl<S: System> FileManager<S> {
                     .icon_maybe(image(kind_of(&i.name, i.folder).icon()))
                     .cell(i.name.as_str())
                     .cell(size)
-                    .cell(show::date(i.modified, self.offset_minutes))
+                    .cell(show::date(i.modified, &self.zone))
             })
             .collect();
         let column = match self.sort.by {
@@ -722,7 +765,7 @@ impl<S: System> FileManager<S> {
         };
         let bar = StatusBar::new().push(&text);
         match self.picked() {
-            Some((item, _)) => bar.push_right(kind_of(&item.name, item.folder).title()),
+            Some((item, _)) => bar.push_right(description_of(&item.name, item.folder)),
             None => bar,
         }
         .into()
@@ -736,10 +779,7 @@ impl<S: System> FileManager<S> {
             .iter()
             .map(|c| {
                 // Those that open this kind of file say so, which is why they come first.
-                let opens = match (&w.ext, c.suggested) {
-                    (Some(ext), true) => format!(".{ext} files"),
-                    _ => String::new(),
-                };
+                let opens = if c.suggested { w.kind } else { "" };
                 ListRow::new().cell(c.title.as_str()).cell(opens)
             })
             .collect();

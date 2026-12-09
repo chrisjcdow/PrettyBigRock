@@ -41,6 +41,7 @@ use pbr_sandstone::{
     Align, App, Button, Context, Dialog, Element, Identify, Image, Label, Length, List, ListColumn,
     ListRow, Panel, Row, Settings, Theme, ToggleButton,
 };
+use pbr_tz::Zone;
 
 /// Where the picker starts (`pbr.picker`'s `Place`): `Last` is where this app's last pick was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,8 +85,9 @@ pub struct Request {
     pub filters: Vec<Filter>,
     /// Where this app's last pick was, if the picker remembers one.
     pub last: Option<String>,
-    /// The user's time zone, in minutes from UTC, for the Modified column.
-    pub offset_minutes: i32,
+    /// The user's time zone, for the Modified column: each file's time is shown in the offset
+    /// in force when it was saved (note 0041).
+    pub zone: Zone,
 }
 
 impl Request {
@@ -439,7 +441,7 @@ impl<F: Folders> Picker<F> {
 
     /// The folder's contents.
     fn contents(&self) -> Element<'_, Message> {
-        let offset = self.request.offset_minutes;
+        let zone = &self.request.zone;
         let rows = self
             .items
             .iter()
@@ -449,7 +451,7 @@ impl<F: Folders> Picker<F> {
                     .icon_maybe(image(kind_of(&i.name, i.folder).icon()))
                     .cell(i.name.as_str())
                     .cell(size)
-                    .cell(format::date(i.modified, offset))
+                    .cell(format::date(i.modified, zone))
             })
             .collect();
         let column = match self.sort.by {

@@ -11,6 +11,7 @@ use super::*;
 use pbr_browse::MemTree;
 use pbr_sandstone::testing::Harness;
 use pbr_sandstone::{App, Description, Key};
+use pbr_tz::Zone;
 use pbr_window::Event;
 use std::path::PathBuf;
 
@@ -23,7 +24,7 @@ struct Fake {
     launched: Vec<(String, String)>,
     /// Launching answers this instead of starting anything.
     refuse: Option<String>,
-    /// How many times the sandbox manager was asked for `openers`.
+    /// How many times the sandbox manager was asked for `kinds`.
     asked: u32,
     /// What was asked to be watched, in order (`/Volumes` as itself).
     watched: Vec<String>,
@@ -51,7 +52,7 @@ impl Folders for Fake {
 }
 
 impl System for Fake {
-    fn openers(&mut self) -> Vec<Opener> {
+    fn kinds(&mut self) -> Vec<Opener> {
         self.asked += 1;
         self.openers.clone()
     }
@@ -86,8 +87,8 @@ fn openers() -> Vec<Opener> {
     vec![
         opener("about", "About", &[]),
         opener("calculator", "Calculator", &[]),
-        opener("notepad", "Notepad", &["txt", "md"]),
-        opener("paint", "Paint", &["bmp"]),
+        opener("notepad", "Notepad", &["text/plain", "text/markdown"]),
+        opener("paint", "Paint", &["image/bmp"]),
         opener("snake", "Snake", &[]),
     ]
 }
@@ -127,12 +128,12 @@ fn fake() -> Fake {
 
 type Test = Harness<FileManager<Fake>>;
 
-fn harness_with(fake: Fake, offset: i32, factor: u32) -> Test {
-    Harness::with_scale(FileManager::new(fake, offset), settings(), factor)
+fn harness_with(fake: Fake, zone: Zone, factor: u32) -> Test {
+    Harness::with_scale(FileManager::new(fake, zone), settings(), factor)
 }
 
 fn harness() -> Test {
-    harness_with(fake(), 0, 1)
+    harness_with(fake(), pbr_tz::utc(), 1)
 }
 
 fn widget(h: &Test, name: &str) -> (WindowId, Description) {
@@ -266,7 +267,7 @@ fn it_opens_in_home_with_folders_first_then_by_name() {
 fn a_tree_without_a_home_opens_at_the_top() {
     let mut t = MemTree::new();
     t.add_file("/a.txt", 1, 1);
-    let h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
+    let h = harness_with(Fake { tree: t, ..fake() }, pbr_tz::utc(), 1);
     assert_eq!(h.app().folder(), "/");
     assert_eq!(h.app().names(), ["a.txt"]);
 }
@@ -408,7 +409,7 @@ fn an_administrator_also_has_the_volumes() {
         500,
         0,
     );
-    let h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
+    let h = harness_with(Fake { tree: t, ..fake() }, pbr_tz::utc(), 1);
     assert_eq!(
         h.app().place_titles(),
         [
@@ -428,7 +429,7 @@ fn an_administrator_also_has_the_volumes() {
 fn a_volume_plugged_in_or_pulled_out_comes_and_goes_from_the_places() {
     let mut t = tree();
     t.add_file("/Volumes/PrettyBigRock/System/users.txt", 40, 0);
-    let mut h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
+    let mut h = harness_with(Fake { tree: t, ..fake() }, pbr_tz::utc(), 1);
     assert!(!h.app().place_titles().contains(&"PLUGGED"));
     // `/Volumes` is watched from the start (note 0034).
     assert_eq!(h.app_mut().system_mut().watched.first().map(String::as_str), Some("/Volumes"));
@@ -618,7 +619,7 @@ fn new_folder_with_a_name_that_is_taken_or_bad_says_so() {
 fn nothing_can_be_made_in_a_folder_that_can_only_be_read() {
     let mut t = tree();
     t.read_only("/Home/Documents");
-    let mut h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
+    let mut h = harness_with(Fake { tree: t, ..fake() }, pbr_tz::utc(), 1);
     pick(&mut h, "Documents");
     click_button(&mut h, "Open");
     click_button(&mut h, "New file");
@@ -835,7 +836,7 @@ fn a_file_opens_in_the_app_that_lists_its_extension() {
 fn the_extension_is_matched_without_regard_to_case() {
     let mut t = tree();
     t.add_file("/Home/Pictures/SHOUT.BMP", 5, 5);
-    let mut h = harness_with(Fake { tree: t, ..fake() }, 0, 1);
+    let mut h = harness_with(Fake { tree: t, ..fake() }, pbr_tz::utc(), 1);
     pick(&mut h, "Pictures");
     h.key(Key::Enter);
     double_click_on(&mut h, "SHOUT.BMP");
@@ -852,7 +853,7 @@ fn a_file_no_app_opens_goes_to_notepad_as_in_1_3() {
 
 #[test]
 fn without_the_sandbox_managers_list_everything_still_goes_to_notepad() {
-    let mut h = harness_with(Fake { openers: Vec::new(), ..fake() }, 0, 1);
+    let mut h = harness_with(Fake { openers: Vec::new(), ..fake() }, pbr_tz::utc(), 1);
     double_click_on(&mut h, "readme.txt");
     pick(&mut h, "Pictures");
     h.key(Key::Enter);
@@ -876,8 +877,11 @@ fn the_sandbox_manager_is_asked_once_when_it_answers() {
 
 #[test]
 fn an_app_that_wont_start_is_reported() {
-    let mut h =
-        harness_with(Fake { refuse: Some("Open with isn't built yet".into()), ..fake() }, 0, 1);
+    let mut h = harness_with(
+        Fake { refuse: Some("Open with isn't built yet".into()), ..fake() },
+        pbr_tz::utc(),
+        1,
+    );
     log(&mut h);
     double_click_on(&mut h, "readme.txt");
     assert_eq!(dialog_text(&h).0, "Files");
@@ -916,7 +920,7 @@ fn open_with_lists_the_apps_that_open_the_kind_first_then_the_rest_by_title() {
     assert!(h.window(w).unwrap().flags.contains(pbr_window::WindowFlags::MODAL));
     assert_eq!(widget(&h, "apps").1.what.label, "App|Opens");
     // The first is picked, and says why it is first.
-    assert_eq!(widget(&h, "apps").1.what.value, "Notepad|.txt files");
+    assert_eq!(widget(&h, "apps").1.what.value, "Notepad|Plain text");
     h.key(Key::Escape);
     assert!(h.app().with_titles().is_empty());
     // A picture: Paint first. Kinds nobody opens: all by title.
@@ -929,6 +933,36 @@ fn open_with_lists_the_apps_that_open_the_kind_first_then_the_rest_by_title() {
     open_with_menu(&mut h, "photo.jpg");
     assert_eq!(h.app().with_titles(), ["About", "Calculator", "Notepad", "Paint", "Snake"]);
     assert_eq!(widget(&h, "apps").1.what.value, "About|");
+}
+
+#[test]
+fn exact_media_types_come_before_wildcards_before_the_rest() {
+    // Three apps for a JPEG: Gallery says `image/*`, Viewer names `image/jpeg`, Zip opens
+    // archives. Viewer is first (exact), then Gallery (a whole type), then the rest by title.
+    let system = Fake {
+        openers: vec![
+            opener("gallery", "Gallery", &["image/*"]),
+            opener("notepad", "Notepad", &["text/plain"]),
+            opener("viewer", "Viewer", &["image/png", "image/jpeg"]),
+            opener("zip", "Zip", &["application/zip"]),
+        ],
+        ..fake()
+    };
+    let mut h = harness_with(system, pbr_tz::utc(), 1);
+    open_with_menu(&mut h, "photo.jpg");
+    assert_eq!(h.app().with_titles(), ["Viewer", "Gallery", "Notepad", "Zip"]);
+    // The description of the kind is shown beside the apps that open it, and only them.
+    assert_eq!(widget(&h, "apps").1.what.value, "Viewer|JPEG picture");
+    h.key(Key::Escape);
+    // Enter opens the first exact match; with no exact one, the first `image/*`.
+    double_click_on(&mut h, "photo.jpg");
+    assert_eq!(launched(&h), [("viewer", "/Home/photo.jpg")]);
+    let system = Fake { openers: vec![opener("gallery", "Gallery", &["image/*"])], ..fake() };
+    let mut h = harness_with(system, pbr_tz::utc(), 1);
+    double_click_on(&mut h, "photo.jpg");
+    // A text file no app names goes to Notepad, as it did.
+    double_click_on(&mut h, "readme.txt");
+    assert_eq!(launched(&h), [("gallery", "/Home/photo.jpg"), ("notepad", "/Home/readme.txt")]);
 }
 
 #[test]
@@ -1002,7 +1036,7 @@ fn open_with_is_for_files_not_folders() {
 
 #[test]
 fn open_with_without_the_sandbox_managers_list_says_so() {
-    let mut h = harness_with(Fake { openers: Vec::new(), ..fake() }, 0, 1);
+    let mut h = harness_with(Fake { openers: Vec::new(), ..fake() }, pbr_tz::utc(), 1);
     open_with_menu(&mut h, "readme.txt");
     assert_eq!(dialog_text(&h).1, ["Couldn't find the apps to open it with."]);
     assert!(h.app().with_titles().is_empty());
@@ -1047,7 +1081,7 @@ fn a_right_click_on_empty_space_offers_new_file_and_new_folder() {
             },
             ..fake()
         },
-        0,
+        pbr_tz::utc(),
         1,
     );
     pick(&mut h, "a.txt");
@@ -1152,13 +1186,17 @@ fn a_change_in_a_file_is_noticed_too() {
 #[test]
 fn dates_are_shown_in_the_users_time_zone() {
     // 1_700_000_000 is 22:13 on 14 November 2023 in UTC.
-    for (offset, want) in [
-        (0, "14 Nov 2023 22:13"),
-        (120, "15 Nov 2023 00:13"),
-        (-480, "14 Nov 2023 14:13"),
-        (330, "15 Nov 2023 03:43"),
+    for (zone, want) in [
+        ("UTC", "14 Nov 2023 22:13"),
+        ("+02:00", "15 Nov 2023 00:13"),
+        ("Africa/Johannesburg", "15 Nov 2023 00:13"),
+        ("-08:00", "14 Nov 2023 14:13"),
+        ("+05:30", "15 Nov 2023 03:43"),
+        ("Asia/Kolkata", "15 Nov 2023 03:43"),
+        // In November London is on GMT, the same as UTC.
+        ("Europe/London", "14 Nov 2023 22:13"),
     ] {
-        let mut h = harness_with(fake(), offset, 1);
+        let mut h = harness_with(fake(), pbr_tz::setting(zone).unwrap(), 1);
         pick(&mut h, "Documents");
         h.key(Key::Enter);
         pick(&mut h, "letter.txt");
@@ -1166,16 +1204,31 @@ fn dates_are_shown_in_the_users_time_zone() {
     }
 }
 
+#[test]
+fn each_file_is_shown_in_the_offset_in_force_when_it_was_saved() {
+    // 1_689_000_000 is 14:40 UTC on 10 July 2023: London is on summer time, so 15:40.
+    let mut fake = fake();
+    fake.tree.add_file("/Home/Documents/summer.txt", 1, 1_689_000_000);
+    let mut h = harness_with(fake, pbr_tz::setting("Europe/London").unwrap(), 1);
+    pick(&mut h, "Documents");
+    h.key(Key::Enter);
+    pick(&mut h, "summer.txt");
+    assert_eq!(widget(&h, "files").1.what.value, "summer.txt|1 byte|10 Jul 2023 15:40");
+    // 1_700_000_000 is in November: plain GMT, the same as UTC.
+    pick(&mut h, "letter.txt");
+    assert_eq!(widget(&h, "files").1.what.value, "letter.txt|120 bytes|14 Nov 2023 22:13");
+}
+
 // ---- Starting. ----
 
 #[test]
 fn it_can_start_in_a_folder_or_at_a_file() {
-    let h = FileManager::new(fake(), 0).starting_at("/Home/Pictures");
+    let h = FileManager::new(fake(), pbr_tz::utc()).starting_at("/Home/Pictures");
     assert_eq!(h.folder(), "/Home/Pictures");
-    let h = FileManager::new(fake(), 0).starting_at("/Home/Documents/letter.txt");
+    let h = FileManager::new(fake(), pbr_tz::utc()).starting_at("/Home/Documents/letter.txt");
     assert_eq!(h.folder(), "/Home/Documents");
     assert_eq!(h.selected_name(), Some("letter.txt"));
-    let mut m = FileManager::new(fake(), 0).starting_at("/Nowhere");
+    let mut m = FileManager::new(fake(), pbr_tz::utc()).starting_at("/Nowhere");
     assert_eq!(m.folder(), "/Home");
     assert_eq!(m.problem(), Some("Not found"));
     assert!(m.take_log().iter().any(|l| l == "couldn't show /Nowhere: Not found"));
@@ -1224,7 +1277,7 @@ fn odd_names_odd_sizes_and_odd_clicks_do_not_panic() {
         .add_file("/Home/.", 1, 1);
     for (size, factor) in [((400, 220), 1), ((400, 220), 2), ((900, 700), 1), ((40, 30), 1)] {
         let mut h = Harness::with_scale(
-            FileManager::new(Fake { tree: t.clone(), ..fake() }, 840),
+            FileManager::new(Fake { tree: t.clone(), ..fake() }, pbr_tz::fixed(840).unwrap()),
             settings(),
             factor,
         );
@@ -1247,7 +1300,7 @@ fn odd_names_odd_sizes_and_odd_clicks_do_not_panic() {
 #[test]
 fn the_window_works_at_its_least_size() {
     for factor in [1, 2] {
-        let mut h = harness_with(fake(), 0, factor);
+        let mut h = harness_with(fake(), pbr_tz::utc(), factor);
         h.resize(MIN_SIZE.0, MIN_SIZE.1);
         pick(&mut h, "readme.txt");
         // Every toolbar button is within the window.
@@ -1270,11 +1323,11 @@ fn named(h: &mut Test, name: &str) {
 #[test]
 fn how_it_looks() {
     for (factor, name) in [(1, "files-1x"), (2, "files-2x")] {
-        let h = harness_with(fake(), 120, factor);
+        let h = harness_with(fake(), pbr_tz::fixed(120).unwrap(), factor);
         h.check_window_picture_in(WindowId::MAIN, &dir(), name);
     }
     // With a file picked, and the folder's own place chosen.
-    let mut h = harness_with(fake(), 120, 1);
+    let mut h = harness_with(fake(), pbr_tz::fixed(120).unwrap(), 1);
     named(&mut h, "readme.txt");
     h.check_window_picture_in(WindowId::MAIN, &dir(), "files-picked-1x");
     // The right-click menu.
@@ -1296,7 +1349,7 @@ fn how_it_looks() {
     // The smallest window, in a deep folder, at 2x.
     let mut t = tree();
     t.add_folder("/Home/Work/Projects/Rock/Docs");
-    let files = FileManager::new(Fake { tree: t, ..fake() }, 120)
+    let files = FileManager::new(Fake { tree: t, ..fake() }, pbr_tz::fixed(120).unwrap())
         .starting_at("/Home/Work/Projects/Rock/Docs");
     let mut h = Harness::with_scale(files, settings(), 2);
     h.resize(MIN_SIZE.0, MIN_SIZE.1);

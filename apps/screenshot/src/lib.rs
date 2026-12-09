@@ -19,7 +19,7 @@ use pbr_sandstone::{
 /// How long the note stays, unless the user closes it first, in milliseconds.
 pub const NOTE_MS: u64 = 5000;
 /// The kind of file the screenshot is, as an app's manifest names what it opens (`opens png`).
-pub const KIND: &str = "png";
+pub const KIND: &str = "image/png";
 /// The app preferred for opening the screenshot, when more than one opens [`KIND`].
 pub const PREFERRED: &str = "paint";
 
@@ -58,14 +58,25 @@ pub fn png(width: u32, height: u32, mut pixels: Vec<u32>) -> Option<Vec<u8>> {
 }
 
 /// The app to open a screenshot with: `list` is each app that opens files, by name, with the
-/// kinds it opens (the sandbox manager's `openers`). Paint if it is there, else the first that
-/// opens [`KIND`]; `None` if none does.
+/// media types it opens (the sandbox manager's `kinds`: `image/png`, or `image/*` for any
+/// picture). Paint if it opens [`KIND`], else the first that names it exactly, else the first
+/// that names it by `image/*`; `None` if none does.
 pub fn pick_opener(list: &[(String, Vec<String>)]) -> Option<&str> {
-    let opens = |kinds: &Vec<String>| kinds.iter().any(|k| k.eq_ignore_ascii_case(KIND));
-    let found = |name: &str| list.iter().find(|(app, kinds)| app == name && opens(kinds));
-    found(PREFERRED)
-        .or_else(|| list.iter().find(|(_, kinds)| opens(kinds)))
-        .map(|(app, _)| app.as_str())
+    // An exact name is what an app that really reads PNGs says, so it beats a wildcard.
+    let rank = |kinds: &[String]| -> Option<u8> {
+        kinds
+            .iter()
+            .filter(|k| pbr_mime::matches(k, KIND))
+            .map(|k| if k.ends_with("/*") { 1 } else { 0 })
+            .min()
+    };
+    let preferred = list.iter().find(|(app, kinds)| app == PREFERRED && rank(kinds).is_some());
+    let best = list
+        .iter()
+        .filter_map(|(app, kinds)| Some((rank(kinds)?, app)))
+        // `min_by_key` keeps the first of equal ranks, so the sandbox manager's order decides.
+        .min_by_key(|(rank, _)| *rank);
+    preferred.map(|(app, _)| app.as_str()).or_else(|| best.map(|(_, app)| app.as_str()))
 }
 
 /// What the note does when **Open** is pressed: hands the saved file to the app that shows it.

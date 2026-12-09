@@ -63,7 +63,7 @@ mod program {
         fn open(&mut self, path: &str) -> Result<(), String> {
             let sandbox = self.sandbox.as_ref().ok_or("it wasn't given the sandbox manager")?;
             let list: Vec<(String, Vec<String>)> = sandbox
-                .openers()
+                .kinds()
                 .map_err(|e| format!("{e}"))?
                 .into_iter()
                 .map(|o| (o.app, o.opens))

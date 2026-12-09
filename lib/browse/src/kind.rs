@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-//! Kinds of file, told by their names, and the icon for each.
+//! Kinds of file, told by their names (through `lib/mime`'s media types), and the icon for each.
 //!
 //! Each icon is drawn here as a *text picture*: 16 lines of 16 letters, the same way
 //! `lib/desktop/src/icons.rs` draws the desktop's icons, with the same palette. A `.` is a dot
@@ -9,8 +9,6 @@
 //! they can be read, and changed, by eye. A `const fn` ([`build`]) turns each picture into 256
 //! numbers while the library is *compiled*, so using an icon later needs no memory to be asked
 //! for and no work to be done.
-
-use crate::path;
 
 /// What sort of thing an item is, for its icon and its "Kind" column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,41 +43,38 @@ pub const ALL: [Kind; 8] = [
     Kind::Other,
 ];
 
-/// The extensions of each kind of file, in lower case.
-const TEXT: &[&str] = &[
-    "txt", "md", "log", "ini", "cfg", "conf", "csv", "json", "toml", "rs", "c", "h", "py", "sh",
-    "bat",
-];
-const PICTURE: &[&str] = &["bmp", "png", "jpg", "jpeg", "gif"];
-const MUSIC: &[&str] = &["wav", "mp3", "ogg", "flac", "mid", "midi"];
-const VIDEO: &[&str] = &["avi", "mp4", "mkv", "webm", "mov"];
-const ARCHIVE: &[&str] = &["zip", "tar", "gz", "tgz", "7z"];
-const PROGRAM: &[&str] = &["app", "elf", "drv"];
-
-/// The kind of an item from its name (case does not matter: `PHOTO.JPG` is a picture).
-/// A name that only starts with a dot (`.profile`) has no extension.
+/// The kind of an item from its name, for its icon: the icon group of its media type
+/// (`lib/mime`, note 0041), so `PHOTO.JPG` and `photo.jpeg` are both pictures. A folder is a
+/// folder whatever its name says. Listing a folder doesn't read the files in it, so only the
+/// name is looked at, not the file's first bytes.
 pub fn kind_of(name: &str, folder: bool) -> Kind {
     if folder {
         return Kind::Folder;
     }
-    let Some(ext) = path::extension(name) else {
-        return Kind::Other;
-    };
-    let is = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(ext));
-    if is(TEXT) {
-        Kind::Text
-    } else if is(PICTURE) {
-        Kind::Picture
-    } else if is(MUSIC) {
-        Kind::Music
-    } else if is(VIDEO) {
-        Kind::Video
-    } else if is(ARCHIVE) {
-        Kind::Archive
-    } else if is(PROGRAM) {
-        Kind::Program
-    } else {
-        Kind::Other
+    from_group(pbr_mime::of(name, &[]).group)
+}
+
+/// What the "Kind" column says for an item: "Folder", or the description of its media type
+/// ("PNG picture", "Text document"), by the same rule as [`kind_of`].
+pub fn description_of(name: &str, folder: bool) -> &'static str {
+    if folder {
+        return "Folder";
+    }
+    pbr_mime::of(name, &[]).description
+}
+
+/// The icon kind for a media type's group. `Group` is `lib/mime`'s own list, which has no
+/// folders, and the two match one to one.
+pub fn from_group(group: pbr_mime::Group) -> Kind {
+    use pbr_mime::Group;
+    match group {
+        Group::Text => Kind::Text,
+        Group::Picture => Kind::Picture,
+        Group::Music => Kind::Music,
+        Group::Video => Kind::Video,
+        Group::Archive => Kind::Archive,
+        Group::Program => Kind::Program,
+        Group::Other => Kind::Other,
     }
 }
 

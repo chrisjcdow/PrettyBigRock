@@ -251,7 +251,7 @@ pub enum UsersOp {
     Shutdown,
     /// `poweroff` and `reboot`.
     Power,
-    /// `settings` and `set` (and `tz`, and the time zone `time` asks for).
+    /// `settings` and `set` (and the time zone `date` asks for).
     Settings,
     /// `check`.
     Check,
@@ -289,8 +289,9 @@ pub fn users_reason(op: UsersOp, e: &CallError<UsersError>) -> Reason {
             _ => "no more users fit",
         },
         UsersError::BadSetting => {
-            "the settings are layout (a keyboard layout there is, such as us, gb or us-intl) \
-             and timezone (such as +02:00)"
+            "the settings are layout (a keyboard layout there is, such as us, gb or us-intl), \
+             timezone (a place such as Europe/London, or an offset such as +02:00; see zones) \
+             and clocks (up to four zones)"
         }
         UsersError::NotSupported => match op {
             UsersOp::Check => "only RockFS volumes can be checked (FAT32 can't be, yet)",

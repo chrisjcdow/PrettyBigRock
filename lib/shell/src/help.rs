@@ -19,8 +19,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("about", "about PrettyBigRock (also ver)"),
     ("fetch", "system summary and a picture of Table Mountain (also neofetch)"),
     ("clear", "clear the screen (also cls)"),
-    ("time", "show the date and time (also date)"),
-    ("tz [HOURS]", "show or set the clock's offset from UTC: -12 to 14, as in tz 2 or tz 5:30"),
+    ("date [ZONE]", "show the date and time, here or in a zone such as Mars/Jezero (also time)"),
+    ("zones [TEXT]", "list the time zones with TEXT in their name or note, as in zones africa"),
     ("uptime", "how long the computer has been on"),
     ("mem", "memory: installed and free"),
     ("echo TEXT...", "print text"),
@@ -48,7 +48,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("setup VOLUME NAME", "make a volume the system volume at the next start (administrators)"),
     ("whoami", "your user name"),
     ("settings", "show your settings"),
-    ("set KEY VALUE", "change a setting: layout (us, gb, us-intl) or timezone (+02:00)"),
+    (
+        "set KEY VALUE",
+        "change a setting: layout, timezone, clocks (up to four zones); none clears the last two",
+    ),
     ("users", "list the users (administrators)"),
     ("adduser NAME [admin|standard] [DISPLAY NAME...]", "add a user (administrators)"),
     ("run APP [FILE...] [-- ARGS...]", "start an app, giving it the FILEs"),
@@ -204,8 +207,8 @@ mod tests {
         let listed: alloc::vec::Vec<&str> =
             COMMANDS.iter().map(|(u, _)| u.split(' ').next().unwrap()).collect();
         for name in [
-            "help", "about", "fetch", "clear", "time", "tz", "uptime", "mem", "echo", "calc", "ls",
-            "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm", "edit",
+            "help", "about", "fetch", "clear", "date", "zones", "uptime", "mem", "echo", "calc",
+            "ls", "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm", "edit",
             "volumes", "df", "disk", "check", "format", "setup", "whoami", "settings", "set",
             "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop", "fortune",
             "shutdown", "poweroff", "reboot",

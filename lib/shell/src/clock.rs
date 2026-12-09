@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-//! The wall clock as the shell shows it: `time`, `date` and `tz`, and how long the computer has
-//! been up.
+//! The wall clock as the shell shows it: `date`, `zones`, and how long the computer has been up.
 //!
 //! The machine's clock counts seconds since 1 January 1970 in UTC. The user's `timezone`
-//! setting (note 0024, section 5) says how many minutes east of UTC they are; this module
-//! turns the two into a calendar date and a time of day, writes an offset the way 1.3 did
-//! (`2 hours`), and reads one the way a person types it (`2`, `-5`, `5:30`).
-//!
-//! The setting itself is written as `+HH:MM` (`lib/manifest`'s `timezone_minutes` reads it).
+//! setting (note 0041) names a place (`Europe/London`), a fixed offset (`+02:00`) or a clock on
+//! another world (`Mars/Jezero`); `lib/tz` turns the two into a date and a time of day, and
+//! says which abbreviation (`BST`) is in force at that moment. This module only words the
+//! result, so it is plain computation that the host's tests can run.
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-/// The earliest offset `tz` accepts, in hours east of UTC: 1.3's range.
-pub const MIN_HOURS: i32 = -12;
-/// The latest offset `tz` accepts, in hours.
-pub const MAX_HOURS: i32 = 14;
+use pbr_tz::{Day, Zone};
 
 /// A date and time of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,95 +59,111 @@ pub fn civil(seconds: u64, offset_minutes: i32) -> Civil {
     }
 }
 
-/// An offset in hours as 1.3 wrote it: `2`, `-5`, `0`; and for a zone that isn't a whole
-/// number of hours, as a decimal: `5.5`, `-3.5`, `5.75`.
-pub fn hours_text(offset_minutes: i32) -> String {
-    let sign = if offset_minutes < 0 { "-" } else { "" };
-    let minutes = offset_minutes.unsigned_abs();
-    let (hours, rest) = (minutes / 60, minutes % 60);
-    match rest {
-        0 => format!("{sign}{hours}"),
-        // 15 minutes is .25 of an hour, 30 is .5, 45 is .75; any other is shown to two places.
-        15 => format!("{sign}{hours}.25"),
-        30 => format!("{sign}{hours}.5"),
-        45 => format!("{sign}{hours}.75"),
-        _ => format!("{sign}{hours}.{:02}", rest * 100 / 60),
-    }
-}
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] =
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// The line `time` and `date` print: `2026-11-08 14:03:21 (offset 2 h)`, 1.3's.
-pub fn time_line(seconds: u64, offset_minutes: i32) -> String {
-    let c = civil(seconds, offset_minutes);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} (offset {} h)\n",
-        c.year,
-        c.month,
-        c.day,
-        c.hour,
-        c.minute,
-        c.second,
-        hours_text(offset_minutes)
-    )
-}
-
-/// What `tz` with no argument prints: 1.3's words, with the example.
-pub fn offset_line(offset_minutes: i32) -> String {
-    let unit = if offset_minutes == 60 { "hour" } else { "hours" };
-    format!("Clock offset is {} {unit}. Use e.g. 'tz 2' for SAST.\n", hours_text(offset_minutes))
-}
-
-/// What `tz 2` prints when it worked.
-pub fn offset_set_line(offset_minutes: i32) -> String {
-    let unit = if offset_minutes == 60 { "hour" } else { "hours" };
-    format!("Clock offset set to {} {unit}.\n", hours_text(offset_minutes))
-}
-
-/// The offset as the `timezone` setting holds it: `+02:00`, `-03:30`.
-pub fn setting_value(offset_minutes: i32) -> String {
-    let sign = if offset_minutes < 0 { '-' } else { '+' };
-    let minutes = offset_minutes.unsigned_abs();
-    format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
-}
-
-/// Why a typed offset isn't one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OffsetError {
-    /// Not hours (and perhaps minutes) as digits.
-    NotAnOffset,
-    /// Well formed, but not from -12 to 14 hours.
-    OutOfRange,
-}
-
-/// Reads an offset as a person types it, as minutes east of UTC: whole hours with an optional
-/// sign (`2`, `+2`, `-5`), or hours and minutes (`5:30`, `-03:30`). From -12 hours to +14.
-pub fn parse_offset(text: &str) -> Result<i32, OffsetError> {
-    let (sign, rest) = match text.as_bytes().first() {
-        Some(b'-') => (-1, &text[1..]),
-        Some(b'+') => (1, &text[1..]),
-        _ => (1, text),
+/// The line `date` prints for `utc_seconds` on `zone`: `Tue 8 Dec 2026 10:52:36 SAST`, with the
+/// zone's abbreviation (`BST`, `UTC`, or `+02:00` for a fixed offset). On Mars the day is a
+/// sol: `Sol 54366 11:39:57 LMST` (note 0041, section 5). It has no line end.
+pub fn date_line(zone: &Zone, utc_seconds: i64) -> String {
+    let t = pbr_tz::local(zone, utc_seconds);
+    // `Day` is `non_exhaustive`: other worlds' calendars may be added, so a day this code
+    // doesn't know is shown by the zone's name alone rather than guessed at.
+    let day = match t.day {
+        Day::Date { year, month, day, weekday } => format!(
+            "{} {day} {} {year}",
+            WEEKDAYS[usize::from(weekday) % 7],
+            MONTHS[usize::from(month.max(1) - 1) % 12]
+        ),
+        Day::Sol(sol) => format!("Sol {sol}"),
+        _ => String::new(),
     };
-    let digits = |s: &str, most: usize| {
-        (!s.is_empty() && s.len() <= most && s.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| s.parse::<i32>().ok())
-            .flatten()
+    format!("{day} {:02}:{:02}:{:02} {}", t.hour, t.minute, t.second, t.local.abbreviation)
+        .trim_start()
+        .into()
+}
+
+/// What `date` prints: the time in the zone named by `asked` if one was typed, else in the
+/// user's own (`setting`, the `timezone` setting's value; UTC if absent or unreadable). An
+/// unknown name gives the message to show instead.
+pub fn date_text(
+    asked: Option<&str>,
+    setting: Option<&str>,
+    utc_seconds: i64,
+) -> Result<String, String> {
+    let zone = match asked {
+        Some(name) => pbr_tz::setting(name).ok_or_else(|| {
+            format!("I don't know the zone \"{name}\". 'zones TEXT' lists the ones there are.")
+        })?,
+        None => setting.and_then(pbr_tz::setting).unwrap_or_else(pbr_tz::utc),
     };
-    let (hours, minutes) = match rest.split_once(':') {
-        Some((h, m)) => {
-            // Two digits for the minutes, so `5:3` isn't taken to mean 5:03.
-            let minutes = digits(m, 2)
-                .filter(|minutes| m.len() == 2 && *minutes < 60)
-                .ok_or(OffsetError::NotAnOffset)?;
-            (digits(h, 2).ok_or(OffsetError::NotAnOffset)?, minutes)
+    Ok(date_line(&zone, utc_seconds) + "\n")
+}
+
+/// What `zones` says with nothing after it: the regions to search, and how.
+fn zone_regions() -> String {
+    let mut regions: Vec<&str> = Vec::new();
+    for info in pbr_tz::zones() {
+        let region = info.name.split('/').next().unwrap_or(info.name);
+        if !regions.contains(&region) {
+            regions.push(region);
         }
-        None => (digits(rest, 2).ok_or(OffsetError::NotAnOffset)?, 0),
-    };
-    let total = sign * (hours * 60 + minutes);
-    if (MIN_HOURS * 60..=MAX_HOURS * 60).contains(&total) {
-        Ok(total)
-    } else {
-        Err(OffsetError::OutOfRange)
     }
+    let mut out = String::from("Regions: ");
+    for r in &regions {
+        out.push_str(r);
+        out.push_str(", ");
+    }
+    out.push_str(
+        "Mars, UTC.\nType zones TEXT to list the places whose name or note has TEXT in it, \
+                  as in zones africa, zones london or zones mars.\n",
+    );
+    out.push_str(FIXED_OFFSET_NOTE);
+    out
 }
+
+/// The last line of every `zones` answer.
+const FIXED_OFFSET_NOTE: &str =
+    "A fixed offset such as 'set timezone +02:00' can be used instead, without summer time.\n";
+
+/// What `zones TEXT` prints: the places (Earth's, then Mars's, then UTC) whose name or comment
+/// has `text` in it, ignoring capitals, one to a line with the comment, and then a line about
+/// fixed offsets. With no text, the regions and how to search (see [`zone_regions`]).
+pub fn zones_text(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return zone_regions();
+    }
+    let want = text.to_lowercase();
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    let all = pbr_tz::zones().map(|z| (z.name, z.comment));
+    let mars = pbr_tz::worlds().map(|w| (w.name, w.comment));
+    for (name, comment) in all.chain(mars).chain([("UTC", "Coordinated Universal Time")]) {
+        if name.to_lowercase().contains(&want) || comment.to_lowercase().contains(&want) {
+            found.push((name, comment));
+        }
+    }
+    let width = found.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0);
+    let mut out = String::new();
+    for (name, comment) in &found {
+        out.push_str(name);
+        if !comment.is_empty() {
+            out.extend(core::iter::repeat_n(' ', width - name.chars().count() + 2));
+            out.push_str(comment);
+        }
+        out.push('\n');
+    }
+    if found.is_empty() {
+        out.push_str(&format!("No zone has \"{text}\" in its name or note.\n"));
+    }
+    out.push_str(FIXED_OFFSET_NOTE);
+    out
+}
+
+/// What `tz` says now that it has gone (note 0041).
+pub const TZ_GONE: &str = "tz is gone: use 'set timezone NAME' (a place such as Europe/London, \
+or an offset such as +02:00) and 'zones TEXT' to find a place.\n";
 
 /// What `uptime` prints, from the seconds since the computer started: 1.3's `Up 1 h 2 min 3 s`.
 pub fn uptime_line(seconds: u64) -> String {
@@ -192,71 +204,54 @@ mod tests {
     }
 
     #[test]
-    fn the_time_line_is_1_3s_with_the_offset() {
-        assert_eq!(time_line(1_794_146_601, 0), "2026-11-08 14:03:21 (offset 0 h)\n");
-        assert_eq!(time_line(1_794_146_601, 120), "2026-11-08 16:03:21 (offset 2 h)\n");
-        assert_eq!(time_line(1_794_146_601, -300), "2026-11-08 09:03:21 (offset -5 h)\n");
-        assert_eq!(time_line(1_794_146_601, 330), "2026-11-08 19:33:21 (offset 5.5 h)\n");
+    fn date_shows_the_zones_abbreviation() {
+        // Tue 8 Dec 2026, 08:52:36 UTC.
+        let t = 1_796_719_956;
+        let at = |name| date_text(Some(name), None, t).unwrap();
+        assert_eq!(at("Africa/Johannesburg"), "Tue 8 Dec 2026 10:52:36 SAST\n");
+        assert_eq!(at("Europe/London"), "Tue 8 Dec 2026 08:52:36 GMT\n");
+        assert_eq!(at("+02:00"), "Tue 8 Dec 2026 10:52:36 +02:00\n");
+        assert_eq!(at("UTC"), "Tue 8 Dec 2026 08:52:36 UTC\n");
+        assert_eq!(at("Asia/Calcutta"), "Tue 8 Dec 2026 14:22:36 IST\n");
+        // In July, London is on summer time.
+        assert_eq!(
+            date_text(Some("Europe/London"), None, 1_783_000_000).unwrap(),
+            "Thu 2 Jul 2026 14:46:40 BST\n"
+        );
+        assert_eq!(at("Mars/Coordinated"), "Sol 54366 06:30:09 MTC\n");
+        assert_eq!(at("Mars/Jezero"), "Sol 54366 11:39:57 LMST\n");
     }
 
     #[test]
-    fn offsets_in_hours() {
-        for (minutes, want) in [
-            (0, "0"),
-            (120, "2"),
-            (-300, "-5"),
-            (330, "5.5"),
-            (-210, "-3.5"),
-            (345, "5.75"),
-            (-45, "-0.75"),
-            (15, "0.25"),
-            (10, "0.16"),
-            (-30, "-0.5"),
-        ] {
-            assert_eq!(hours_text(minutes), want, "{minutes}");
-        }
-        assert_eq!(offset_line(120), "Clock offset is 2 hours. Use e.g. 'tz 2' for SAST.\n");
-        assert_eq!(offset_line(60), "Clock offset is 1 hour. Use e.g. 'tz 2' for SAST.\n");
-        assert_eq!(offset_set_line(-300), "Clock offset set to -5 hours.\n");
-        assert_eq!(offset_set_line(0), "Clock offset set to 0 hours.\n");
+    fn date_without_a_zone_uses_the_setting_or_utc() {
+        let t = 1_796_719_956;
+        assert_eq!(
+            date_text(None, Some("Africa/Johannesburg"), t).unwrap(),
+            "Tue 8 Dec 2026 10:52:36 SAST\n"
+        );
+        assert_eq!(date_text(None, None, t).unwrap(), "Tue 8 Dec 2026 08:52:36 UTC\n");
+        assert_eq!(date_text(None, Some("nonsense"), t).unwrap(), "Tue 8 Dec 2026 08:52:36 UTC\n");
+        let e = date_text(Some("Nowhere/Land"), None, t).unwrap_err();
+        assert!(e.contains("don't know the zone \"Nowhere/Land\""), "{e}");
     }
 
     #[test]
-    fn the_setting_is_written_as_plus_or_minus_hh_mm() {
-        for (minutes, want) in
-            [(0, "+00:00"), (120, "+02:00"), (-300, "-05:00"), (330, "+05:30"), (-210, "-03:30")]
-        {
-            assert_eq!(setting_value(minutes), want);
-            // And the setting's reader agrees with what is written.
-            assert_eq!(pbr_manifest::settings::timezone_minutes(want), Some(minutes));
-        }
-    }
-
-    #[test]
-    fn typed_offsets() {
-        for (text, want) in [
-            ("0", 0),
-            ("2", 120),
-            ("+2", 120),
-            ("-5", -300),
-            ("14", 14 * 60),
-            ("-12", -12 * 60),
-            ("5:30", 330),
-            ("-03:30", -210),
-            ("+05:45", 345),
-            ("00", 0),
-        ] {
-            assert_eq!(parse_offset(text), Ok(want), "{text:?}");
-        }
-        for text in ["15", "-13", "99", "14:01", "-12:30", "+20:00"] {
-            assert_eq!(parse_offset(text), Err(OffsetError::OutOfRange), "{text:?}");
-        }
-        for text in [
-            "", "+", "-", "x", "2h", "1.5", "5:", ":30", "5:3", "5:60", "5:300", "100", "--2",
-            "2 ", "²",
-        ] {
-            assert_eq!(parse_offset(text), Err(OffsetError::NotAnOffset), "{text:?}");
-        }
+    fn zones_lists_by_name_or_comment_and_ends_with_the_offset_line() {
+        let z = zones_text("johannesburg");
+        assert!(z.starts_with("Africa/Johannesburg\n"), "{z}");
+        assert!(z.ends_with(FIXED_OFFSET_NOTE));
+        // Case doesn't matter; the comment is searched too.
+        assert!(zones_text("LONDON").contains("Europe/London"));
+        assert!(zones_text("perseverance").contains("Mars/Jezero"));
+        let mars = zones_text("mars");
+        assert!(mars.contains("Mars/Jezero  ") && mars.contains("Mars/Gale"), "{mars}");
+        assert!(zones_text("utc").lines().any(|l| l.starts_with("UTC  ")));
+        assert_eq!(zones_text("zzzz").lines().count(), 2);
+        assert!(zones_text("zzzz").starts_with("No zone has \"zzzz\""));
+        // With no text, the regions and how to search.
+        let none = zones_text("  ");
+        assert!(none.starts_with("Regions: Africa, America"), "{none}");
+        assert!(none.contains("Mars, UTC.") && none.ends_with(FIXED_OFFSET_NOTE), "{none}");
     }
 
     #[test]

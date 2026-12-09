@@ -15,6 +15,7 @@ pbr-filetree = { path = "../filetree" }
 pbr-granite = { path = "../granite" }
 pbr-interfaces = { path = "../interfaces" }
 pbr-manifest = { path = "../manifest" }
+pbr-tz = { path = "../tz" }
 
 # The shell itself (`program`), which talks to the real services, is built only for
 # PrettyBigRock; on the host only its parts that are plain computation are.

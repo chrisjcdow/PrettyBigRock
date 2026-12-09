@@ -376,7 +376,10 @@ mod program {
                     start: start_of(w.start),
                     filters: w.filters,
                     last,
-                    offset_minutes: 0,
+                    // The picker isn't given `pbr.users` (the sandbox manager keeps it from
+                    // the picker, which no app can imitate), so it can't read the `timezone`
+                    // setting: times show in UTC until it is told the zone some other way.
+                    zone: pbr_tz::utc(),
                 };
                 // The tree is lent to the window while it is open (`mem::replace` swaps an
                 // empty one in), and taken back when it closes.

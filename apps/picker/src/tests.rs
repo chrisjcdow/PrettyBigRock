@@ -44,7 +44,7 @@ fn request(ask: Ask) -> Request {
         start: Start::Place(PlaceKind::Documents),
         filters: vec![Filter::new("Text", "txt md")],
         last: None,
-        offset_minutes: 120,
+        zone: pbr_tz::fixed(120).unwrap(),
     }
 }
 

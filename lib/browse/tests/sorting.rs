@@ -108,7 +108,7 @@ fn by_modified() {
 }
 
 #[test]
-fn by_kind_uses_the_title_then_the_name() {
+fn by_kind_uses_the_description_then_the_name() {
     let items = vec![
         file("x.zip", 0, 0),
         file("b.png", 0, 0),
@@ -118,14 +118,14 @@ fn by_kind_uses_the_title_then_the_name() {
         file("q.unknown", 0, 0),
         folder("f"),
     ];
-    // Titles: Archive, File, Music, Picture, Text document.
+    // Descriptions (lib/mime): File, MP3 audio, PNG picture, Plain text, ZIP archive.
     assert_eq!(
         names(&sorted(items.clone(), SortBy::Kind, true)),
-        ["f", "x.zip", "q.unknown", "m.mp3", "a.png", "b.png", "n.txt"]
+        ["f", "q.unknown", "m.mp3", "a.png", "b.png", "n.txt", "x.zip"]
     );
     assert_eq!(
         names(&sorted(items, SortBy::Kind, false)),
-        ["f", "n.txt", "b.png", "a.png", "m.mp3", "q.unknown", "x.zip"]
+        ["f", "x.zip", "n.txt", "b.png", "a.png", "m.mp3", "q.unknown"]
     );
 }
 

@@ -70,7 +70,12 @@ fn nothing_panics() {
         let _ = with_all(&[filter, Filter::new(&b, &a)]);
         let _ = places(true, &[&a, &b]);
         let _ = size(rng.next() >> (rng.next() % 64));
-        let _ = date(rng.next() >> (rng.next() % 64), rng.next() as i32);
+        let _ = date(
+            rng.next() >> (rng.next() % 64),
+            &pbr_tz::fixed(rng.next() as i32 % 900).unwrap_or_else(pbr_tz::utc),
+        );
+        let _ =
+            date(rng.next() >> (rng.next() % 64), &pbr_tz::setting(&a).unwrap_or_else(pbr_tz::utc));
 
         tree.add_folder(&a);
         tree.add_file(&b, rng.next(), rng.next());

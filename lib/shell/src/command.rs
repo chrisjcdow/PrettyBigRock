@@ -18,7 +18,6 @@
 //! - sizes the services limit (names, labels, arguments) are checked here, because the services
 //!   would only refuse an over-long one as "malformed", which tells the user nothing.
 
-use crate::clock;
 use crate::help;
 use crate::words::{self, WordsError};
 use alloc::format;
@@ -152,7 +151,8 @@ pub enum Command {
     Set {
         /// The setting's name (`layout`, `timezone`).
         key: String,
-        /// What to set it to.
+        /// What to set it to. Empty clears the setting back to its default (`set clocks` with
+        /// nothing after it, for the settings that can be cleared).
         value: String,
     },
     /// `users`
@@ -196,11 +196,13 @@ pub enum Command {
     Reboot,
     /// `potato`
     Potato,
-    /// `time` (and `date`): the wall clock in the user's time zone.
-    Time,
-    /// `tz [HOURS]`: show the time zone's offset, or set it. The offset is in minutes east of
-    /// UTC.
-    Tz(Option<i32>),
+    /// `date [ZONE]` (and `time`): the wall clock in the user's time zone, or in ZONE (any name
+    /// the `timezone` setting takes; whether it is one is checked when it runs).
+    Date(Option<String>),
+    /// `zones [TEXT]`: the time zones whose name or note has TEXT in it.
+    Zones(String),
+    /// `tz`, which is gone: it says what to use instead (note 0041).
+    Tz,
     /// `uptime`
     Uptime,
     /// `mem`
@@ -263,8 +265,9 @@ impl Command {
             Command::PowerOff => "poweroff",
             Command::Reboot => "reboot",
             Command::Potato => "potato",
-            Command::Time => "time",
-            Command::Tz(_) => "tz",
+            Command::Date(_) => "date",
+            Command::Zones(_) => "zones",
+            Command::Tz => "tz",
             Command::Uptime => "uptime",
             Command::Mem => "mem",
             Command::Fetch => "fetch",
@@ -291,11 +294,6 @@ pub enum Problem {
     NotANumber {
         /// What the number is (`VOLUME`).
         what: &'static str,
-        /// What was typed.
-        text: String,
-    },
-    /// An offset from UTC that isn't from -12 to 14 hours (or isn't hours at all).
-    BadOffset {
         /// What was typed.
         text: String,
     },
@@ -347,13 +345,6 @@ impl fmt::Display for ParseError {
                     Problem::NotANumber { what, text } => {
                         write!(f, "{what} must be a number, not \"{}\"", shorten(text))?;
                     }
-                    Problem::BadOffset { text } => write!(
-                        f,
-                        "the offset must be hours from {} to {}, such as 2, -5 or 5:30, not \"{}\"",
-                        clock::MIN_HOURS,
-                        clock::MAX_HOURS,
-                        shorten(text)
-                    )?,
                     Problem::TooLong { what, max } => {
                         write!(f, "{what} is too long ({max} bytes at most)")?;
                     }
@@ -397,7 +388,7 @@ pub fn alias(name: &str) -> &str {
         "ver" => "about",
         "neofetch" => "fetch",
         "cls" => "clear",
-        "date" => "time",
+        "time" => "date",
         "dir" => "ls",
         "type" => "cat",
         "md" => "mkdir",
@@ -428,25 +419,22 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
         "poweroff" => no_arguments("poweroff", args, Command::PowerOff)?,
         "reboot" => no_arguments("reboot", args, Command::Reboot)?,
         "potato" => no_arguments("potato", args, Command::Potato)?,
-        "time" => no_arguments("time", args, Command::Time)?,
         "uptime" => no_arguments("uptime", args, Command::Uptime)?,
         "mem" => no_arguments("mem", args, Command::Mem)?,
         "fetch" => no_arguments("fetch", args, Command::Fetch)?,
         "disk" => no_arguments("disk", args, Command::Disk)?,
         "fortune" => no_arguments("fortune", args, Command::Fortune)?,
-        "tz" => {
-            // No options here: `-5` is an offset, not an option.
+        // `tz` took hours; it is gone, and whatever follows it, it says what to use now.
+        "tz" => Command::Tz,
+        "date" => {
+            // No options here either: a zone's name never starts with `-`.
             let operands: Vec<&str> = args.iter().map(String::as_str).collect();
-            let offset = match at_most_one("tz", &operands)? {
-                None => None,
-                // Not hours at all and hours out of range are told alike: the message says
-                // what an offset is.
-                Some(text) => Some(
-                    clock::parse_offset(text)
-                        .map_err(|_| bad("tz", Problem::BadOffset { text: text.into() }))?,
-                ),
-            };
-            Command::Tz(offset)
+            let zone = at_most_one("date", &operands)?;
+            Command::Date(zone.map(|z| limited("date", "ZONE", z, MAX_SETTING_VALUE)).transpose()?)
+        }
+        "zones" => {
+            let text = args.join(" ");
+            Command::Zones(limited("zones", "TEXT", &text, MAX_SETTING_VALUE)?)
         }
         // Like `echo`, the rest of the line is the sum, so `calc -3+5` and `calc 2 + 3` work.
         "calc" => {
@@ -522,11 +510,31 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
             }
         }
         "set" => {
-            let (_, operands) = scan("set", args, "")?;
-            let [key, value] = fixed("set", &operands, ["KEY", "VALUE"])?;
+            // Not `scan`: a value such as `-05:00` begins with `-` and is no option. Only the
+            // key could be one.
+            let Some((key, values)) = args.split_first() else {
+                return Err(bad("set", Problem::Missing("KEY")));
+            };
+            if is_option(key) {
+                return Err(bad("set", Problem::UnknownOption(key.clone())));
+            }
+            // `clocks` takes up to four zones, each a word; the others take one. The
+            // settings that have a default may be given nothing, which clears them (the
+            // users service takes an empty value to mean that).
+            let value = match (key.as_str(), values) {
+                ("timezone" | "clocks" | "wallpaper", []) => String::new(),
+                (_, []) => return Err(bad("set", Problem::Missing("VALUE"))),
+                ("clocks", _) => values.join(" "),
+                (_, [one]) => one.clone(),
+                (_, [_, extra, ..]) => return Err(bad("set", Problem::Extra(extra.clone()))),
+            };
             Command::Set {
                 key: limited("set", "KEY", key, MAX_SETTING_KEY)?,
-                value: limited("set", "VALUE", value, MAX_SETTING_VALUE)?,
+                value: if value.is_empty() {
+                    value
+                } else {
+                    limited("set", "VALUE", &value, MAX_SETTING_VALUE)?
+                },
             }
         }
         "adduser" => add_user(args)?,
@@ -1009,39 +1017,52 @@ mod tests {
 
     #[test]
     fn the_commands_1_3_added_to_m5s() {
-        assert_eq!(ok("time"), Command::Time);
+        assert_eq!(ok("time"), Command::Date(None));
         assert_eq!(ok("uptime"), Command::Uptime);
         assert_eq!(ok("mem"), Command::Mem);
         assert_eq!(ok("fetch"), Command::Fetch);
         assert_eq!(ok("disk"), Command::Disk);
         assert_eq!(ok("fortune"), Command::Fortune);
-        for no_args in ["time", "uptime", "mem", "fetch", "disk", "fortune"] {
+        for no_args in ["uptime", "mem", "fetch", "disk", "fortune"] {
             assert!(err(&format!("{no_args} x")).contains("too many arguments"), "{no_args}");
             assert!(err(&format!("{no_args} -x")).contains("unknown option -x"), "{no_args}");
         }
     }
 
     #[test]
-    fn tz_shows_or_sets_the_offset_in_minutes() {
-        assert_eq!(ok("tz"), Command::Tz(None));
-        assert_eq!(ok("tz 2"), Command::Tz(Some(120)));
-        assert_eq!(ok("tz -5"), Command::Tz(Some(-300)));
-        assert_eq!(ok("tz +14"), Command::Tz(Some(840)));
-        assert_eq!(ok("tz -12"), Command::Tz(Some(-720)));
-        assert_eq!(ok("tz 5:30"), Command::Tz(Some(330)));
-        assert_eq!(ok("tz 0"), Command::Tz(Some(0)));
-        // 1.3's range and what is said outside it.
+    fn date_takes_a_zone_and_zones_a_search() {
+        assert_eq!(ok("date"), Command::Date(None));
+        assert_eq!(ok("time"), Command::Date(None));
+        assert_eq!(ok("date Europe/London"), Command::Date(Some(s("Europe/London"))));
+        assert_eq!(ok("date -05:00"), Command::Date(Some(s("-05:00"))));
+        assert!(err("date a b").contains("too many arguments"));
+        assert_eq!(ok("zones"), Command::Zones(s("")));
+        assert_eq!(ok("zones mars"), Command::Zones(s("mars")));
+        assert_eq!(ok("zones new york"), Command::Zones(s("new york")));
+        assert!(err(&format!("zones {}", "a".repeat(200))).contains("TEXT is too long"));
+    }
+
+    #[test]
+    fn tz_is_gone_whatever_follows_it() {
+        for line in ["tz", "tz 2", "tz -5", "tz 1 2", "tz --"] {
+            assert_eq!(ok(line), Command::Tz, "{line}");
+        }
+    }
+
+    #[test]
+    fn set_takes_clocks_as_a_list_and_clears_what_has_a_default() {
+        let set = |k: &str, v: &str| Command::Set { key: s(k), value: s(v) };
         assert_eq!(
-            err("tz 15"),
-            "tz: the offset must be hours from -12 to 14, such as 2, -5 or 5:30, not \"15\". \
-             Usage: tz [HOURS]"
+            ok("set clocks Europe/London Mars/Jezero"),
+            set("clocks", "Europe/London Mars/Jezero")
         );
-        assert!(err("tz -13").contains("from -12 to 14"));
-        assert!(err("tz two").contains("not \"two\""));
-        assert!(err("tz 1 2").contains("too many arguments"));
-        // `-5` is an offset here, not an option.
-        assert!(err("tz -x").contains("not \"-x\""));
-        assert!(err("tz --").contains("not \"--\""));
+        assert_eq!(ok("set timezone -05:00"), set("timezone", "-05:00"));
+        assert_eq!(ok("set timezone Europe/London"), set("timezone", "Europe/London"));
+        assert_eq!(ok("set clocks"), set("clocks", ""));
+        assert_eq!(ok("set timezone"), set("timezone", ""));
+        assert_eq!(ok("set wallpaper"), set("wallpaper", ""));
+        assert!(err("set timezone a b").contains("too many"));
+        assert!(err("set -x y").contains("unknown option -x"));
     }
 
     #[test]
@@ -1088,7 +1109,7 @@ mod tests {
             ("ver", "ver", Command::About),
             ("neofetch", "neofetch", Command::Fetch),
             ("cls", "cls", Command::Clear),
-            ("date", "date", Command::Time),
+            ("time", "time", Command::Date(None)),
             ("dir", "dir", Command::Ls { all: false, path: None }),
             ("dir", "dir /Home", Command::Ls { all: false, path: Some(s("/Home")) }),
             ("type", "type a.txt", Command::Cat(s("a.txt"))),
@@ -1124,8 +1145,7 @@ mod tests {
             "about",
             "fetch",
             "clear",
-            "time",
-            "tz",
+            "date",
             "uptime",
             "mem",
             "echo x",
@@ -1172,6 +1192,7 @@ mod tests {
             assert!(line.starts_with(name), "{line} is the command {name}");
         }
         assert_eq!(ok("potato").name(), "potato");
+        assert_eq!(ok("tz").name(), "tz");
     }
 
     #[test]

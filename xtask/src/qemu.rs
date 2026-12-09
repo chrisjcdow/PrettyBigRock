@@ -1064,15 +1064,19 @@ const SHELL_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     // `SHELL_KEYS`, which only type this on that layout. After `set layout gb` the guest
     // crashes its input service (`SHELL_WAITS`): the line after it also shows that the
     // console found the new one and that the new one was told the layout.
-    ("settings", &["layout us", "timezone +00:00"], &[]),
+    ("settings", &["layout us", "timezone UTC"], &[]),
     ("set layout klingon", &["set: the settings are layout"], &[]),
     ("set layout gb", &[], &["set:"]),
     ("echo £@€é¬\\|#~", &["£@€é¬\\|#~"], &[]),
     ("set layout us-intl", &[], &["set:"]),
     ("echo êëôûïñ€^x¿", &["êëôûïñ€^x¿"], &[]),
-    ("set timezone +02:00", &[], &["set:"]),
+    // Time zones by place, and other worlds' clocks (note 0041).
+    ("set timezone Europe/London", &[], &["set:"]),
+    ("set timezone Nowhere/Land", &["set:"], &[]),
     ("set layout us", &[], &["set:"]),
-    ("settings", &["layout us", "timezone +02:00"], &["gb", "intl"]),
+    ("settings", &["layout us", "timezone Europe/London"], &["gb", "intl"]),
+    ("date Mars/Jezero", &["Sol ", " LMST"], &[]),
+    ("zones london", &["Europe/London"], &[]),
     ("shutdown", &["It's now safe to turn off your computer."], &[]),
 ];
 

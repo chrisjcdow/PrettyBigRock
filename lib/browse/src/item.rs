@@ -3,7 +3,7 @@
 
 //! One entry of a folder, and putting entries in order.
 
-use crate::kind::kind_of;
+use crate::kind::description_of;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -124,7 +124,7 @@ fn compare(a: &Item, b: &Item, how: Sort) -> Ordering {
             SortBy::Name => Ordering::Equal,
             SortBy::Size => a.size.cmp(&b.size),
             SortBy::Modified => a.modified.cmp(&b.modified),
-            SortBy::Kind => kind_of(&a.name, false).title().cmp(kind_of(&b.name, false).title()),
+            SortBy::Kind => description_of(&a.name, false).cmp(description_of(&b.name, false)),
         }
     };
     let order = column.then_with(|| by_name(a, b));

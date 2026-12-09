@@ -287,8 +287,9 @@ impl<C: Console> Shell<C> {
             Command::Echo(text) => self.say(&format!("{text}\n")),
             Command::Potato => self.say(&help::potato()),
             Command::Fortune => self.say(&help::fortune(time::now())),
-            Command::Time => self.show_plain(name, self.time()),
-            Command::Tz(offset) => self.show_plain(name, self.tz(offset)),
+            Command::Date(zone) => self.show_plain(name, self.date(zone.as_deref())),
+            Command::Zones(text) => self.say(&clock::zones_text(&text)),
+            Command::Tz => self.say(clock::TZ_GONE),
             Command::Uptime => self.say(&clock::uptime_line(time::now() / 1_000_000_000)),
             Command::Mem => self.show_plain(name, self.mem()),
             Command::Fetch => self.say(&self.fetch()),
@@ -379,33 +380,20 @@ impl<C: Console> Shell<C> {
 
     // ---- Time, memory, disks (pbr.sysinfo, and the time zone from pbr.users) ----
 
-    /// The user's time zone, in minutes east of UTC: the `timezone` setting (+00:00 if there is
-    /// none).
-    fn timezone(&self) -> Result<i32, Reason> {
-        let list =
-            self.users_service()?.settings().map_err(|e| users_reason(UsersOp::Settings, &e))?;
-        let value = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE);
-        Ok(value.and_then(|s| pbr_manifest::settings::timezone_minutes(&s.value)).unwrap_or(0))
+    /// The `timezone` setting as written (a place or an offset), if the settings can be had
+    /// and it is set.
+    fn timezone(&self) -> Option<String> {
+        let list = self.users_service().ok()?.settings().ok()?;
+        list.into_iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE).map(|s| s.value)
     }
 
-    /// `time` and `date`: the wall clock in the user's time zone. If the settings can't be
-    /// had, the time is shown as UTC, and says so (`offset 0 h`).
-    fn time(&self) -> Result<String, Reason> {
+    /// `date [ZONE]`: the wall clock in ZONE, or in the user's time zone. If the settings
+    /// can't be had, the time is shown as UTC, and says so (`UTC`).
+    fn date(&self, zone: Option<&str>) -> Result<String, Reason> {
         let now = time::wall_now()
             .ok_or_else(|| Reason::text("this computer didn't say what time it is"))?;
-        Ok(clock::time_line(now / 1_000_000_000, self.timezone().unwrap_or(0)))
-    }
-
-    /// `tz [HOURS]`: shows the offset, or sets the `timezone` setting (the users service
-    /// checks it, saves it and applies it, so the taskbar's clock follows).
-    fn tz(&self, offset: Option<i32>) -> Result<String, Reason> {
-        let Some(minutes) = offset else {
-            return Ok(clock::offset_line(self.timezone()?));
-        };
-        self.users_service()?
-            .set(pbr_manifest::settings::TIMEZONE, &clock::setting_value(minutes))
-            .map_err(|e| users_reason(UsersOp::Settings, &e))?;
-        Ok(clock::offset_set_line(minutes))
+        let seconds = i64::try_from(now / 1_000_000_000).unwrap_or(i64::MAX);
+        clock::date_text(zone, self.timezone().as_deref(), seconds).map_err(Reason::text)
     }
 
     /// `mem`.

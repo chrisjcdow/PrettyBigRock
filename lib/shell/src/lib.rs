@@ -19,7 +19,7 @@
 //! - [`apps`]: which app a command means, and the sandbox manager's limits on paths;
 //! - [`reason`]: errors in plain English, for every service the shell talks to;
 //! - [`format`]: sizes, times, listings, tables and prompts;
-//! - [`clock`]: the wall clock in the user's time zone, `tz`, and uptime;
+//! - [`clock`]: the wall clock in the user's time zone (`date`), `zones`, and uptime;
 //! - [`facts`]: what `mem`, `fetch`, `disk` and `check` print from system information;
 //! - [`console`]: the trait ([`Console`]) a terminal implements for the shell to talk to;
 //! - `program` (built only for PrettyBigRock): the shell itself, [`program::Shell`], which runs

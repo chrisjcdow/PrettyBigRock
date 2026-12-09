@@ -6,6 +6,8 @@
 use alloc::format;
 use alloc::string::String;
 
+use pbr_tz::{Day, Zone};
+
 /// The names of the months, in order.
 const MONTHS: [&str; 12] =
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -49,19 +51,30 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// A date and time as people read them: `14 Nov 2026 21:09`, in the user's time zone, which is
-/// `offset_minutes` east of UTC (so `120` for South Africa; real zones are -720 to 840, and
-/// anything else is held to that). `0` seconds means "no date" and gives an empty string. The
-/// day has no leading zero.
-pub fn date(seconds: u64, offset_minutes: i32) -> String {
+/// A date and time as people read them: `14 Nov 2026 21:09`, in the user's time zone `zone`
+/// (note 0041). The offset used is the one in force *at that moment*, so a file saved in July
+/// in London shows British Summer Time and one saved in December shows GMT, whatever the zone
+/// says today. On a zone on Mars the day is a sol: `Sol 54366 11:39`, as `pbr_tz::local` has it.
+/// `0` seconds means "no date" and gives an empty string. The day has no leading zero.
+pub fn date(seconds: u64, zone: &Zone) -> String {
     if seconds == 0 {
         return String::new();
     }
+    // A moment beyond what an `i64` holds is cut down rather than overflow.
     let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
-    let offset = i64::from(offset_minutes.clamp(-720, 840)) * 60;
-    let (year, month, day, hour, minute) = date_parts(seconds.saturating_add(offset));
-    let month_name = MONTHS.get((month as usize).wrapping_sub(1)).copied().unwrap_or("???");
-    format!("{day} {month_name} {year} {hour:02}:{minute:02}")
+    let t = pbr_tz::local(zone, seconds);
+    let (hour, minute) = (t.hour, t.minute);
+    // `Day` is `non_exhaustive` (other worlds may have calendars of their own), so a day this
+    // code doesn't know shows only the time of day.
+    match t.day {
+        Day::Date { year, month, day, .. } => {
+            let month_name =
+                MONTHS.get(usize::from(month).wrapping_sub(1)).copied().unwrap_or("???");
+            format!("{day} {month_name} {year} {hour:02}:{minute:02}")
+        }
+        Day::Sol(sol) => format!("Sol {sol} {hour:02}:{minute:02}"),
+        _ => format!("{hour:02}:{minute:02}"),
+    }
 }
 
 /// Seconds since 1 January 1970 (UTC) as `(year, month 1 to 12, day, hour, minute)`, also for

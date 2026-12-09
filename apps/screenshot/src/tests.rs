@@ -152,11 +152,26 @@ fn app_with(kinds: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
 
 #[test]
 fn paint_is_preferred_and_an_app_must_open_png() {
-    let list = app_with(&[("notepad", &["txt"]), ("viewer", &["png"]), ("paint", &["png", "bmp"])]);
+    let list = app_with(&[
+        ("notepad", &["text/plain"]),
+        ("viewer", &["image/png"]),
+        ("paint", &["image/png", "image/bmp"]),
+    ]);
     assert_eq!(pick_opener(&list), Some("paint"));
-    let list = app_with(&[("notepad", &["txt"]), ("viewer", &["PNG"])]);
+    // Paint by `image/*` still counts; so does a different case.
+    let list = app_with(&[("viewer", &["image/png"]), ("paint", &["image/*"])]);
+    assert_eq!(pick_opener(&list), Some("paint"));
+    let list = app_with(&[("notepad", &["text/plain"]), ("viewer", &["Image/PNG"])]);
     assert_eq!(pick_opener(&list), Some("viewer"));
-    let list = app_with(&[("notepad", &["txt"]), ("paint", &["bmp"])]);
+    // Without Paint, one that names image/png beats one that says image/*, whatever the order.
+    let list = app_with(&[("gallery", &["image/*"]), ("viewer", &["image/png"])]);
+    assert_eq!(pick_opener(&list), Some("viewer"));
+    let list = app_with(&[("notepad", &["text/*"]), ("gallery", &["image/*"])]);
+    assert_eq!(pick_opener(&list), Some("gallery"));
+    // Other pictures, other types and `*/*` don't open a PNG.
+    let list = app_with(&[("paint", &["image/bmp", "image/jpeg"]), ("x", &["application/*"])]);
+    assert_eq!(pick_opener(&list), None);
+    let list = app_with(&[("viewer", &["*/*", "text/png"])]);
     assert_eq!(pick_opener(&list), None);
     assert_eq!(pick_opener(&[]), None);
 }

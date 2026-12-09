@@ -21,6 +21,7 @@ test = false
 bench = false
 
 [dependencies]
+pbr-mime = { path = "../../lib/mime" }
 pbr-png = { path = "../../lib/png" }
 pbr-sandstone = { path = "../../lib/sandstone" }
 
