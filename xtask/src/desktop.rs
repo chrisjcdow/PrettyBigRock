@@ -2925,8 +2925,16 @@ impl Run<'_> {
         // Through its taskbar button: its title bar may be under another window, depending on
         // how many windows the session has opened before it.
         self.focus_window(title)?;
+        let v = self.view(title, |v| v.window(title).is_some())?;
+        let app = v.window(title).map(|w| w.app).ok_or(format!("no {title}"))?;
         self.chord(&["ctrl", "w"])?;
-        self.lines(&closing, before + 1)
+        self.lines(&closing, before + 1)?;
+        // Until the screens no longer show its windows. The next step looks at which window
+        // has the focus, and a description from before the close would mislead it: on a slow
+        // machine the runner once saw Files not focused (Paint still up), clicked its taskbar
+        // button to bring it forward, and so minimised it, as the focus had already passed back
+        // to Files.
+        self.view(&format!("{title} gone"), |v| v.windows.iter().all(|w| w.app != app)).map(|_| ())
     }
 
     /// Files: Open, Up, New folder, New file (which opens it in Notepad, as 1.3 did), Rename,
