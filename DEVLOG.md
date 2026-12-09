@@ -1890,3 +1890,23 @@ the photo between events, keeping a click past the second within which a menu ma
 thread of its own), and the boot test reading a closed dialog's description (now it waits for the
 new one). A test still treating event 104 as unknown broke CI for a day: after changing a shared
 library, run all the host tests.
+
+Stage 5, time zones and kinds of file (note 0041), built. `cargo xtask tzdata` compiles IANA's
+tzdb 2026f (checked against its signature) into a 79,665-byte table that `lib/tz` reads without
+a heap; it agrees with `zic` and `zoneinfo` from 1970 to 2500. Mars's clocks follow Mars24 in
+exact integer nanoseconds. `lib/mime` gives 61 kinds their registered names (ours in the `x.`
+tree), and manifests' `opens` now names them. Chris asked whether `set timezone` with nothing
+after it could clear a setting by accident; it could, so `set KEY` now shows a setting and
+`unset KEY` clears it. The desktop (Sonnet, reviewed) shows each clock in its zone and sets its
+timer for the next minute any clock shows, so a change of summer time needs no polling; the
+dana boot proves it by starting its clock 100 seconds before London's clocks go forward. Review
+caught a popup that a second click reopened and log lines that looked like the clock's. Three
+lessons: `*.bin` in `.gitignore` kept the zone table out of git, so every CI run failed while
+local runs passed (check `git status` for generated files a new crate includes); the fuzzers,
+a workspace of their own that `cargo xtask check` doesn't compile, still used a function the
+shell had dropped (build them after changing a library's public functions); and a
+`PBR_QEMU_ONLY` that matched nothing ran no boot and reported success (now an error). Chris
+left proven cryptography as an open question, to decide before stage 8. CI also showed the screenshot
+call on two screens taking 34 to 37 seconds against a 30-second limit on its emulated debug
+machines, passing once and failing the next time; it now has two minutes. CI is green on
+`c191406`.

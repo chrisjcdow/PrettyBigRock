@@ -41,8 +41,21 @@ flag), its note with Open into Paint (the sandbox manager's narrow opener badge)
 as the default wallpaper (cover crop around a focal point, made on a thread of the desktop's
 own); the Wallpaper… dialog; Paint opening PNG, JPEG and BMP with scrolling and saving PNG;
 About crediting the photo. Sessions are 224 MiB, the test machines 3072 MiB (2800 on x86-64).
-Chris may move the photo's focal point, now (0.51, 0.50). **Next**: stage 5, time zones and
-MIME types (note 0041).
+Chris may move the photo's focal point, now (0.51, 0.50). **Stage 5 is built** (note 0041):
+`lib/tz` reads our own table of IANA's tzdb 2026f (344 zones, made by `cargo xtask tzdata`,
+equal to `zic` and Python's `zoneinfo` from 1970 to 2500) and Mars's clocks (MTC, Jezero, Gale,
+any longitude; checked against a Python Mars24); `lib/mime` names 61 kinds. `timezone` is a
+place, `+HH:MM` or UTC by default; `clocks` holds up to four more. The shell has `date [ZONE]`,
+`zones`, `set KEY` showing a setting and `unset KEY`; Files, the picker and the screenshot tool
+use zones and media types, and manifests' `opens` names media types (`kinds()` in the sandbox
+manager). The desktop's clock follows the zone and changes at a change of summer time by
+itself (the dana boot starts its clock just before London's, 28 March 2027), with extra clocks
+on the taskbar and a Time zone… dialog. `lib/tz/src/zones.bin` was kept out of git by `*.bin`
+for most of a day: CI couldn't build, while every local run passed. **Next**: stage 6, network
+devices (virtio-net, the RTL8168; a Roxy visit). Open before stage 8: proven cryptography in
+place of our own (note 0039). Later: the display server composes and copies a screenshot
+within the one call, handling nothing else meanwhile (over 30 seconds for two screens on CI's
+emulated debug machines, now allowed two minutes); a thread of its own would end the pause.
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2
