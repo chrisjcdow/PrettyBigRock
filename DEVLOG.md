@@ -1877,3 +1877,16 @@ starting one shift too high in Ed25519 before any test ran; a cross-check that s
 `drivers/virtio-rng` (Sonnet, reviewed) feeds QEMU's generator to the pool. Committing a
 `Cargo.toml` a subagent was editing broke CI for an hour; while subagents work, only my own files
 are staged.
+
+Stage 4, pictures (note 0040), built. `lib/jpeg` (Sonnet, reviewed) decodes to exactly
+`djpeg -dct int`'s pixels at every scale; `lib/deflate` and `lib/png` pass PngSuite; all three
+are fuzzed. Screenshots break note 0022's "no app sees another's pixels" on purpose and as
+narrowly as possible: only the `Capture` flag, only for the last Print Screen press, once, within
+5 seconds. The note's Open needed a new sandbox badge, the opener, which may only hand its one
+file to an app that opens files. The photo, the screenshot tool and Paint's large pictures took
+a session from 96 to 224 MiB and the test machines up by 512 MiB or more, which the self-test's
+three sessions at once forced. CI without KVM found two things the KVM runs hid: the desktop made
+the photo between events, keeping a click past the second within which a menu may open (now a
+thread of its own), and the boot test reading a closed dialog's description (now it waits for the
+new one). A test still treating event 104 as unknown broke CI for a day: after changing a shared
+library, run all the host tests.

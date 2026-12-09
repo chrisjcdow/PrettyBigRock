@@ -4,7 +4,8 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 8 December 2026 (session after the release): **M8 has started on branch `m8`.**
+Updated 9 December 2026: **M8 stage 4 (pictures, note 0040) is built**, waiting on CI.
+Earlier, 8 December 2026 (session after the release): **M8 has started on branch `m8`.**
 `docs/m8-plan.md` is agreed by Chris: notes 0036 (kernel 1.6, random numbers), 0037 (`pbr.net`,
 virtio-net, the RTL8168), 0038 (the stack and the network as a capability), 0039 (cryptography,
 TLS 1.3, HTTP), 0040 (PNG, JPEG, screenshots, wallpapers), 0041 (time zones, MIME types), 0042
@@ -33,7 +34,15 @@ formats). **Stage 3 is built**: kernel interface 1.6 (`random` and
 `drivers/virtio-rng`), and `lib/crypto` with SHA-2, SHA-3/SHAKE, ChaCha20-Poly1305, Ed25519,
 SLH-DSA-SHAKE-256s, BLAKE2b and Argon2id, each checked against its standard's vectors and
 Python or OpenSSL. CI's OpenSSL is 3.0, so the SLH-DSA and Argon2id cross-checks skip there
-until CI builds a newer one (note 0043). **Next**: stage 4, pictures (note 0040).
+until CI builds a newer one (note 0043). **Stage 4 is built**: our own `lib/jpeg` (equal to
+`djpeg` at every scale), `lib/deflate` and `lib/png` (PngSuite), all fuzzed; Print Screen and
+Alt+Print Screen with the screenshot tool (one capture per press, within 5 s, the `Capture`
+flag), its note with Open into Paint (the sandbox manager's narrow opener badge); Chris's photo
+as the default wallpaper (cover crop around a focal point, made on a thread of the desktop's
+own); the Wallpaper… dialog; Paint opening PNG, JPEG and BMP with scrolling and saving PNG;
+About crediting the photo. Sessions are 224 MiB, the test machines 2560 MiB (2800 on x86-64).
+Chris may move the photo's focal point, now (0.51, 0.50). **Next**: stage 5, time zones and
+MIME types (note 0041).
 
 Earlier, 7 December 2026: **M7 is done: `2.0.0-alpha.2` is released** (a pre-release on
 GitHub, tag `v2.0.0-alpha.2` on `ade2cf9`, `m7` merged into `main`), the first PrettyBigRock 2
