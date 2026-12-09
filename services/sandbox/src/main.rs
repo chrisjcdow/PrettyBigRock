@@ -143,6 +143,11 @@ mod badge {
     pub const VIEWER: u64 = 3;
     /// The file picker: `grant`, and `details` for the title of the app asking (note 0025).
     pub const PICKER: u64 = 4;
+    /// The screenshot tool (note 0040, section 4): it may hand the picture it saved to an app
+    /// that opens files, and nothing else. `openers` to find one; `prepare` of an app that opens
+    /// something, whose only argument is the file's path; `choose` (derived from a file it
+    /// holds, so never more than it has); `start` only once that one file is chosen; `cancel`.
+    pub const OPENER: u64 = 5;
 
     pub const fn make(kind: u64, app: u32) -> u64 {
         (kind << 56) | app as u64
@@ -182,6 +187,7 @@ fn allowed(kind: u64, op: u32) -> bool {
         }
         badge::VIEWER => matches!(op, LIST | DETAILS | GRANTS | REVOKE | STOP),
         badge::PICKER => matches!(op, GRANT | DETAILS | BRING_FORWARD_OPEN),
+        badge::OPENER => matches!(op, OPENERS | PREPARE | CHOOSE | START | CANCEL),
         _ => false,
     }
 }
@@ -731,6 +737,14 @@ impl Sandbox {
         }
         // 1. The manifest.
         let app = self.manifest(name)?;
+        // An opener may only start an app that opens files, as a window, with nothing but the
+        // file it chooses (its path, the argument such an app is given; checked at `start`):
+        // never a background or hidden program.
+        if badge::kind(caller) == badge::OPENER
+            && (args.is_empty() || app.opens.is_empty() || !app.windows || app.hidden)
+        {
+            return Err(SandboxError::NotAllowed);
+        }
         // 2. What it gets. Every app in the start-up archive is a system app.
         let rules = self.rules().map_err(|e| {
             granite::error!(
@@ -1312,6 +1326,18 @@ impl Sandbox {
             .iter()
             .position(|l| l.id == id && l.caller == caller)
             .ok_or(SandboxError::NotFound)?;
+        if badge::kind(caller) == badge::OPENER {
+            let l = &self.launches[at];
+            // What the opener gave, without the ` describe` a test boot adds (`prepare`). (A
+            // path that itself ended so would only be refused: the safe way to be wrong.)
+            let given = match self.describe {
+                true => l.args.strip_suffix(" describe").unwrap_or(&l.args),
+                false => &l.args,
+            };
+            if l.chosen.len() != 1 || l.chosen[0].path != given {
+                return Err(SandboxError::NotAllowed);
+            }
+        }
         if let Some(open) = self.open_already(at) {
             return Ok(open);
         }
@@ -1395,6 +1421,8 @@ impl Sandbox {
             Some(badge::DESKTOP)
         } else if extras.viewer {
             Some(badge::VIEWER)
+        } else if extras.screenshot {
+            Some(badge::OPENER)
         } else {
             None
         };

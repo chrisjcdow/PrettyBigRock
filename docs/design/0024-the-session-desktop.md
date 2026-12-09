@@ -240,6 +240,7 @@ badge the sandbox manager mints for each:
 | The desktop | launch (`prepare`, `choose`, `start`, `cancel`), `list`, `details`, `stop` |
 | The permissions viewer (`sandbox view`; note 0025) | `list`, `details`, `grants`, `revoke`, `stop` |
 | The file picker (started by the sandbox manager itself; note 0025) | `grant`, `details` (see Changes) |
+| The screenshot tool (`screenshot`; note 0040, M8) | `openers`; `prepare`, only of a windowed app that opens files; `choose`; `start` only once one file is chosen and the app's argument is that file's path; `cancel` |
 
 Anything else answers `NotAllowed` (a new `SandboxError` value).
 
@@ -282,7 +283,7 @@ session has lost the display.
 
 | Role | What | When |
 |------|------|------|
-| 1000 | `pbr.sandbox`, badged with what the app may do (section 9) | Trusted apps, the desktop, the picker, the permissions viewer |
+| 1000 | `pbr.sandbox`, badged with what the app may do (section 9) | Trusted apps, the desktop, the picker, the permissions viewer, the screenshot tool |
 | 1001 | `pbr.users`, badged (the desktop's and the Welcome window's can do less, sections 6 and 6a) | Trusted apps, the desktop, `users welcome` |
 | 1002 | `pbr.terminal` | `terminal`, in text mode |
 | 1003 | `pbr.window` | `windows` |
@@ -338,6 +339,11 @@ The sandbox manager itself gets the session's display capability at its own role
 - Desktop icons for files and folders, not only apps.
 
 ## Changes
+- 9 December 2026 (M8, note 0040): the screenshot tool's **opener** badge, so its note's Open
+  can hand the picture it saved to Paint. It can't give more than it holds (a chosen file is
+  derived from the capability it passes, as the desktop's are), can't pass arguments, and can't
+  start an app without one file chosen, nor with any argument but that file's path, so it can't
+  launch anything it likes.
 - 7 December 2026, Chris's decision: **"Table Mountain at dusk" is kept for good.** The
   wallpaper drawn by code since 1.3 is a piece of PrettyBigRock's history: every release keeps
   it, drawn by code as it is now (not replaced by a picture of itself), and offers it as a
