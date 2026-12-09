@@ -352,6 +352,10 @@ impl<C: Console> Shell<C> {
             Command::Users => self.show_plain(name, self.list_users()),
             Command::Settings => self.show_plain(name, self.settings()),
             Command::Set { key, value } => self.show_plain(name, self.set(&key, &value)),
+            Command::ShowSetting(key) => self.show_plain(name, self.show_setting(&key)),
+            // The users service takes an empty value to mean "back to the default", and
+            // refuses it for the settings that have none to go back to.
+            Command::Unset(key) => self.show_plain(name, self.unset(&key)),
             Command::AddUser { name: user, kind, display } => {
                 self.show_plain(name, self.add_user(user, kind, display))
             }
@@ -474,6 +478,32 @@ impl<C: Console> Shell<C> {
         let list =
             self.users_service()?.settings().map_err(|e| users_reason(UsersOp::Settings, &e))?;
         Ok(list.iter().map(|s| format!("{} {}\n", s.key, s.value)).collect())
+    }
+
+    /// `set KEY`: the one setting, and how to change it.
+    fn show_setting(&self, key: &str) -> Result<String, Reason> {
+        let list =
+            self.users_service()?.settings().map_err(|e| users_reason(UsersOp::Settings, &e))?;
+        let Some(found) = list.iter().find(|s| s.key == key) else {
+            return Ok(format!("{key} isn't set. 'set {key} VALUE' sets it.\n"));
+        };
+        let back = match key {
+            "timezone" | "clocks" | "wallpaper" => format!("; 'unset {key}' puts back the default"),
+            _ => String::new(),
+        };
+        Ok(format!("{key} {}\n'set {key} VALUE' changes it{back}.\n", found.value))
+    }
+
+    /// `unset KEY`: an empty value, which the users service takes as "back to the default".
+    /// Only the settings that have a default to go back to can be; the others are refused here,
+    /// with words that say so.
+    fn unset(&self, key: &str) -> Result<String, Reason> {
+        if !matches!(key, "timezone" | "clocks" | "wallpaper") {
+            return Err(Reason::text(
+                "only timezone, clocks and wallpaper can be unset; change the others with set",
+            ));
+        }
+        self.set(key, "")
     }
 
     /// `set KEY VALUE`: the users service checks it, saves it and applies it.

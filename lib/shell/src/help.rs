@@ -48,10 +48,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("setup VOLUME NAME", "make a volume the system volume at the next start (administrators)"),
     ("whoami", "your user name"),
     ("settings", "show your settings"),
-    (
-        "set KEY VALUE",
-        "change a setting: layout, timezone, clocks (up to four zones); none clears the last two",
-    ),
+    ("set KEY [VALUE]", "change a setting (layout, timezone, clocks), or show one"),
+    ("unset KEY", "put timezone, clocks or wallpaper back to its default"),
     ("users", "list the users (administrators)"),
     ("adduser NAME [admin|standard] [DISPLAY NAME...]", "add a user (administrators)"),
     ("run APP [FILE...] [-- ARGS...]", "start an app, giving it the FILEs"),
@@ -210,8 +208,8 @@ mod tests {
             "help", "about", "fetch", "clear", "date", "zones", "uptime", "mem", "echo", "calc",
             "ls", "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm", "edit",
             "volumes", "df", "disk", "check", "format", "setup", "whoami", "settings", "set",
-            "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop", "fortune",
-            "shutdown", "poweroff", "reboot",
+            "unset", "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop",
+            "fortune", "shutdown", "poweroff", "reboot",
         ] {
             assert!(listed.contains(&name), "{name} is not in help");
         }

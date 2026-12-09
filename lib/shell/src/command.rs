@@ -151,10 +151,15 @@ pub enum Command {
     Set {
         /// The setting's name (`layout`, `timezone`).
         key: String,
-        /// What to set it to. Empty clears the setting back to its default (`set clocks` with
-        /// nothing after it, for the settings that can be cleared).
+        /// What to set it to (never empty: clearing is `unset`).
         value: String,
     },
+    /// `set KEY` with no value: shows that one setting, and how to change it. It changes
+    /// nothing, so a `set timezone` typed to look can't lose the zone.
+    ShowSetting(String),
+    /// `unset KEY`: takes a setting away, back to its default (`timezone`, `clocks` and
+    /// `wallpaper` can be; the users service refuses the others).
+    Unset(String),
     /// `users`
     Users,
     /// `adduser NAME [admin|standard] [DISPLAY NAME…]`
@@ -253,7 +258,8 @@ impl Command {
             Command::Setup { .. } => "setup",
             Command::Whoami => "whoami",
             Command::Settings => "settings",
-            Command::Set { .. } => "set",
+            Command::Set { .. } | Command::ShowSetting(_) => "set",
+            Command::Unset(_) => "unset",
             Command::Users => "users",
             Command::AddUser { .. } => "adduser",
             Command::Run { .. } => "run",
@@ -518,24 +524,22 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
             if is_option(key) {
                 return Err(bad("set", Problem::UnknownOption(key.clone())));
             }
-            // `clocks` takes up to four zones, each a word; the others take one. The
-            // settings that have a default may be given nothing, which clears them (the
-            // users service takes an empty value to mean that).
+            let key = limited("set", "KEY", key, MAX_SETTING_KEY)?;
+            // `clocks` takes up to four zones, each a word; the others take one. With nothing
+            // after the key, the setting is shown, not changed: clearing one takes `unset`, a
+            // word nobody types by accident.
             let value = match (key.as_str(), values) {
-                ("timezone" | "clocks" | "wallpaper", []) => String::new(),
-                (_, []) => return Err(bad("set", Problem::Missing("VALUE"))),
+                (_, []) => return Ok(Some(Command::ShowSetting(key))),
                 ("clocks", _) => values.join(" "),
                 (_, [one]) => one.clone(),
                 (_, [_, extra, ..]) => return Err(bad("set", Problem::Extra(extra.clone()))),
             };
-            Command::Set {
-                key: limited("set", "KEY", key, MAX_SETTING_KEY)?,
-                value: if value.is_empty() {
-                    value
-                } else {
-                    limited("set", "VALUE", &value, MAX_SETTING_VALUE)?
-                },
-            }
+            Command::Set { key, value: limited("set", "VALUE", &value, MAX_SETTING_VALUE)? }
+        }
+        "unset" => {
+            let (_, operands) = scan("unset", args, "")?;
+            let [key] = fixed("unset", &operands, ["KEY"])?;
+            Command::Unset(limited("unset", "KEY", key, MAX_SETTING_KEY)?)
         }
         "adduser" => add_user(args)?,
         "run" => run(args)?,
@@ -790,7 +794,7 @@ mod tests {
             Command::Set { key: "timezone".into(), value: "+02:00".into() }
         );
         assert!(err("set").contains("KEY is missing"));
-        assert!(err("set layout").contains("VALUE is missing"));
+        assert_eq!(ok("set layout"), Command::ShowSetting(s("layout")));
         assert!(err("set layout gb us").contains("too many"));
         assert_eq!(ok("users"), Command::Users);
         assert_eq!(ok("apps"), Command::Apps);
@@ -1050,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn set_takes_clocks_as_a_list_and_clears_what_has_a_default() {
+    fn set_takes_clocks_as_a_list_and_only_unset_clears() {
         let set = |k: &str, v: &str| Command::Set { key: s(k), value: s(v) };
         assert_eq!(
             ok("set clocks Europe/London Mars/Jezero"),
@@ -1058,9 +1062,13 @@ mod tests {
         );
         assert_eq!(ok("set timezone -05:00"), set("timezone", "-05:00"));
         assert_eq!(ok("set timezone Europe/London"), set("timezone", "Europe/London"));
-        assert_eq!(ok("set clocks"), set("clocks", ""));
-        assert_eq!(ok("set timezone"), set("timezone", ""));
-        assert_eq!(ok("set wallpaper"), set("wallpaper", ""));
+        // Nothing after the key shows it; it never clears it.
+        for key in ["clocks", "timezone", "wallpaper", "layout"] {
+            assert_eq!(ok(&format!("set {key}")), Command::ShowSetting(s(key)), "{key}");
+            assert_eq!(ok(&format!("unset {key}")), Command::Unset(s(key)), "{key}");
+        }
+        assert!(err("unset").contains("KEY is missing"));
+        assert!(err("unset clocks timezone").contains("too many"));
         assert!(err("set timezone a b").contains("too many"));
         assert!(err("set -x y").contains("unknown option -x"));
     }

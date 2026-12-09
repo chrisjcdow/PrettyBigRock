@@ -1075,6 +1075,9 @@ const SHELL_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("set timezone Nowhere/Land", &["set:"], &[]),
     ("set layout us", &[], &["set:"]),
     ("settings", &["layout us", "timezone Europe/London"], &["gb", "intl"]),
+    // `set` with no value shows the setting and changes nothing; `unset` clears it.
+    ("set timezone", &["timezone Europe/London", "unset timezone"], &[]),
+    ("unset layout", &["only timezone, clocks and wallpaper can be unset"], &[]),
     ("date Mars/Jezero", &["Sol ", " LMST"], &[]),
     ("zones london", &["Europe/London"], &[]),
     ("shutdown", &["It's now safe to turn off your computer."], &[]),
