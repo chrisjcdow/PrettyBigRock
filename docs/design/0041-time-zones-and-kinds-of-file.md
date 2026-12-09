@@ -272,6 +272,10 @@ Allison and McEwen (2000). In short:
 
 ## Changes
 
+- 9 December 2026, the clock-change boot test: the desktop boot's third boot (dana's) starts
+  the guest's clock 100 seconds before London's clocks go forward on 28 March 2027 (QEMU's
+  `-rtc base=`); dana sets Europe/London in Terminal, and with nothing sent to the machine the
+  taskbar goes from 00:59 GMT to 02:00 BST and `date` says BST.
 - 9 December 2026, the desktop's clocks built (stage 5). The display server has no tooltips (a
   window that appears when the pointer rests), so the "hover" text is a popup a left click on
   any of the clocks opens: one line for each clock, "London: Wednesday 9 December 2026, 08:52

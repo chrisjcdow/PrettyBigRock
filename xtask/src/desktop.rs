@@ -29,6 +29,14 @@ use std::time::{Duration, Instant};
 
 /// How long each step may take to show what it should.
 const STEP: Duration = Duration::from_secs(120);
+/// The moment London's clocks next go forward after these tests were written: 28 March 2027,
+/// 01:00 UTC, when 01:00 GMT becomes 02:00 BST. The dana boot's clock starts [`CLOCK_LEAD`]
+/// before it, so the taskbar's clock can be seen to change by itself (note 0041, Testing).
+const LONDON_SPRING: u64 = 1_806_195_600;
+/// How long before [`LONDON_SPRING`] the dana boot's clock starts. That boot reaches its
+/// desktop 17 to 34 seconds after QEMU starts on GitHub's machines, and opening Terminal and
+/// typing takes a few more; the wait for the change must stay under [`STEP`].
+const CLOCK_LEAD: u64 = 100;
 /// How long the colours on a screen may take to be right after the description says so.
 const PICTURE: Duration = Duration::from_secs(20);
 
@@ -418,6 +426,18 @@ fn icon_line(l: &str) -> Option<(String, String, pbr_desktop::icons::Icon, (i32,
     Some((app.to_string(), title.to_string(), icon, pair(at.trim(), ',')?))
 }
 
+/// `seconds` after 1970 as QEMU's `-rtc base=` takes it, `2027-03-28T00:58:20` (UTC).
+fn iso_utc(seconds: u64) -> String {
+    let (days, of_day) = (seconds / 86_400, seconds % 86_400);
+    let (y, m, d) = pbr_desktop::clock::date(days as i64);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        of_day / 3600,
+        of_day % 3600 / 60,
+        of_day % 60
+    )
+}
+
 /// The host's clock, in seconds since 1970 (the guest's starts from it).
 fn host_seconds() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -518,6 +538,11 @@ impl<'a> Run<'a> {
             cmd.arg("-vnc").arg(format!("unix:{},display=gpu2,head=1", vnc_path.display()));
         }
         cmd.arg("-serial").arg(format!("file:{}", log.display()));
+        // The dana boot's clock (the guest's real-time clock, which the kernel reads at start)
+        // begins just before London's clocks change, not at the host's time.
+        if boot == Boot::Dana {
+            cmd.arg("-rtc").arg(format!("base={}", iso_utc(LONDON_SPRING - CLOCK_LEAD)));
+        }
         if cfg.arch == "x86_64" {
             cmd.args(["-serial", "null"]);
         }
@@ -969,6 +994,7 @@ impl Run<'_> {
         if self.count("welcome: open.") != 0 {
             return Err("the Welcome window opened for dana, who was made through it".into());
         }
+        self.clock_change()?;
         // On the Roxy-like configuration the USB keyboard, its only one, is pulled out and
         // plugged back in (note 0031, section 3): typing carries on, as the keys below show.
         if self.cfg.usb_desktop() {
@@ -1326,6 +1352,46 @@ impl Run<'_> {
             shows_the_time,
         )
         .map(|_| ())
+    }
+
+    /// London's clocks going forward, seen on the taskbar with no key pressed (note 0041,
+    /// Testing). This boot's clock starts [`CLOCK_LEAD`] seconds before 01:00 UTC on 28 March
+    /// 2027: dana's time zone is set to Europe/London in Terminal, the clock shows a minute
+    /// before 01:00 GMT, and then, with nothing sent to the machine, 02:00 BST: the desktop's
+    /// timer went off at the change by itself. `date` then says BST.
+    fn clock_change(&mut self) -> Result<(), String> {
+        self.icon_launch("terminal", "Terminal")?;
+        self.line("terminal: [console:read] ")?;
+        let drawn = self.count("desktop: clock ");
+        self.terminal_line("set timezone Europe/London")?;
+        // The first clock line in London's time (one in UTC may come first, if a minute
+        // ticked over while the setting was typed).
+        let london = |t: &str| {
+            t.lines()
+                .filter_map(|l| l.split_once("desktop: clock ").map(|(_, r)| r.trim()))
+                .skip(drawn)
+                .find(|r| r.ends_with(" GMT") || r.ends_with(" BST"))
+                .map(String::from)
+        };
+        let text = self.wait("the clock on Europe/London", |t| london(t).is_some())?;
+        let first = london(&text).unwrap_or_default();
+        if !(first.starts_with("00:5") && first.ends_with("28 Mar 2027 GMT")) {
+            return Err(format!(
+                "the clock showed {first} on Europe/London, not a moment before 01:00 GMT on \
+                 28 March 2027 (if the change has passed, the boot was slower than CLOCK_LEAD)"
+            ));
+        }
+        // Nothing is sent to the machine from here until the clock has changed.
+        self.line("desktop: clock 02:00 28 Mar 2027 BST")?;
+        self.terminal_line("date")?;
+        self.wait("date to say BST", |t| {
+            t.lines().any(|l| {
+                l.contains("[console]")
+                    && l.contains("28 Mar 2027 02:0")
+                    && l.trim_end().ends_with(" BST")
+            })
+        })?;
+        self.close_app("Terminal", "terminal")
     }
 
     /// Launches `app` with a double click on its desktop icon, and waits for its window,
