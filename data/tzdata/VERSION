@@ -1,0 +1,5 @@
+release 2026f
+archive tzdata2026f.tar.gz
+archive-sha512 26189803c8b3e903dcc467404e2feefb7d190cb1870249a23577ce31e9dcbf187e4704e0b45c8d1366d1c501bb5b53a2e80f8e2828b2163be15e532f6acab52d
+signed-by 7E3792A9D8ACF7D633BC1588ED97E90E62AA7E34 (Paul Eggert, for IANA)
+checked 2026-12-09
