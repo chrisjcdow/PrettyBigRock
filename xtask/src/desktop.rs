@@ -2470,6 +2470,11 @@ impl Run<'_> {
         self.calculator(first)?;
         self.snake(first)?;
         self.paint(first)?;
+        // After Paint's own step, which checks the tree of the Paint it starts (one Paint
+        // started from the screenshot's note would add its lines), and with no app running: a
+        // session's memory (224 MiB) holds the desktop, the picker, the screenshot tool (56) and
+        // Paint opening its picture (80) at once.
+        self.screenshot()?;
         self.about(first)?;
         self.notepad(first)?;
         self.files(first)?;
@@ -3144,11 +3149,15 @@ impl Run<'_> {
             // Somewhere on the main screen's wallpaper with no icon or window: its top right.
             let (x, y) = (first.x + first.width - 120, first.y + 60);
             let menus = self.count("desktop: wallpaper menu open.");
+            // Each time the dialog opens its descriptions count from 1 again; until its first is
+            // complete, the last one in the log is the previous dialog's, naming a window that
+            // has gone (a race seen only without KVM).
+            let firsts = self.count("desktop: wallpaper view 1 done");
             self.right_click_at(x, y)?;
             self.lines("desktop: wallpaper menu open.", menus + 1)?;
             // The menu's second row (4 of room above, rows of 26).
             self.click_at(x + 30, y + 4 + 26 + 13)?;
-            self.line("desktop: wallpaper window open")?;
+            self.lines("desktop: wallpaper view 1 done", firsts + 1)?;
             let other = if entry == 1 { PHOTO } else { DRAWN };
             self.program_view("wallpaper", "the wallpapers listed", |g| {
                 g.widget("gallery").is_some() && g.other(&format!("{other} chosen")).is_some()
@@ -3209,13 +3218,66 @@ impl Run<'_> {
 
     /// Print Screen (docs/design/0040-pictures-screenshots-wallpapers.md, Testing): the display
     /// server keeps the key and tells the desktop, which starts the screenshot tool; the tool
-    /// takes one picture of the whole desktop and saves it in Pictures as a PNG. (That only the
-    /// tool may, once for each press within 5 seconds, is the compositor's rule tests' part.)
+    /// takes one picture of the whole desktop, saves it in Pictures as a PNG and shows a note,
+    /// "Screenshot saved to Pictures", with Open. (That only the tool may, once for each press
+    /// within 5 seconds, is the compositor's rule tests' part.)
+    ///
+    /// The first note is answered with a click on Open within its 5 seconds: Paint must open
+    /// the picture whole (its size is the screen's), and the note goes. A second note is left
+    /// alone, and must close by itself.
     fn screenshot(&mut self) -> Result<(), String> {
-        let before = self.count("screenshot: saved /Home/Pictures/Screenshot ");
+        let saved_line = "screenshot: saved /Home/Pictures/Screenshot ";
+        let note = "screenshot: note Screenshot saved to Pictures";
+        let before = self.count(saved_line);
+        let notes = self.count(note);
         self.chord(&["print"])?;
         self.lines("display: captured ", 1)?;
-        self.lines("screenshot: saved /Home/Pictures/Screenshot ", before + 1).map(|_| ())
+        self.lines(saved_line, before + 1)?;
+        // What was saved, and how big the picture is: `saved PATH (3584x1600, N bytes)`.
+        let text = self.text();
+        let line = text.lines().rev().find(|l| l.contains(saved_line)).unwrap_or_default();
+        let after = line.split_once("screenshot: saved ").map(|(_, r)| r).unwrap_or_default();
+        let (path, rest) = after.split_once(" (").ok_or(format!("odd saved line: {line}"))?;
+        let size = rest.split(',').next().unwrap_or_default().to_string();
+        let name = path.rsplit_once('/').map(|(_, n)| n.to_string()).unwrap_or_default();
+        // The note: a window of its own, with the words.
+        self.lines(note, notes + 1)?;
+        let v = self.view("the screenshot note", |v| {
+            v.window("Screenshot").is_some_and(|w| w.is("drawn"))
+        })?;
+        let w = v.window("Screenshot").cloned().ok_or("no screenshot note")?;
+        // Open is the left of its two buttons at the bottom right (settings in the app: 12
+        // from the edges, 80 wide, 8 apart, 22 high).
+        let opened = self.count("paint: opened /Home/Pictures/Screenshot ");
+        let pictures = self.count("paint: picture ");
+        self.click_at(w.x + w.width - 140, w.y + w.height - 23)?;
+        self.lines(&format!("screenshot: opened {path}"), 1)?;
+        self.lines("paint: opened /Home/Pictures/Screenshot ", opened + 1)?;
+        let v = self.view(&format!("Paint showing {name}"), |v| v.window(&name).is_some())?;
+        if v.window("Screenshot").is_some() {
+            return Err("the note stayed open after Open".into());
+        }
+        // Paint says the size of what it opened: the screenshot, whole.
+        self.wait("Paint's picture", |t| t.matches("paint: picture ").count() > pictures)?;
+        let text = self.text();
+        let picture = text.lines().rev().find_map(|l| {
+            l.split_once("paint: picture ").and_then(|(_, r)| r.split_whitespace().next())
+        });
+        if picture != Some(size.as_str()) {
+            return Err(format!(
+                "Paint opened {name} as {picture:?}, but the screenshot is {size}"
+            ));
+        }
+        self.close_app(&name, "paint")?;
+        self.view("the note gone", |v| v.window("Screenshot").is_none())?;
+        // A second note, left alone, closes by itself.
+        let before = self.count(saved_line);
+        let timed_out = self.count("screenshot: note timed out");
+        self.chord(&["print"])?;
+        self.lines(saved_line, before + 1)?;
+        self.view("the second note", |v| v.window("Screenshot").is_some())?;
+        self.lines("screenshot: note timed out", timed_out + 1)?;
+        self.view("the second note gone", |v| v.window("Screenshot").is_none()).map(|_| ())
     }
 
     /// Files that change (docs/design/0035-files-that-change.md, Testing): Terminal's `write`
@@ -3309,7 +3371,6 @@ impl Run<'_> {
         self.chord(&["ret"])?;
         self.line(&format!("terminal: [console] {}", text.replace('\n', " ")))?;
         self.files_that_change()?;
-        self.screenshot()?;
         self.close_app("Terminal", "terminal")
     }
 
@@ -3330,6 +3391,8 @@ impl Run<'_> {
                 return Err(format!("About doesn't know its {fact}"));
             }
         }
+        // The wallpaper photo's credit (note 0040, decision 10), as the window's own widget says.
+        self.line("Wallpaper photo by Christopher Cameron-Dow, CC BY-SA 4.0")?;
         self.app_pictures(&w, title, "about", first)?;
         self.chord(&["ctrl", "w"])?;
         self.line("about: closing").map(|_| ())
