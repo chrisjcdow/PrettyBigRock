@@ -198,6 +198,18 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Open questions
 
+- **Proven code in place of our own, for the hardest parts** (Chris, 9 December 2026; to
+  decide before stage 8). We write our own, as planned. Before stage 8 we decide whether
+  some of it should instead come from formally proven sources, as narrow exceptions to D13:
+  - fiat-crypto's generated field arithmetic for X25519, P-256 and Ed25519, and perhaps
+    libcrux's ML-KEM, vendored as source with origin, version and licence recorded, and no
+    crate dependency;
+  - and reference libraries (RustCrypto, libcrux) as test oracles in a separate workspace,
+    never shipped.
+
+  The protocols, the API and the hardware paths stay ours either way. Since `lib/crypto`'s
+  interface doesn't depend on where the arithmetic came from, proven code can be swapped in
+  later.
 - Certificate Transparency and compact revocation lists (CRLite).
 - Encrypted Client Hello, after DNS HTTPS records.
 - ML-DSA, when post-quantum certificates arrive.

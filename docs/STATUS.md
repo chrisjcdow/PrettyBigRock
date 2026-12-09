@@ -653,7 +653,14 @@ Note 0025's and 0026's Changes list everything settled.
   stopping a running command with Ctrl+C. The display server can't list tablets (the Screens
   dialog offers only those in `screens.txt`).
 - DESIGN.md section 16: Q5 cryptography; Q6 a kernel name; Q7 running Linux programs.
-- The heading font. Named time zones with summer time (note 0024). Note 0022's open questions.
+- The heading font. Note 0022's open questions. (Named time zones with summer time: M8
+  stage 5, note 0041.)
+- **Before stage 8**: whether the hardest cryptography (curve field arithmetic, ML-KEM)
+  comes from formally proven sources (fiat-crypto, libcrux) vendored as source, as a narrow
+  exception to D13, with reference libraries as test oracles only (note 0039, open
+  questions). We write our own meanwhile; proven code can be swapped in.
+- The file picker shows times in UTC: it isn't given `pbr.users`, so it can't read the time
+  zone. Needs a read-only way to ask (after stage 5).
 - A lock-order checker for plain `SpinLock`s before M7.
 - Checking a volume while it stays mounted (note 0026).
 - Window options apps may ask for (style, size hints, full screen, staying on top), chosen from
