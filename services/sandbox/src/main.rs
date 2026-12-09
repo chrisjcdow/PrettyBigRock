@@ -111,8 +111,9 @@ granite::main!(main);
 /// The start-up roles of what the users service gives this program besides its endpoint
 /// (`role::OWN`): the session's `pbr.users`; the console's terminal, if this session owns it;
 /// the session's display, in a desktop session; the `pbr.users` capability for the desktop,
-/// which can do less; and the one for the Welcome window, which can do other things (note 0024,
-/// section 6a). `services/users` uses the same numbers.
+/// which can do less; the one for the Welcome window, which can do other things (note 0024,
+/// section 6a); and the file picker's, which can only read the user's settings (note 0041).
+/// `services/users` uses the same numbers.
 const USERS: u32 = 1001;
 const TERMINAL: u32 = 1002;
 const DISPLAY: u32 = 1003;
@@ -120,6 +121,7 @@ const DESKTOP_USERS: u32 = 1006;
 /// `pbr.sysinfo` (note 0026, section 3), for the system apps that ask for it.
 const SYSINFO: u32 = 1007;
 const WELCOME_USERS: u32 = 1008;
+const READER_USERS: u32 = 1009;
 
 /// The roles an app finds what it is granted at (note 0024, section 10).
 const APP_SANDBOX: u32 = 1000;
@@ -390,6 +392,8 @@ struct Sandbox {
     desktop_users: Option<Endpoint>,
     /// The `pbr.users` for apps granted `users welcome`.
     welcome_users: Option<Endpoint>,
+    /// The `pbr.users` that can only read the user's settings, for the file picker.
+    reader_users: Option<Endpoint>,
     /// `pbr.sysinfo`, for apps granted `sysinfo`.
     sysinfo: Option<Endpoint>,
     /// The console's terminal, if this session owns it.
@@ -436,6 +440,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let users = start.take(USERS).map(Endpoint);
     let desktop_users = start.take(DESKTOP_USERS).map(Endpoint);
     let welcome_users = start.take(WELCOME_USERS).map(Endpoint);
+    let reader_users = start.take(READER_USERS).map(Endpoint);
     let sysinfo = start.take(SYSINFO).map(Endpoint);
     let terminal = start.take(TERMINAL).map(|h| {
         let mut c = terminal::Client::new(Endpoint(h));
@@ -487,6 +492,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         users,
         desktop_users,
         welcome_users,
+        reader_users,
         sysinfo,
         terminal,
         display,
@@ -1438,9 +1444,12 @@ impl Sandbox {
         }
         // `pbr.users`: all of the session's for a trusted app; the desktop's can only ask who
         // the user is, the settings and the power operations (note 0024, section 6); the
-        // Welcome window's what section 6a lists. One app gets at most one of them.
+        // Welcome window's what section 6a lists; the picker's only read the settings, for the
+        // time zone its times are shown in (note 0041). One app gets at most one of them. (The
+        // picker's manifest says `trusted`, but it reads what untrusted apps send, so it never
+        // gets the session's own.)
         let users = if is_picker {
-            None
+            self.reader_users.as_ref()
         } else if extras.trusted {
             self.users.as_ref()
         } else if extras.desktop {

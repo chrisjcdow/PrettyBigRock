@@ -3,7 +3,9 @@
 
 /// Users and sessions (docs/design/0017-users-sandbox-manager-and-manifests.md, section 3).
 /// Served by the users service, with a badge for each session, so it knows who is asking. A
-/// session's sandbox manager holds it, and gives copies to the session's trusted apps.
+/// session's sandbox manager holds it, and gives copies to the session's trusted apps. Narrower
+/// ones, with other badges, go to the desktop, the Welcome window and the file picker, which
+/// may only call `settings` and `watch_settings` (note 0041).
 interface pbr.users version 1;
 
 /// What kind of user.
@@ -133,8 +135,9 @@ flexible enum SystemState {
 @15 fn system() -> (state: SystemState) error UsersError;
 
 /// Signals `bits` on `note` whenever this session's user's settings change (`set`, from any of
-/// the user's sessions or apps; docs/design/0034-being-told.md, section 2). Replaces this
-/// session's earlier watch.
+/// the user's sessions or apps; docs/design/0034-being-told.md, section 2). Replaces the
+/// earlier watch made in this session through the same kind of capability (the desktop's,
+/// the file picker's, ...), so each kind keeps one.
 @16 fn watch_settings(note: handle<notification>, bits: u64) -> () error UsersError;
 
 /// What can go wrong.

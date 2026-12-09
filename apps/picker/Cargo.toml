@@ -29,6 +29,7 @@ pbr-tz = { path = "../../lib/tz" }
 pbr-files = { path = "../../lib/files" }
 pbr-granite = { path = "../../lib/granite" }
 pbr-interfaces = { path = "../../lib/interfaces" }
+pbr-manifest = { path = "../../lib/manifest" }
 pbr-window = { path = "../../lib/window" }
 
 [dev-dependencies]

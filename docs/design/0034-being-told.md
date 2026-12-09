@@ -100,6 +100,10 @@ moments. One watch at a time (the users service); a second replaces it.
 
 ## Changes
 
+- 9 December 2026 (M8 stage 5): **`watch_settings` keeps one watch per kind of capability in
+  each session**, not one per session, so the file picker's watch (note 0041) doesn't replace
+  the desktop's. A watch can't be told to have gone with its app, so it stays until a newer
+  one of its kind or the session's end; there are four kinds, so at most four per session.
 - 7 December 2026 (Roxy, visit 4): **a watcher that logs can make a loop.** Files, showing the
   PBR LOGS folder, logged each listing whose files' sizes had changed; the log's own copy there
   grew with each save, so every save made a line, and the line made the next save: a line and

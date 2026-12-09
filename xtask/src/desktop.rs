@@ -1358,7 +1358,9 @@ impl Run<'_> {
     /// Testing). This boot's clock starts [`CLOCK_LEAD`] seconds before 01:00 UTC on 28 March
     /// 2027: dana's time zone is set to Europe/London in Terminal, the clock shows a minute
     /// before 01:00 GMT, and then, with nothing sent to the machine, 02:00 BST: the desktop's
-    /// timer went off at the change by itself. `date` then says BST.
+    /// timer went off at the change by itself. `date` then says BST, and the file picker,
+    /// opened from Notepad, shows times in Europe/London, then in Africa/Johannesburg when
+    /// Terminal sets that while the picker is open.
     fn clock_change(&mut self) -> Result<(), String> {
         self.icon_launch("terminal", "Terminal")?;
         self.line("terminal: [console:read] ")?;
@@ -1391,6 +1393,27 @@ impl Run<'_> {
                     && l.trim_end().ends_with(" BST")
             })
         })?;
+        // The file picker shows times in the user's zone too: it reads `timezone` through a
+        // `pbr.users` that can do nothing but read and watch the settings, and says which
+        // zone it used.
+        self.icon_launch("notepad", "Notepad")?;
+        let opened = self.count("picker: open for app");
+        let cancelled = self.count("cancelled.");
+        self.chord(&["ctrl", "o"])?;
+        self.lines("picker: open for app", opened + 1)?;
+        let text = self.text();
+        let line = text.lines().rev().find(|l| l.contains("picker: open for app")).unwrap_or("");
+        if !line.trim_end().ends_with("times in Europe/London.") || text.contains("picker: can't") {
+            return Err(format!("the picker didn't use dana's time zone: {line}"));
+        }
+        // While it is open, the time zone changes in Terminal: the picker is told (note 0034)
+        // and shows its times in the new one, without being opened again.
+        self.focus_window("Terminal")?;
+        self.terminal_line("set timezone Africa/Johannesburg")?;
+        self.line("picker: times in Africa/Johannesburg now.")?;
+        self.click_program_widget("picker", "File picker", "cancel")?;
+        self.lines("cancelled.", cancelled + 1)?;
+        self.close_app("Notepad", "notepad")?;
         self.close_app("Terminal", "terminal")
     }
 

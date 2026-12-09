@@ -54,6 +54,7 @@ mod program {
     use pbr_files::{FileRights, Files};
     use pbr_interfaces::pbr_picker::{self as picker, PickerError, Place};
     use pbr_interfaces::pbr_sandbox::{self as sandbox, FileRights as GrantRights};
+    use pbr_interfaces::pbr_users as users;
     use pbr_picker::{Ask, Choice, Outcome, Picker, Request, Start};
     use pbr_sandstone::Runtime;
     use pbr_window::{Connection, Event};
@@ -61,11 +62,17 @@ mod program {
     granite::main!(main);
 
     /// The start-up roles: the picker's endpoint, to receive on; its `pbr.sandbox`, which may
-    /// only `grant` and ask `details`.
+    /// only `grant` and ask `details`; its `pbr.users`, which may only read the user's settings
+    /// (for the time zone its times are shown in, note 0041).
     const ENDPOINT: u32 = 1004;
     const SANDBOX: u32 = 1000;
+    const USERS: u32 = 1001;
+    /// How long the users service has to answer before the picker shows times in UTC.
+    const USERS_MS: u64 = 2_000;
     /// The notification bit the receiving thread signals when it has handed something over.
     const JOBS: u64 = 1 << 8;
+    /// The bit the users service signals when the user's settings change (note 0034).
+    const SETTINGS: u64 = 1 << 10;
     /// How long the sandbox manager has to answer (a grant asks a filesystem server, for up to
     /// two seconds).
     const SANDBOX_MS: u64 = 10_000;
@@ -238,6 +245,8 @@ mod program {
     struct State {
         files: Files,
         sandbox: sandbox::Client,
+        /// The user's settings, read only (none if not given: times are then in UTC).
+        users: Option<users::Client>,
         waiting: VecDeque<Waiting>,
         open: Option<Open>,
         /// Each app's last folder, by the app's name.
@@ -257,6 +266,11 @@ mod program {
         };
         let mut sb = sandbox::Client::new(Endpoint(sb));
         sb.set_timeout_ms(SANDBOX_MS);
+        let users = start.take(USERS).map(|h| {
+            let mut c = users::Client::new(Endpoint(h));
+            c.set_timeout_ms(USERS_MS);
+            c
+        });
         let mut conn = match Connection::from_start(&mut start) {
             Ok(c) => c,
             Err(e) => {
@@ -278,20 +292,37 @@ mod program {
             last: read_last(&files),
             files,
             sandbox: sb,
+            users,
             waiting: VecDeque::new(),
             open: None,
             describe,
             described: Vec::new(),
             views: 0,
         };
+        // Told when the settings change, so that an open window's times follow a new time zone
+        // at once (note 0034), rather than only the next time the picker opens.
+        if let Some(u) = &s.users {
+            let watched = conn
+                .notifier_to_send()
+                .map_err(|e| alloc::format!("{e:?}"))
+                .and_then(|n| u.watch_settings(n, SETTINGS).map_err(|e| alloc::format!("{e}")));
+            if let Err(e) = watched {
+                say!("can't watch the settings, so a new time zone shows at the next open: {e}");
+            }
+        }
         say!("ready.");
         loop {
             let Some(event) = conn.next_event(time::FOREVER) else { continue };
             match event {
-                Event::Notified(bits) if bits & JOBS != 0 => {
-                    let jobs: Vec<Job> = mail.jobs.lock().drain(..).collect();
-                    for job in jobs {
-                        s.take(&mut conn, job);
+                Event::Notified(bits) if bits & (JOBS | SETTINGS) != 0 => {
+                    if bits & SETTINGS != 0 {
+                        s.settings_changed(&mut conn);
+                    }
+                    if bits & JOBS != 0 {
+                        let jobs: Vec<Job> = mail.jobs.lock().drain(..).collect();
+                        for job in jobs {
+                            s.take(&mut conn, job);
+                        }
                     }
                 }
                 Event::Disconnected => {
@@ -315,6 +346,34 @@ mod program {
     }
 
     impl State {
+        /// The user's settings changed: an open window shows its times in the zone now set.
+        fn settings_changed(&mut self, conn: &mut Connection) {
+            let zone = self.zone();
+            if let Some(o) = &mut self.open {
+                o.rt.app_mut().set_zone(zone);
+                o.rt.handle(conn, Event::Notified(pbr_picker::ZONE_CHANGED));
+                say!("times in {} now.", zone.name());
+            }
+        }
+
+        /// The user's time zone: the `timezone` setting, or UTC if there is none, it can't be
+        /// read or it names no zone (as everywhere else, note 0041). Read when the picker opens
+        /// and whenever the settings change.
+        fn zone(&self) -> pbr_tz::Zone {
+            let Some(u) = &self.users else { return pbr_tz::utc() };
+            match u.settings() {
+                Ok(list) => list
+                    .iter()
+                    .find(|s| s.key == pbr_manifest::settings::TIMEZONE)
+                    .and_then(|s| pbr_tz::setting(&s.value))
+                    .unwrap_or_else(pbr_tz::utc),
+                Err(e) => {
+                    say!("can't read the time zone, so times are in UTC: {e}");
+                    pbr_tz::utc()
+                }
+            }
+        }
+
         /// A job from the receiving thread.
         fn take(&mut self, conn: &mut Connection, job: Job) {
             match job {
@@ -369,6 +428,7 @@ mod program {
                 };
                 let last =
                     self.last.iter().find(|(a, _)| *a == details.app).map(|(_, p)| p.clone());
+                let zone = self.zone();
                 let request = Request {
                     app: details.title,
                     what: w.what,
@@ -376,10 +436,7 @@ mod program {
                     start: start_of(w.start),
                     filters: w.filters,
                     last,
-                    // The picker isn't given `pbr.users` (the sandbox manager keeps it from
-                    // the picker, which no app can imitate), so it can't read the `timezone`
-                    // setting: times show in UTC until it is told the zone some other way.
-                    zone: pbr_tz::utc(),
+                    zone,
                 };
                 // The tree is lent to the window while it is open (`mem::replace` swaps an
                 // empty one in), and taken back when it closes.
@@ -394,7 +451,7 @@ mod program {
                     w.reply.err(PickerError::Failed);
                     continue;
                 }
-                say!("open for app {} ({}).", w.app, details.app);
+                say!("open for app {} ({}), times in {}.", w.app, details.app, zone.name());
                 self.open = Some(Open { app: w.app, name: details.app, rt, reply: w.reply });
                 return;
             }

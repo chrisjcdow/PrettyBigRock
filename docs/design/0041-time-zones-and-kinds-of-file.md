@@ -272,6 +272,10 @@ Allison and McEwen (2000). In short:
 
 ## Changes
 
+- 9 December 2026, Chris: the file picker reads the time zone through a `pbr.users` that may
+  only call `settings` and `watch_settings` (note 0025, Changes), so its times are the user's,
+  not UTC, and follow a change while it is open. Every program that can read the time zone is
+  told when it changes.
 - 9 December 2026, the clock-change boot test: the desktop boot's third boot (dana's) starts
   the guest's clock 100 seconds before London's clocks go forward on 28 March 2027 (QEMU's
   `-rtc base=`); dana sets Europe/London in Terminal, and with nothing sent to the machine the

@@ -188,6 +188,12 @@ The rules are in note 0022, section 5; what they mean in the apps:
 - Previews of pictures in the picker.
 
 ## Changes
+- 9 December 2026 (M8 stage 5), Chris: **the picker shows times in the user's time zone.**
+  It had no `pbr.users`, since it reads what untrusted apps send and the session's own would
+  let it change settings and users. It now gets a fourth kind (note 0041): a badge on which the
+  users service lets through `settings` and `watch_settings` and nothing else, refused before
+  any call's own checks. The picker reads `timezone` when it opens (UTC if it can't), and
+  watches the settings, so an open window's times follow a new zone at once.
 - 7 December 2026 (M7 stage 7, Roxy visit 4), Chris's decision: **a file chosen to open isn't
   opened twice.** Open… in one Notepad could choose a file another Notepad showed, and both had
   it. Now, before granting a file chosen to open (not a folder, not a save), the picker asks the

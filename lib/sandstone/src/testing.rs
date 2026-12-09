@@ -523,6 +523,12 @@ where
         self.sync();
     }
 
+    /// A notification arrives with `bits` (bits 8 and up are the app's): what a service or
+    /// another thread signals, which reaches the app's `notified`.
+    pub fn notify(&mut self, bits: u64) {
+        self.send(Incoming::Notified(bits));
+    }
+
     /// Builds and draws again after the app's state was changed directly.
     pub fn refresh(&mut self) {
         self.rt.app_mut();

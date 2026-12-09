@@ -116,17 +116,25 @@ const LIMITED: u64 = 1 << 40;
 /// section 6a), which may only ask who the user is, read their settings and set `welcome`,
 /// list the volumes, set one up, add the user logged in at start, and restart.
 const WELCOME: u64 = 1 << 42;
+/// Added to a session's badge on the `pbr.users` capability for the file picker (note 0025),
+/// which may only read the user's settings and watch them, to show times in the user's time
+/// zone and follow a change while it is open (note 0041).
+/// The picker reads what untrusted apps send it, so it holds nothing that could change the
+/// user's settings or anything else. (Bit 43 is the volumes'.)
+const READER: u64 = 1 << 44;
 
 /// What a sandbox manager is started with (see `services/sandbox`, which uses the same
 /// numbers): its session's `pbr.users` at this role; the console's terminal, for the session
 /// that owns it; the session's display capability, in a desktop session; the limited
-/// `pbr.users` for its desktop; `pbr.sysinfo`; and the `pbr.users` for the Welcome window.
+/// `pbr.users` for its desktop; `pbr.sysinfo`; the `pbr.users` for the Welcome window; and the
+/// read-only one for the file picker.
 const SANDBOX_USERS: u32 = 1001;
 const SANDBOX_TERMINAL: u32 = 1002;
 const SANDBOX_DISPLAY: u32 = 1003;
 const SANDBOX_DESKTOP_USERS: u32 = 1006;
 const SANDBOX_SYSINFO: u32 = 1007;
 const SANDBOX_WELCOME_USERS: u32 = 1008;
+const SANDBOX_READER_USERS: u32 = 1009;
 /// The badges of `pbr.sandbox` capabilities, as the sandbox manager reads them: the kind of
 /// holder in the top byte (1 trusted, 2 desktop, 3 permissions viewer, 4 file picker) and an
 /// app's number below, 0 for these, minted here for the self-test.
@@ -180,6 +188,9 @@ const SESSION_BITS: u32 = 58;
 const BOOT_DISK_MS: u64 = 90_000;
 /// The most sessions' `watch_system`s kept at once.
 const MAX_SYSTEM_WATCHERS: usize = 16;
+/// The most `watch_settings` kept at once: one for each of the four kinds of `pbr.users` in
+/// every session there can be.
+const MAX_SETTINGS_WATCHERS: usize = 4 * SESSION_BITS as usize;
 
 /// Where the users are kept.
 struct System {
@@ -266,8 +277,10 @@ struct Service {
     volumes: Volumes,
     /// Sessions' desktops' `watch_system`s: (session number, notification, bits).
     system_watchers: Vec<(u32, Notification, u64)>,
-    /// `watch_settings` (note 0034): (session number, notification, bits).
-    settings_watchers: Vec<(u32, Notification, u64)>,
+    /// `watch_settings` (note 0034): (session number, the kind of capability it came through,
+    /// notification, bits). One for each kind in each session, so the desktop's and the file
+    /// picker's don't replace each other, and the list can't grow past four per session.
+    settings_watchers: Vec<(u32, Access, Notification, u64)>,
     /// This start's log, kept on the system volume (note 0032), if it can be.
     keeper: Option<keeper::Keeper>,
 }
@@ -840,12 +853,15 @@ impl Service {
             self.endpoint.mint(badge | SYSINFO, CLIENT).map_err(|e| format!("minting: {e}"))?;
         let welcome_users =
             self.endpoint.mint(badge | WELCOME, CLIENT).map_err(|e| format!("minting: {e}"))?;
+        let reader_users =
+            self.endpoint.mint(badge | READER, CLIENT).map_err(|e| format!("minting: {e}"))?;
         let mut caps = vec![
             (role::OWN, ep.0.raw(), rights::ALL, false),
             (SANDBOX_USERS, users_cap.0.raw(), rights::ALL, false),
             (SANDBOX_DESKTOP_USERS, desktop_users.0.raw(), rights::ALL, false),
             (SANDBOX_SYSINFO, sysinfo.0.raw(), rights::ALL, false),
             (SANDBOX_WELCOME_USERS, welcome_users.0.raw(), rights::ALL, false),
+            (SANDBOX_READER_USERS, reader_users.0.raw(), rights::ALL, false),
             (role::ARCHIVE, self.archive.raw(), rights::READ | rights::MAP, false),
         ];
         if granite::log::handle() != 0 {
@@ -1414,6 +1430,23 @@ fn serve(s: &mut Service) {
                         }
                         None => Some((msg, reply)),
                     }
+                } else if badge & READER != 0 {
+                    // The picker's: `settings` and `watch_settings` and nothing else, refused
+                    // here before any call's own checks, so that no call can forget to.
+                    match s.session(badge & !READER) {
+                        Some(i)
+                            if msg.label == users_if::settings::LABEL
+                                || msg.label == users_if::watch_settings::LABEL =>
+                        {
+                            users_if::dispatch(
+                                &mut Calls { s, session: i, access: Access::Reader },
+                                msg,
+                                &buffer,
+                                reply,
+                            )
+                        }
+                        _ => Some((msg, reply)),
+                    }
                 } else if let Some(i) = s.session(badge & !(LIMITED | WELCOME)) {
                     // (A badge with both bits is never minted; it would get the desktop's.)
                     let access = if badge & LIMITED != 0 {
@@ -1594,6 +1627,9 @@ enum Access {
     /// The Welcome window's (note 0024, section 6a): `whoami`, `settings`, `set` of `welcome`
     /// only, `volumes`, `setup`, `add_first` and `restart`.
     Welcome,
+    /// The file picker's (note 0041): `settings` and `watch_settings` only, which the dispatch
+    /// enforces.
+    Reader,
 }
 
 fn to_interface(u: &User) -> users_if::User {
@@ -1629,7 +1665,7 @@ impl Calls<'_> {
     fn full_or_welcome(&self) -> Result<(), UsersError> {
         match self.access {
             Access::Full | Access::Welcome => Ok(()),
-            Access::Desktop => Err(UsersError::NotAllowed),
+            Access::Desktop | Access::Reader => Err(UsersError::NotAllowed),
         }
     }
 
@@ -1850,7 +1886,7 @@ impl Calls<'_> {
         }
         // Every session of this user that watches its settings is told (note 0034).
         let sessions = &self.s.sessions;
-        for (number, note, bits) in &self.s.settings_watchers {
+        for (number, _, note, bits) in &self.s.settings_watchers {
             if sessions.iter().any(|s| s.number == *number && s.user.name == name) {
                 let _ = note.signal(*bits);
             }
@@ -1928,17 +1964,21 @@ impl users_if::Server for Calls<'_> {
         bits: u64,
         reply: users_if::watch_settings::Reply,
     ) {
-        // The session's own capability and the desktop's, as `settings`; not Welcome's.
+        // The session's own capability, the desktop's and the picker's, as `settings`; not
+        // Welcome's.
         if self.access == Access::Welcome {
             return answered(reply.err(UsersError::NotAllowed));
         }
-        let number = self.s.sessions[self.session].number;
+        // It replaces the watch made through the same kind of capability in this session: an
+        // app that has ended can't be told apart from one still running, so a newer watch of
+        // its kind is the only way an old one goes before the session does.
+        let (number, access) = (self.s.sessions[self.session].number, self.access);
         let w = &mut self.s.settings_watchers;
-        w.retain(|w| w.0 != number);
-        if w.len() >= MAX_SYSTEM_WATCHERS {
+        w.retain(|w| !(w.0 == number && w.1 == access));
+        if w.len() >= MAX_SETTINGS_WATCHERS {
             w.remove(0);
         }
-        w.push((number, note, bits));
+        w.push((number, access, note, bits));
         answered(reply.ok())
     }
 
@@ -1986,7 +2026,7 @@ impl users_if::Server for Calls<'_> {
     fn power_off(&mut self, reply: users_if::power_off::Reply) {
         let who = self.s.sessions[self.session].user.name.clone();
         let r = match self.access {
-            Access::Welcome => Err(UsersError::NotAllowed),
+            Access::Welcome | Access::Reader => Err(UsersError::NotAllowed),
             Access::Full | Access::Desktop => self.s.power(&who, false),
         };
         answered(match r {

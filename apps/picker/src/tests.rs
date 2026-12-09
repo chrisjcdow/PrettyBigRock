@@ -363,3 +363,24 @@ fn how_it_looks() {
         h.check_window_picture_in(WindowId::MAIN, &dir(), name);
     }
 }
+
+#[test]
+fn a_new_time_zone_redraws_the_times_while_open() {
+    // The Modified column is drawn, not described, so the window's picture is compared: it
+    // changes when the zone does, and is as before when the zone goes back.
+    let mut h = picker(false, open_file());
+    let id = h.windows()[0];
+    let (two, minus_five) = (pbr_tz::fixed(120).unwrap(), pbr_tz::fixed(-300).unwrap());
+    assert_ne!(format::date(1_700_000_000, &two), format::date(1_700_000_000, &minus_five));
+    let before = h.picture(id).pixels;
+    // As `main.rs` does when the users service says the settings changed.
+    h.app_mut().set_zone(minus_five);
+    h.notify(ZONE_CHANGED);
+    assert_eq!(h.app().request().zone, minus_five);
+    assert_ne!(h.picture(id).pixels, before, "the times weren't drawn again");
+    h.app_mut().set_zone(two);
+    h.notify(ZONE_CHANGED);
+    assert_eq!(h.picture(id).pixels, before);
+    // It is still open, and nothing was chosen.
+    assert!(!h.finished() && chosen(&h).is_none());
+}

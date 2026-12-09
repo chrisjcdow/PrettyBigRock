@@ -185,7 +185,14 @@ pub enum Message {
     Replace(bool),
     /// Cancel, Escape, or closing the window.
     Cancel,
+    /// The user's time zone changed while the window was open ([`Picker::set_zone`]): the
+    /// Modified column is shown again in the new one.
+    ZoneChanged,
 }
+
+/// What `main.rs` sends the window (as bit 9 of a notification; bit 8 is its own) after
+/// [`Picker::set_zone`], so the times are drawn again.
+pub const ZONE_CHANGED: u64 = 1 << 9;
 
 /// The window's size: big enough for the places, a list, and the buttons at 1x on a 1024 x 768
 /// screen with room around it.
@@ -280,6 +287,12 @@ impl<F: Folders> Picker<F> {
     /// How it ended, once it has: what `main.rs` acts on after the window closes.
     pub fn outcome(&self) -> Option<&Outcome> {
         self.outcome.as_ref()
+    }
+
+    /// The user's time zone changed (the picker watches the settings, note 0034): the times
+    /// are shown in `zone` from now on. Send [`ZONE_CHANGED`] after it to have them redrawn.
+    pub fn set_zone(&mut self, zone: Zone) {
+        self.request.zone = zone;
     }
 
     /// The tree it browses: lent to the window while it is open, and taken back afterwards.
@@ -586,6 +599,10 @@ impl<F: Folders> App for Picker<F> {
         }
     }
 
+    fn notified(&self, bits: u64) -> Option<Message> {
+        (bits & ZONE_CHANGED != 0).then_some(Message::ZoneChanged)
+    }
+
     fn close_requested(&self, _window: pbr_sandstone::WindowId) -> Option<Message> {
         // Closing the window is Cancel: the app must still be answered.
         Some(Message::Cancel)
@@ -683,6 +700,8 @@ impl<F: Folders> App for Picker<F> {
                 }
             }
             Message::Cancel => self.finish(Outcome::Cancelled, cx),
+            // Nothing to change: the view is made again from the request's new zone.
+            Message::ZoneChanged => {}
         }
     }
 }
