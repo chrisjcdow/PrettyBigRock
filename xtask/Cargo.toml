@@ -25,6 +25,7 @@ pbr-fs = { path = "../lib/fs" }
 pbr-manifest = { path = "../lib/manifest" }
 pbr-microcode = { path = "../lib/microcode" }
 pbr-rockfs = { path = "../lib/rockfs" }
+pbr-tz = { path = "../lib/tz" }
 
 [dev-dependencies]
 pbr-partition = { path = "../lib/partition" }

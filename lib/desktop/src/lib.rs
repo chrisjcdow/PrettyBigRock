@@ -21,7 +21,9 @@
 //! - [`screens_window`]: the Screens dialog itself;
 //! - [`wallpaper_window`]: the Wallpaper dialog, choosing the wallpaper;
 //! - [`wallmenu`]: the small menu on a right click on the wallpaper;
-//! - [`clock`]: the taskbar's time and date;
+//! - [`clock`]: the taskbar's clocks, by time zone (the main one and up to four more);
+//! - [`clockmenu`]: the small popups on a click on the clock;
+//! - [`timezone_window`]: the Time zone… dialog, choosing the zone and the extra clocks;
 //! - [`confirm`]: asking before Shut down and Restart.
 //!
 //! Each part says where things are (so the app can tell what a click hit) as well as how to
@@ -35,6 +37,7 @@ extern crate alloc;
 
 pub mod arrange;
 pub mod clock;
+pub mod clockmenu;
 pub mod confirm;
 pub mod icons;
 pub mod look;
@@ -44,6 +47,7 @@ pub mod screens;
 pub mod screens_window;
 pub mod shortcuts;
 pub mod taskbar;
+pub mod timezone_window;
 pub mod wallmenu;
 pub mod wallpaper;
 pub mod wallpaper_window;

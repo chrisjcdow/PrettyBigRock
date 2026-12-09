@@ -16,6 +16,7 @@ pbr-interfaces = { path = "../interfaces" }
 pbr-jpeg = { path = "../jpeg" }
 pbr-manifest = { path = "../manifest" }
 pbr-sandstone = { path = "../sandstone" }
+pbr-tz = { path = "../tz" }
 
 [dev-dependencies]
 pbr-testpng = { path = "../testpng" }

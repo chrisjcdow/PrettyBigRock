@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! The taskbar along the bottom of the main screen (1.3's `draw_taskbar` and `taskbar_click`):
-//! the start button on the left, a button for each window, and the clock on the right.
+//! the start button on the left, a button for each window, and the clock on the right, with any
+//! extra clocks (note 0041, section 5) just left of it.
 //!
 //! The drawing and the hit tests share their numbers ([`Taskbar::start_rect`] and the other
 //! `_rect` methods), so a click always lands on what was drawn.
@@ -28,6 +29,15 @@ const GAP: i32 = 6;
 const CLOCK_ROOM: i32 = 120;
 const CLOCK_X_FROM_RIGHT: i32 = 104;
 const CLOCK_W: i32 = 98;
+/// Between two extra clocks, and between the last and the main clock.
+const EXTRA_GAP: i32 = 14;
+/// Between an extra clock's label ("London") and its time.
+const EXTRA_LABEL_GAP: i32 = 6;
+/// The room the window buttons keep when extra clocks are shown: one button's worth. With less
+/// than this left, the extra clocks fold into the main clock's hover text instead (note 0041,
+/// section 5: "if they don't fit the screen's width, the extras fold into the main clock's
+/// hover, and nothing is cut off").
+const BUTTONS_KEEP: i32 = BUTTON_W + GAP;
 
 /// One window's button.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +68,25 @@ pub enum Part {
     Clock,
 }
 
+/// An extra clock on the taskbar (note 0041, section 5): "London 08:52".
+#[derive(Clone, Copy, Debug)]
+pub struct Extra<'a> {
+    /// The place, short: "London".
+    pub label: &'a str,
+    /// The time, "08:52".
+    pub time: &'a str,
+}
+
+impl Extra<'_> {
+    /// How wide it is drawn: its label, a gap, and its time in bold.
+    fn width(&self) -> i32 {
+        TextStyle::PLAIN
+            .width(self.label)
+            .saturating_add(EXTRA_LABEL_GAP)
+            .saturating_add(TextStyle::BOLD.width(self.time))
+    }
+}
+
 /// Everything the taskbar shows.
 #[derive(Clone, Copy, Debug)]
 pub struct Taskbar<'a> {
@@ -71,6 +100,9 @@ pub struct Taskbar<'a> {
     pub time: &'a str,
     /// See `time`.
     pub date: &'a str,
+    /// The extra clocks, in order, left of the main one. Drawn only if they fit
+    /// ([`Taskbar::extras_shown`]); otherwise the desktop puts them in the main clock's hover.
+    pub extras: &'a [Extra<'a>],
 }
 
 impl Taskbar<'_> {
@@ -79,12 +111,38 @@ impl Taskbar<'_> {
         Rect::new(START_X, 5, START_W, HEIGHT - 10)
     }
 
+    /// How much room the extra clocks need: each one's width and a gap after it (the last gap
+    /// separates them from the main clock). Nothing for none.
+    fn extras_width(&self) -> i32 {
+        self.extras.iter().fold(0i32, |w, e| w.saturating_add(e.width()).saturating_add(EXTRA_GAP))
+    }
+
+    /// Whether the extra clocks are drawn: there are some, and all of them fit while the window
+    /// buttons keep [`BUTTONS_KEEP`] of room. When not, none is drawn, rather than some or a
+    /// cut-off one.
+    pub fn extras_shown(&self) -> bool {
+        let room = i64::from(self.width) - i64::from(FIRST_BUTTON_X) - i64::from(CLOCK_ROOM);
+        !self.extras.is_empty() && i64::from(self.extras_width()) <= room - i64::from(BUTTONS_KEEP)
+    }
+
+    /// The part of the bar the extra clocks fill (empty if they aren't shown), just left of the
+    /// main clock.
+    pub fn extras_rect(&self) -> Rect {
+        if !self.extras_shown() {
+            return Rect::new(0, 0, 0, 0);
+        }
+        let width = self.extras_width();
+        Rect::new(self.clock_rect().x.saturating_sub(width), 0, width, HEIGHT)
+    }
+
     /// How wide each window button is: 160, or less when there are so many that they would
-    /// not fit between the start button and the clock (1.3's rule: share what is left, less
+    /// not fit between the start button and the clocks (1.3's rule: share what is left, less
     /// the gaps). Never below nothing, on a screen too narrow for any.
     fn button_width(&self) -> i32 {
         let count = i64::try_from(self.buttons.len()).unwrap_or(i64::MAX);
-        let room = i64::from(self.width) - i64::from(FIRST_BUTTON_X) - i64::from(CLOCK_ROOM);
+        let extras = if self.extras_shown() { i64::from(self.extras_width()) } else { 0 };
+        let room =
+            i64::from(self.width) - i64::from(FIRST_BUTTON_X) - i64::from(CLOCK_ROOM) - extras;
         let width = i64::from(BUTTON_W);
         if count > 0 && count * (width + i64::from(GAP)) > room {
             (room / count - i64::from(GAP)).clamp(0, width) as i32
@@ -134,7 +192,11 @@ impl Taskbar<'_> {
                 return Some(Part::Button(i));
             }
         }
-        if self.clock_rect().contains(x, y) { Some(Part::Clock) } else { None }
+        if self.clock_rect().contains(x, y) || self.extras_rect().contains(x, y) {
+            Some(Part::Clock)
+        } else {
+            None
+        }
     }
 
     /// Draws it into `canvas` (sized `width` x [`HEIGHT`] logical pixels, at any scale).
@@ -175,6 +237,17 @@ impl Taskbar<'_> {
             look::C_CLOCK_DATE,
             TextStyle::PLAIN,
         );
+
+        // The extra clocks, label then time, side by side, each ending a gap before the next.
+        if self.extras_shown() {
+            let mut x = self.extras_rect().x;
+            for e in self.extras {
+                crate::text(canvas, x, 15, e.label, look::C_CLOCK_DATE, TextStyle::PLAIN);
+                let time_x = x + TextStyle::PLAIN.width(e.label) + EXTRA_LABEL_GAP;
+                crate::text(canvas, time_x, 15, e.time, look::C_WHITE, TextStyle::BOLD);
+                x += e.width() + EXTRA_GAP;
+            }
+        }
     }
 }
 
@@ -233,7 +306,8 @@ mod tests {
                 n
             ]
             .leak();
-            Taskbar { width, start_open: false, buttons, time: "", date: "" }.button_width()
+            Taskbar { width, start_open: false, buttons, time: "", date: "", extras: &[] }
+                .button_width()
         };
         assert_eq!(mk(0, 800), 160);
         // 800 - 148 - 120 = 532 of room: three of 160 + 6 = 498 fit, four don't.
@@ -241,5 +315,48 @@ mod tests {
         assert_eq!(mk(4, 800), 532 / 4 - 6);
         assert_eq!(mk(5000, 800), 0);
         assert_eq!(mk(2, 10), 0);
+    }
+
+    fn with_extras(width: i32, extras: &[Extra<'_>]) -> bool {
+        Taskbar { width, start_open: false, buttons: &[], time: "", date: "", extras }
+            .extras_shown()
+    }
+
+    #[test]
+    fn extra_clocks_fold_when_they_do_not_fit() {
+        let two =
+            [Extra { label: "London", time: "08:52" }, Extra { label: "Jezero", time: "14:03" }];
+        assert!(!with_extras(800, &[]));
+        assert!(with_extras(800, &two[..1]));
+        assert!(with_extras(800, &two));
+        // A narrow bar: the room is what is left once a window button's worth is kept.
+        assert!(!with_extras(500, &two));
+        assert!(!with_extras(10, &two));
+        // Four with long labels don't fit in 800 but do in 1280.
+        let four = [Extra { label: "Buenos Aires", time: "05:52" }; 4];
+        assert!(!with_extras(800, &four));
+        assert!(with_extras(1280, &four));
+    }
+
+    #[test]
+    fn shown_extras_take_room_from_the_window_buttons_and_are_clicked_as_the_clock() {
+        let two =
+            [Extra { label: "London", time: "08:52" }, Extra { label: "Jezero", time: "14:03" }];
+        let mk = |extras: &'static [Extra<'static>]| Taskbar {
+            width: 800,
+            start_open: false,
+            buttons: &[],
+            time: "",
+            date: "",
+            extras,
+        };
+        let bar = mk(alloc::vec![two[0], two[1]].leak());
+        let r = bar.extras_rect();
+        // They end a gap before the main clock, and clicking on them is clicking the clock.
+        assert_eq!(i64::from(r.x) + i64::from(r.width), i64::from(bar.clock_rect().x));
+        assert_eq!(bar.part_at(r.x + 3, 10), Some(Part::Clock));
+        assert_eq!(mk(&[]).part_at(r.x + 3, 10), None);
+        // They never reach the start button's side of the buttons' share.
+        assert!(r.x >= FIRST_BUTTON_X + BUTTONS_KEEP);
     }
 }

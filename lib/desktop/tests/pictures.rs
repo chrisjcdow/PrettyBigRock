@@ -11,7 +11,7 @@ use common::Sheet;
 use pbr_desktop::icons::{self, Icon};
 use pbr_desktop::menu::{Choice, Item, StartMenu};
 use pbr_desktop::shortcuts::{self, Shortcut};
-use pbr_desktop::taskbar::{self, TaskButton, Taskbar};
+use pbr_desktop::taskbar::{self, Extra, TaskButton, Taskbar};
 use pbr_desktop::wallmenu::{WallItem, WallMenu};
 use pbr_desktop::wallpaper;
 use pbr_draw::Rect;
@@ -110,6 +110,7 @@ fn taskbar_picture(scale: u32, open: bool) -> Sheet {
         buttons: &list,
         time: "14:05",
         date: "13 Nov 2026",
+        extras: &[],
     };
     let mut sheet = Sheet::new(800 * scale, taskbar::HEIGHT as u32 * scale, 0x000000);
     bar.draw(&mut sheet.canvas(scale));
@@ -124,6 +125,38 @@ fn taskbar() {
 #[test]
 fn taskbar_2x_with_the_start_button_pressed() {
     taskbar_picture(2, true).check("taskbar-2x-open");
+}
+
+/// The taskbar with the main clock and extra clocks (note 0041, section 5), `width` wide.
+fn extras_picture(width: i32, extras: &[Extra<'_>]) -> Sheet {
+    let list = buttons();
+    let bar = Taskbar {
+        width,
+        start_open: false,
+        buttons: &list,
+        time: "14:05",
+        date: "9 Dec 2026",
+        extras,
+    };
+    let mut sheet = Sheet::new(width as u32, taskbar::HEIGHT as u32, 0x000000);
+    bar.draw(&mut sheet.canvas(1));
+    sheet
+}
+
+#[test]
+fn taskbar_with_two_extra_clocks() {
+    let two = [Extra { label: "London", time: "12:05" }, Extra { label: "Jezero", time: "14:03" }];
+    extras_picture(800, &two).check("taskbar-extra-clocks");
+}
+
+/// Too little room: the extra clocks are not drawn at all (the desktop puts them in the main
+/// clock's hover), and nothing is cut off: the picture is the plain taskbar's.
+#[test]
+fn taskbar_with_too_little_room_for_its_extra_clocks() {
+    let two = [Extra { label: "London", time: "12:05" }, Extra { label: "Jezero", time: "14:03" }];
+    let narrow = extras_picture(520, &two);
+    narrow.check("taskbar-extra-clocks-no-room");
+    assert_eq!(narrow.pixels, extras_picture(520, &[]).pixels);
 }
 
 const APPS: [(Icon, &str); 7] = [
@@ -183,8 +216,14 @@ fn the_desktop_with_its_shortcuts_and_a_taskbar() {
     let mut sheet = wall(640, 480, 1);
     let height = 480 - taskbar::HEIGHT;
     let list: Vec<Shortcut> = APPS.iter().map(|&(icon, label)| Shortcut { icon, label }).collect();
-    let bar =
-        Taskbar { width: 640, start_open: false, buttons: &[], time: "14:05", date: "13 Nov 2026" };
+    let bar = Taskbar {
+        width: 640,
+        start_open: false,
+        buttons: &[],
+        time: "14:05",
+        date: "13 Nov 2026",
+        extras: &[],
+    };
     let mut canvas = sheet.canvas(1);
     shortcuts::draw(&mut canvas, &list, Some(2), height);
     bar.draw(&mut canvas.sub(Rect::new(0, height, 640, taskbar::HEIGHT)));

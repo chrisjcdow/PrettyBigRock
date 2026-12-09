@@ -34,19 +34,22 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec;
 use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
 use granite::lock::Lock;
 use granite::time;
 use pbr_desktop::arrange::{self, Request};
+use pbr_desktop::clockmenu::{ClockInfo, ClockMenu};
 use pbr_desktop::confirm::{self, Confirm, Notice, Power};
 use pbr_desktop::icons::Icon;
 use pbr_desktop::menu::{Choice, Item, StartMenu};
 use pbr_desktop::screens::Arrangement;
 use pbr_desktop::screens_window::{self, Pending, SETTLED, ScreensWindow};
 use pbr_desktop::shortcuts::{self, Shortcut};
-use pbr_desktop::taskbar::{self, Part, TaskButton, Taskbar};
+use pbr_desktop::taskbar::{self, Extra, Part, TaskButton, Taskbar};
+use pbr_desktop::timezone_window::{self, TimezoneWindow};
 use pbr_desktop::wallmenu::{WallItem, WallMenu};
 use pbr_desktop::wallpaper_window::{self, WallpaperWindow};
 use pbr_desktop::wallpapers::{self, Kind};
@@ -164,6 +167,28 @@ struct Choosing {
     views: u32,
 }
 
+/// The Time zone window while it is open, run as the Wallpaper window is (note 0041).
+struct Zoning {
+    rt: Runtime<TimezoneWindow>,
+    last: Vec<String>,
+    views: u32,
+}
+
+/// What a click on the taskbar's clock opened, while it is open: the right-click menu with
+/// Time zone…, or the left-click list of every clock's full text.
+enum ClockPopup {
+    Menu { win: Win, hovered: bool },
+    Info { win: Win, lines: Vec<String> },
+}
+
+impl ClockPopup {
+    fn win(&self) -> Win {
+        match self {
+            ClockPopup::Menu { win, .. } | ClockPopup::Info { win, .. } => *win,
+        }
+    }
+}
+
 struct Desktop {
     conn: Connection,
     sandbox: Option<sandbox::Client>,
@@ -171,8 +196,13 @@ struct Desktop {
     files: Files,
     /// The user's display name, for the start menu.
     name: String,
-    /// Minutes east of UTC.
-    timezone: i32,
+    /// The time zone the clock shows (the `timezone` setting; UTC if there is none).
+    timezone: pbr_tz::Zone,
+    /// The extra clocks (the `clocks` setting), in order.
+    clocks: Vec<pbr_tz::Zone>,
+    /// The two settings as written, for the Time zone window.
+    timezone_text: Option<String>,
+    clocks_text: Vec<String>,
     /// The `wallpaper` setting (none: the default, the photo).
     wallpaper: Option<String>,
     /// The Welcome window hasn't been answered: it is opened at start.
@@ -198,6 +228,13 @@ struct Desktop {
     arranging: Option<Arranging>,
     /// The Wallpaper window, while it is open (one at a time).
     choosing: Option<Choosing>,
+    /// The Time zone window, while it is open (one at a time).
+    zoning: Option<Zoning>,
+    /// The popup a click on the clock opened.
+    clock_popup: Option<ClockPopup>,
+    /// When the display server last closed the clock's popup itself, as `menu_dismissed`
+    /// does for the start menu: the press on the clock that closed it doesn't open it again.
+    clock_dismissed: Option<u64>,
     /// The taskbar, and the screen it is on.
     panel: Option<(u32, Win)>,
     menu: Option<Menu>,
@@ -213,8 +250,10 @@ struct Desktop {
     /// (`time::now`). A press on the start button closes it that way first; without this, the
     /// same press would then open it again.
     menu_dismissed: Option<u64>,
-    /// What the taskbar's clock last showed, as written to the log.
+    /// What the taskbar's clocks last showed, as written to the log.
     clock_said: String,
+    /// The extra clocks didn't fit, and are in the main clock's list instead (last logged).
+    extras_folded: bool,
     /// The photo wallpaper being made, if one is.
     photo_job: Option<PhotoJob>,
 }
@@ -268,6 +307,30 @@ impl Choosing {
     }
 }
 
+impl Zoning {
+    /// Writes what the Time zone window shows to the log when it has changed, as the Wallpaper
+    /// window does, for the desktop boot's test runner.
+    fn report(&mut self) {
+        let mut lines = Vec::new();
+        for (id, win) in self.rt.windows() {
+            lines.push(format!("window {} is {}", id.0, win.number()));
+            for d in self.rt.describe(id) {
+                lines.push(format!("widget {} {}", id.0, d.line()));
+            }
+        }
+        lines.extend(self.rt.app().lines());
+        if lines != self.last {
+            self.views += 1;
+            say!("timezone view {}", self.views);
+            for l in &lines {
+                say!("timezone {l}");
+            }
+            say!("timezone view {} done", self.views);
+            self.last = lines;
+        }
+    }
+}
+
 /// The window an event is for, if it is for one.
 fn window_of(event: &Event) -> Option<Win> {
     match event {
@@ -311,7 +374,10 @@ fn main(mut start: granite::Start) -> i32 {
         users,
         files,
         name: String::new(),
-        timezone: 0,
+        timezone: pbr_tz::utc(),
+        clocks: Vec::new(),
+        timezone_text: None,
+        clocks_text: Vec::new(),
         wallpaper: None,
         welcome: false,
         apps: Vec::new(),
@@ -322,6 +388,9 @@ fn main(mut start: granite::Start) -> i32 {
         noticed: None,
         arranging: None,
         choosing: None,
+        zoning: None,
+        clock_popup: None,
+        clock_dismissed: None,
         panel: None,
         menu: None,
         wall_menu: None,
@@ -331,6 +400,7 @@ fn main(mut start: granite::Start) -> i32 {
         last_click: None,
         menu_dismissed: None,
         clock_said: String::new(),
+        extras_folded: false,
         photo_job: None,
     };
     d.who();
@@ -372,6 +442,10 @@ fn main(mut start: granite::Start) -> i32 {
             Some(e) => e,
             None => continue,
         };
+        let event = match d.for_timezone(event) {
+            Some(e) => e,
+            None => continue,
+        };
         if !d.handle(event, &mut code) {
             break;
         }
@@ -389,9 +463,7 @@ impl Desktop {
             Err(e) => say!("whoami: {e}"),
         }
         if let Ok(list) = u.settings() {
-            if let Some(tz) = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE) {
-                self.timezone = pbr_manifest::settings::timezone_minutes(&tz.value).unwrap_or(0);
-            }
+            self.read_clock_settings(&list);
             self.wallpaper = list
                 .iter()
                 .find(|s| s.key == pbr_manifest::settings::WALLPAPER)
@@ -708,11 +780,21 @@ impl Desktop {
 
     fn draw_panel(&mut self) {
         let Some((_, win)) = self.panel else { return };
-        let (time, date) = clock::local(time::wall_seconds(), self.timezone);
-        // For the desktop boot's runner, which checks the clock shows the time.
-        let said = format!("{time} {date}");
+        let now = time::wall_seconds();
+        let shown = clock::local(now, &self.timezone);
+        let (time, date) = (shown.time.as_str(), shown.date.as_str());
+        let extra_shown: Vec<(String, clock::Shown)> =
+            self.clocks.iter().map(|z| (clock::label(z), clock::local(now, z))).collect();
+        let extras: Vec<Extra<'_>> =
+            extra_shown.iter().map(|(label, s)| Extra { label, time: &s.time }).collect();
+        // For the desktop boot's runner, which checks the clock shows the time. The extra
+        // clocks are said on lines of their own, and whether they fit.
+        let said = self.clocks_said(&shown, &extra_shown);
         if said != self.clock_said {
-            say!("clock {said}");
+            say!("clock {} {} {}", shown.time, shown.date, shown.abbreviation);
+            for (label, s) in &extra_shown {
+                say!("extra clock {label} {} {}", s.time, s.abbreviation);
+            }
             self.clock_said = said;
         }
         let width = self.taskbar_width();
@@ -729,7 +811,12 @@ impl Desktop {
                 not_responding: w.not_responding,
             })
             .collect();
-        let bar = Taskbar { width, start_open, buttons: &buttons, time: &time, date: &date };
+        let bar = Taskbar { width, start_open, buttons: &buttons, time, date, extras: &extras };
+        let folded = !extras.is_empty() && !bar.extras_shown();
+        if folded != self.extras_folded {
+            self.extras_folded = folded;
+            say!("extra clocks {}", if folded { "folded into the clock's hover" } else { "shown" });
+        }
         let r = self.conn.draw(win, |canvas| {
             bar.draw(canvas);
             Damage::new()
@@ -759,15 +846,40 @@ impl Desktop {
         }
     }
 
-    /// Redraws the clock when the time it shows has changed, and sets the timer again for
-    /// the next minute. A change of time zone comes as [`SETTINGS_CHANGED`] instead.
+    /// The extra clocks' labels and times, as the taskbar draws them.
+    fn extra_texts(&self) -> Vec<(String, String)> {
+        let now = time::wall_seconds();
+        self.clocks.iter().map(|z| (clock::label(z), clock::local(now, z).time)).collect()
+    }
+
+    /// Everything the clocks show, as one line to tell whether it has changed.
+    fn clocks_said(&self, main: &clock::Shown, extras: &[(String, clock::Shown)]) -> String {
+        let mut said = format!("{} {} {}", main.time, main.date, main.abbreviation);
+        for (label, s) in extras {
+            said.push_str(&format!("|{label} {} {}", s.time, s.abbreviation));
+        }
+        said
+    }
+
+    /// Redraws the clocks when what they show has changed, and sets the timer again for the
+    /// earliest moment any of them shows a new minute: the next whole minute, a change of summer
+    /// time, or a Mars clock's own minute (note 0041, decision 4). Nothing polls. A change of
+    /// time zone comes as [`SETTINGS_CHANGED`] instead, which ends here too.
     fn tick(&mut self) {
-        let (time, date) = clock::local(time::wall_seconds(), self.timezone);
-        if format!("{time} {date}") != self.clock_said {
+        let now = time::wall_seconds();
+        let main = clock::local(now, &self.timezone);
+        let extras: Vec<(String, clock::Shown)> =
+            self.clocks.iter().map(|z| (clock::label(z), clock::local(now, z))).collect();
+        if self.clocks_said(&main, &extras) != self.clock_said {
             self.draw_panel();
         }
-        let next = clock::until_next_minute(time::wall_seconds());
-        self.conn.set_timer(CLOCK, time::after_ms(next * 1000));
+        let zones: Vec<pbr_tz::Zone> =
+            core::iter::once(self.timezone).chain(self.clocks.iter().copied()).collect();
+        // Seconds from now; at least one, so a clock that is a moment early isn't asked again
+        // at once. (`next_change` is always later than `now`.)
+        let at = clock::next_change(now, &zones).unwrap_or(i64::MAX);
+        let seconds = u64::try_from(at).unwrap_or(0).saturating_sub(now).max(1);
+        self.conn.set_timer(CLOCK, time::after_ms(seconds.saturating_mul(1000)));
     }
 
     /// The user's settings changed: the time zone is read again, and the clock redrawn if it
@@ -776,9 +888,7 @@ impl Desktop {
         if let Some(u) = &self.users
             && let Ok(list) = u.settings()
         {
-            let tz = list.iter().find(|s| s.key == pbr_manifest::settings::TIMEZONE);
-            self.timezone =
-                tz.and_then(|s| pbr_manifest::settings::timezone_minutes(&s.value)).unwrap_or(0);
+            self.read_clock_settings(&list);
             let wallpaper = list
                 .iter()
                 .find(|s| s.key == pbr_manifest::settings::WALLPAPER)
@@ -788,7 +898,24 @@ impl Desktop {
                 self.redraw_backgrounds();
             }
         }
+        self.tell_timezone_window();
         self.tick();
+    }
+
+    /// Reads `timezone` and `clocks` from the user's settings (through `pbr_tz::setting`, which
+    /// understands a place's name and a fixed offset alike; a value it doesn't know is as if
+    /// there were none, which is UTC and no extra clocks). `clocks` is zone names separated by
+    /// spaces.
+    fn read_clock_settings(&mut self, list: &[users::Setting]) {
+        use pbr_manifest::settings::{CLOCKS, MAX_CLOCKS, TIMEZONE};
+        let value = |key: &str| list.iter().find(|s| s.key == key).map(|s| s.value.clone());
+        self.timezone_text = value(TIMEZONE);
+        self.timezone =
+            self.timezone_text.as_deref().and_then(pbr_tz::setting).unwrap_or_else(pbr_tz::utc);
+        self.clocks_text =
+            value(CLOCKS).map(|v| v.split(' ').map(String::from).collect()).unwrap_or_default();
+        self.clocks =
+            self.clocks_text.iter().filter_map(|c| pbr_tz::setting(c)).take(MAX_CLOCKS).collect();
     }
 
     /// Asks the users service to signal [`SETTINGS_CHANGED`] when this user's settings change
@@ -1089,6 +1216,8 @@ impl Desktop {
             let _ = self.conn.destroy(m.win);
             say!("wallpaper menu closed.");
         }
+        // The clock's popups close wherever the wallpaper's menu does: only one popup is open.
+        self.close_clock_popup();
     }
 
     /// A pointer event in the wallpaper's menu: an item is chosen when the button is let
@@ -1115,6 +1244,239 @@ impl Desktop {
             }
             _ => {}
         }
+    }
+
+    // ---- The clock's popups and the Time zone window ---------------------------------------
+
+    /// The part of the taskbar at (`x`, `y`), as it is drawn now (the extra clocks take room
+    /// from the window buttons, so the geometry needs them).
+    fn panel_part(&self, x: i32, y: i32) -> Option<Part> {
+        let made = self.buttons();
+        let buttons: Vec<TaskButton<'_>> = made
+            .iter()
+            .map(|(icon, title, w)| TaskButton {
+                icon: *icon,
+                title,
+                focused: w.focused,
+                minimised: w.minimised,
+                attention: w.attention,
+                not_responding: w.not_responding,
+            })
+            .collect();
+        let texts = self.extra_texts();
+        let extras: Vec<Extra<'_>> =
+            texts.iter().map(|(label, time)| Extra { label, time }).collect();
+        Taskbar {
+            width: self.taskbar_width(),
+            start_open: false,
+            buttons: &buttons,
+            time: "",
+            date: "",
+            extras: &extras,
+        }
+        .part_at(x, y)
+    }
+
+    /// Opens the popup over the clock, with the serial of the click that asked for it: the menu
+    /// with Time zone… (`menu`), or each clock's full text (the hover text of note 0041,
+    /// decision 10: the display server has no tooltips, so a click shows it). It sits just above
+    /// the taskbar at its right end. A second left click on the clock closes the list.
+    fn open_clock_popup(&mut self, p: PointerEvent, menu: bool) {
+        let Some((_, panel)) = self.panel else { return };
+        // A press on the clock while its popup is open only closes it. The display server
+        // closes a popup on a press outside it before passing the press on, so the popup is
+        // usually gone by now: `clock_dismissed` says it went a moment ago.
+        let dismissed =
+            self.clock_dismissed.take().is_some_and(|t| time::now().saturating_sub(t) < DISMISS_NS);
+        if self.clock_popup.is_some() || dismissed {
+            self.close_clock_popup();
+            return;
+        }
+        let now = time::wall_seconds();
+        let mut lines = vec![clock::hover_text(now, &self.timezone)];
+        lines.extend(self.clocks.iter().map(|z| clock::hover_text(now, z)));
+        let (w, h) = if menu { ClockMenu::size() } else { ClockInfo { lines: &lines }.size() };
+        let at = (self.taskbar_width().saturating_sub(w + 4), -h);
+        let title = if menu { "Clock menu" } else { "Clocks" };
+        match self.conn.create_child(
+            WindowKind::Popup,
+            panel,
+            title,
+            (w as u32, h as u32),
+            WindowFlags::default(),
+            at,
+            p.serial,
+        ) {
+            Ok(win) if menu => {
+                self.clock_popup = Some(ClockPopup::Menu { win, hovered: false });
+                say!("the clock's menu open.");
+            }
+            Ok(win) => {
+                say!("the clock's hover open, {} lines.", lines.len());
+                for l in &lines {
+                    say!("the clock's hover: {l}");
+                }
+                self.clock_popup = Some(ClockPopup::Info { win, lines });
+            }
+            Err(e) => say!("the clock's popup: {e:?}"),
+        }
+    }
+
+    fn draw_clock_popup(&mut self) {
+        let Some(c) = &self.clock_popup else { return };
+        let r = match c {
+            ClockPopup::Menu { win, hovered } => {
+                let menu = ClockMenu { hovered: *hovered };
+                self.conn.draw(*win, |canvas| {
+                    menu.draw(canvas);
+                    Damage::new()
+                })
+            }
+            ClockPopup::Info { win, lines } => {
+                let info = ClockInfo { lines };
+                self.conn.draw(*win, |canvas| {
+                    info.draw(canvas);
+                    Damage::new()
+                })
+            }
+        };
+        if let Err(e) = r {
+            say!("drawing the clock's popup: {e:?}");
+        }
+    }
+
+    fn close_clock_popup(&mut self) {
+        if let Some(c) = self.clock_popup.take() {
+            let _ = self.conn.destroy(c.win());
+            say!("the clock's popup closed.");
+        }
+    }
+
+    /// A pointer event in the clock's popup: Time zone… is chosen when the button is let go
+    /// over it, as in the other menus.
+    fn clock_popup_pointer(&mut self, p: PointerEvent) {
+        let Some(ClockPopup::Menu { hovered, .. }) = &mut self.clock_popup else { return };
+        let over = ClockMenu::hits(p.x, p.y);
+        match p.what {
+            PointerKind::Moved if over != *hovered => {
+                *hovered = over;
+                self.draw_clock_popup();
+            }
+            PointerKind::Left if *hovered => {
+                *hovered = false;
+                self.draw_clock_popup();
+            }
+            PointerKind::Button { button: LEFT, pressed: false } if over => {
+                self.close_clock_popup();
+                self.open_timezone();
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the Time zone window, or brings the one that is open forward.
+    fn open_timezone(&mut self) {
+        if let Some(z) = &self.zoning {
+            if let Some((_, win)) = z.rt.windows().first().copied() {
+                self.give_keyboard(win, "Time zone");
+            }
+            return;
+        }
+        let window = TimezoneWindow::new(self.timezone_text.as_deref(), &self.clocks_text);
+        let mut rt = Runtime::new(window, timezone_window::settings());
+        if !rt.open(&mut self.conn) {
+            say!("couldn't open the time zone window.");
+            return;
+        }
+        say!("timezone window open");
+        if let Some((_, win)) = rt.windows().first().copied() {
+            self.give_keyboard(win, "Time zone");
+        }
+        let mut z = Zoning { rt, last: Vec::new(), views: 0 };
+        z.report();
+        self.zoning = Some(z);
+    }
+
+    /// Gives `event` to the Time zone window if it is for that window, carries out what it
+    /// asked for (the `timezone` or `clocks` setting), and closes it when it ends; returns the
+    /// event if it is the desktop's.
+    fn for_timezone(&mut self, event: Event) -> Option<Event> {
+        let Some(z) = self.zoning.as_ref() else { return Some(event) };
+        let lost = matches!(event, Event::Lost(_));
+        let ours =
+            window_of(&event).is_some_and(|w| z.rt.windows().iter().any(|(_, win)| *win == w));
+        if !lost && !ours {
+            return Some(event);
+        }
+        let mut z = self.zoning.take()?;
+        z.rt.handle(&mut self.conn, event);
+        let mut answered = false;
+        while let Some(request) = z.rt.app_mut().take_request() {
+            let done = match &request {
+                timezone_window::Request::Timezone(zone) => self.set_timezone(zone),
+                timezone_window::Request::Clocks(zones) => self.set_clocks(zones),
+            };
+            match done {
+                Ok(()) => z.rt.app_mut().accepted(&request),
+                Err(why) => z.rt.app_mut().refused(&why),
+            }
+            answered = true;
+        }
+        if answered {
+            z.rt.handle(&mut self.conn, Event::Notified(timezone_window::SETTLED));
+        }
+        for line in z.rt.app_mut().take_log() {
+            say!("timezone {line}");
+        }
+        if z.rt.finished() {
+            for (_, win) in z.rt.windows() {
+                let _ = self.conn.destroy(win);
+            }
+            say!("timezone window closed");
+        } else {
+            z.report();
+            self.zoning = Some(z);
+        }
+        lost.then_some(event)
+    }
+
+    /// Sets the user's `timezone` setting through the users service and shows the new time.
+    fn set_timezone(&mut self, zone: &str) -> Result<(), String> {
+        let Some(u) = &self.users else { return Err(String::from("there is no users service")) };
+        if let Err(e) = u.set(pbr_manifest::settings::TIMEZONE, zone) {
+            say!("timezone not set: {e}");
+            return Err(format!("{e}"));
+        }
+        say!("timezone set {zone}");
+        self.timezone = pbr_tz::setting(zone).unwrap_or_else(pbr_tz::utc);
+        self.timezone_text = Some(String::from(zone));
+        self.tick();
+        Ok(())
+    }
+
+    /// Sets the user's `clocks` setting (the zones, separated by spaces) and shows them. None
+    /// at all is a request to remove the setting, which the users service does for an empty
+    /// value: it is then as if there had never been one.
+    fn set_clocks(&mut self, zones: &[String]) -> Result<(), String> {
+        let Some(u) = &self.users else { return Err(String::from("there is no users service")) };
+        let value = zones.join(" ");
+        if let Err(e) = u.set(pbr_manifest::settings::CLOCKS, &value) {
+            say!("clocks not set: {e}");
+            return Err(format!("{e}"));
+        }
+        say!("clocks set {}", if zones.is_empty() { "none" } else { &value });
+        self.clocks_text = zones.to_vec();
+        self.clocks = zones.iter().filter_map(|c| pbr_tz::setting(c)).collect();
+        self.tick();
+        Ok(())
+    }
+
+    /// The settings were changed from elsewhere: the Time zone window, if open, shows them.
+    fn tell_timezone_window(&mut self) {
+        let Some(z) = &mut self.zoning else { return };
+        z.rt.app_mut().settings_changed(self.timezone_text.as_deref(), &self.clocks_text);
+        z.rt.handle(&mut self.conn, Event::Notified(timezone_window::SETTLED));
+        z.report();
     }
 
     /// Opens the Screens window, or brings the one that is open forward.
@@ -1417,7 +1779,17 @@ impl Desktop {
             })
             .collect();
         let width = s.size.width as i32;
-        let bar = Taskbar { width, start_open: false, buttons: &buttons, time: "", date: "" };
+        let texts = self.extra_texts();
+        let extras: Vec<Extra<'_>> =
+            texts.iter().map(|(label, time)| Extra { label, time }).collect();
+        let bar = Taskbar {
+            width,
+            start_open: false,
+            buttons: &buttons,
+            time: "",
+            date: "",
+            extras: &extras,
+        };
         let top = s.y + s.size.height as i32 - taskbar::HEIGHT;
         for (i, b) in buttons.iter().enumerate() {
             let Some(r) = bar.button_rect(i) else { continue };
@@ -1511,11 +1883,24 @@ impl Desktop {
             self.wall_menu_pointer(p);
             return;
         }
-        // A right click on a wallpaper (any screen's) opens the menu with Screens….
+        if let Some(c) = &self.clock_popup
+            && p.window == c.win()
+        {
+            self.clock_popup_pointer(p);
+            return;
+        }
+        // A right click on the clock opens the menu with Time zone…; on a wallpaper (any
+        // screen's), the one with Screens… and Wallpaper….
         if matches!(p.what, PointerKind::Button { button: RIGHT, pressed: true }) {
             self.close_menu();
             self.close_wall_menu();
-            self.open_wall_menu(p);
+            if self.panel.is_some_and(|(_, w)| w == p.window) {
+                if self.panel_part(p.x, p.y) == Some(Part::Clock) {
+                    self.open_clock_popup(p, true);
+                }
+            } else {
+                self.open_wall_menu(p);
+            }
             return;
         }
         if !pressed {
@@ -1536,12 +1921,16 @@ impl Desktop {
                     not_responding: w.not_responding,
                 })
                 .collect();
+            let texts = self.extra_texts();
+            let extras: Vec<Extra<'_>> =
+                texts.iter().map(|(label, time)| Extra { label, time }).collect();
             let bar = Taskbar {
                 width: self.taskbar_width(),
                 start_open: self.menu.is_some(),
                 buttons: &buttons,
                 time: "",
                 date: "",
+                extras: &extras,
             };
             // The press that just closed the menu (the display server closes a popup on a press
             // outside it, before passing the press on) only closes it, as the Windows key does.
@@ -1552,6 +1941,8 @@ impl Desktop {
             match bar.part_at(p.x, p.y) {
                 Some(Part::Start) if dismissed => {}
                 Some(Part::Start) => self.toggle_menu(p.serial),
+                // The clocks' full text, where a hover would show it (see `clockmenu`).
+                Some(Part::Clock) => self.open_clock_popup(p, false),
                 Some(Part::Button(i)) => {
                     let Some(w) = self.windows.get(i) else { return };
                     // A click on the focused window's button minimises it; on any other, it
@@ -1606,6 +1997,8 @@ impl Desktop {
                     self.draw_menu();
                 } else if self.wall_menu.as_ref().is_some_and(|m| m.win == window) {
                     self.draw_wall_menu();
+                } else if self.clock_popup.as_ref().is_some_and(|c| c.win() == window) {
+                    self.draw_clock_popup();
                 }
             }
             // A popup closed by the display server (a click elsewhere): it is the app's to
@@ -1616,6 +2009,9 @@ impl Desktop {
                     self.menu_dismissed = Some(time::now());
                 } else if self.wall_menu.as_ref().is_some_and(|m| m.win == window) {
                     self.close_wall_menu();
+                } else if self.clock_popup.as_ref().is_some_and(|c| c.win() == window) {
+                    self.close_clock_popup();
+                    self.clock_dismissed = Some(time::now());
                 }
             }
             Event::Pointer(p) => self.pointer(p),
@@ -1625,7 +2021,7 @@ impl Desktop {
             Event::Screenshot { window } => {
                 // The local time names the file; the desktop knows the time zone, so the tool
                 // needn't ask the users service.
-                let stamp = clock::stamp(time::wall_seconds(), self.timezone);
+                let stamp = clock::stamp(time::wall_seconds(), &self.timezone);
                 let kind = if window { "window" } else { "desktop" };
                 self.launch_with("screenshot", &alloc::format!("{kind} {stamp}"));
             }

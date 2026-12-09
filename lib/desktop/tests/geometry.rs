@@ -120,7 +120,7 @@ fn buttons(n: usize) -> Vec<TaskButton<'static>> {
 }
 
 fn bar<'a>(width: i32, buttons: &'a [TaskButton<'a>]) -> Taskbar<'a> {
-    Taskbar { width, start_open: false, buttons, time: "14:05", date: "13 Nov 2026" }
+    Taskbar { width, start_open: false, buttons, time: "14:05", date: "13 Nov 2026", extras: &[] }
 }
 
 #[test]

@@ -920,4 +920,5 @@ dependencies = [
  "pbr-partition",
  "pbr-rockfs",
  "pbr-testpng",
+ "pbr-tz",
 ]

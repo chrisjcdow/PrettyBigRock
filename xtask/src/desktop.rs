@@ -383,7 +383,7 @@ pub fn last_gallery_view(text: &str) -> Option<GalleryView> {
 /// `screens` is the desktop's Screens window, whose lines the desktop writes as
 /// `desktop: screens …`.
 pub fn last_program_view(text: &str, program: &str) -> Option<GalleryView> {
-    let prefix = if program == "screens" || program == "wallpaper" {
+    let prefix = if matches!(program, "screens" | "wallpaper" | "timezone") {
         format!("[desktop] desktop: {program} ")
     } else {
         format!("[{program}] {program}: ")
@@ -416,6 +416,26 @@ fn icon_line(l: &str) -> Option<(String, String, pbr_desktop::icons::Icon, (i32,
     let (icon, at) = rest.split_once(" at ")?;
     let icon = pbr_desktop::icons::Icon::from_name(icon);
     Some((app.to_string(), title.to_string(), icon, pair(at.trim(), ',')?))
+}
+
+/// The host's clock, in seconds since 1970 (the guest's starts from it).
+fn host_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The zone a setting's value names (`+02:00`, `Europe/London`).
+fn zone_of(value: &str) -> Result<pbr_tz::Zone, String> {
+    pbr_tz::setting(value).ok_or(format!("{value} is not a time zone"))
+}
+
+/// Whether the desktop's `TIME DATE ABBREVIATION` was what `zone`'s clock showed within the
+/// last few minutes of the host's time (the desktop writes the line only when it changes).
+fn shown_lately(shown: &str, zone: &pbr_tz::Zone) -> bool {
+    let now = host_seconds();
+    (0..=5u64).any(|m| {
+        let s = pbr_desktop::clock::local(now.saturating_sub(m * 60), zone);
+        format!("{} {} {}", s.time, s.date, s.abbreviation) == shown
+    })
 }
 
 /// A running desktop boot.
@@ -1117,10 +1137,10 @@ impl Run<'_> {
         }
         // A new time zone shows on the taskbar's clock at once: the desktop is told the
         // setting changed (note 0034), rather than reading it again on a timer. Then back.
-        for (zone, minutes) in [("+02:00", 120), ("+00:00", 0)] {
+        for zone in ["+02:00", "+00:00"] {
             let drawn = self.count("desktop: clock ");
             self.terminal_line(&format!("set timezone {zone}"))?;
-            self.clock_in(minutes, drawn + 1)?;
+            self.clock_in(&zone_of(zone)?, drawn + 1)?;
         }
         self.layouts()?;
         self.minimise(&w)?;
@@ -1156,6 +1176,7 @@ impl Run<'_> {
             buttons: &[],
             time: "",
             date: "",
+            extras: &[],
         };
         let c = empty.clock_rect();
         let clock = pbr_draw::Rect::new(c.x, height + c.y, c.width, c.height);
@@ -1278,17 +1299,18 @@ impl Run<'_> {
     }
 
     /// The taskbar's clock shows the time and date: the guest's clock is the host's (QEMU
-    /// starts it from the host's, in UTC), and the test user's time zone is +00:00.
+    /// starts it from the host's, in UTC), and the test user's time zone is UTC (none set).
     fn clock(&mut self) -> Result<(), String> {
-        self.clock_in(0, 1)
+        self.clock_in(&pbr_tz::utc(), 1)
     }
 
     /// Waits for the clock to have been drawn at least `n` times, the last time showing the
     /// host's time (up to a few minutes ago: the line is written only when the clock changes)
-    /// in the time zone `minutes` east of UTC. It waits for that, rather than checking the
+    /// in `zone`: the time, the day and the zone's abbreviation, as the desktop's line
+    /// `clock TIME DATE ABBREVIATION` gives them. It waits for that, rather than checking the
     /// `n`th line: the minute may tick over just before a change of time zone is drawn, which
     /// on a slow machine (ARM64 emulated) adds a line in the old zone first.
-    fn clock_in(&mut self, minutes: i32, n: usize) -> Result<(), String> {
+    fn clock_in(&mut self, zone: &pbr_tz::Zone, n: usize) -> Result<(), String> {
         let shows_the_time =
             |t: &str| {
                 let Some(shown) = t.lines().rev().find_map(|l| {
@@ -1296,23 +1318,14 @@ impl Run<'_> {
                 }) else {
                     return false;
                 };
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                t.matches("desktop: clock ").count() >= n
-                    && (0..=5u64).any(|m| {
-                        let (time, date) =
-                            pbr_desktop::clock::local(now.saturating_sub(m * 60), minutes);
-                        format!("{time} {date}") == shown
-                    })
+                t.matches("desktop: clock ").count() >= n && shown_lately(&shown, zone)
             };
-        let (time, date) = pbr_desktop::clock::local(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
-            minutes,
-        );
-        self.wait(&format!("the taskbar's clock to show {time} {date}"), shows_the_time).map(|_| ())
+        let s = pbr_desktop::clock::local(host_seconds(), zone);
+        self.wait(
+            &format!("the taskbar's clock to show {} {} {}", s.time, s.date, s.abbreviation),
+            shows_the_time,
+        )
+        .map(|_| ())
     }
 
     /// Launches `app` with a double click on its desktop icon, and waits for its window,
@@ -2221,6 +2234,7 @@ impl Run<'_> {
             buttons: &[],
             time: "",
             date: "",
+            extras: &[],
         };
         let start = empty.start_rect();
         let scale = bar.scale as i32;
@@ -2467,6 +2481,7 @@ impl Run<'_> {
         // its next step, which stops the display server.
         self.screens_dialog(first)?;
         self.wallpaper_dialog(first)?;
+        self.timezone_dialog(first)?;
         self.calculator(first)?;
         self.snake(first)?;
         self.paint(first)?;
@@ -3189,6 +3204,121 @@ impl Run<'_> {
             self.desktop_pictures_of(Some(name))?;
         }
         Ok(())
+    }
+
+    /// The desktop's Time zone dialog (note 0041, section 3): a right click on the taskbar's
+    /// clock, Time zone…, a search for London, Europe/London chosen and used (the clock shows
+    /// London's time and abbreviation), Mars's Jezero added under Also show (the taskbar says
+    /// it shows an extra clock), then everything put back: the extra clock removed (the last
+    /// one: the desktop sets `clocks` to nothing, which removes the setting) and UTC used.
+    fn timezone_dialog(&mut self, first: &ScreenLine) -> Result<(), String> {
+        use pbr_desktop::timezone_window as tzw;
+        const TITLE: &str = "Time zone";
+        let bar = pbr_desktop::taskbar::Taskbar {
+            width: first.width,
+            start_open: false,
+            buttons: &[],
+            time: "",
+            date: "",
+            extras: &[],
+        };
+        let c = bar.clock_rect();
+        let top = first.y + first.height - pbr_desktop::taskbar::HEIGHT;
+        let (x, y) = (first.x + c.x + c.width / 2, top + c.y + c.height / 2);
+        let menus = self.count("desktop: the clock's menu open.");
+        // Each time the dialog opens its descriptions count from 1 again; until its first is
+        // complete, the last one in the log is the previous dialog's (see `wallpaper_dialog`).
+        let firsts = self.count("desktop: timezone view 1 done");
+        self.right_click_at(x, y)?;
+        self.lines("desktop: the clock's menu open.", menus + 1)?;
+        // The menu's one item: the menu is 132 wide and 34 high (4 of room round a row of 26),
+        // just above the taskbar at its right end, 4 from the edge.
+        let (menu_w, menu_h) = pbr_desktop::clockmenu::ClockMenu::size();
+        self.click_at(first.x + first.width - 4 - menu_w / 2, top - menu_h + menu_h / 2)?;
+        self.lines("desktop: timezone view 1 done", firsts + 1)?;
+        self.program_view("timezone", "the dialog", |g| {
+            g.widget("search").is_some() && g.widget("places").is_some()
+        })?;
+
+        // Search for London: one place is found; pick it, and Use it.
+        self.click_program_widget("timezone", TITLE, "search")?;
+        self.type_typed("london")?;
+        self.program_view("timezone", "London found", |g| {
+            g.other("query ") == Some("[london]") && g.other("shown ") == Some("1")
+        })?;
+        self.click_row("timezone", TITLE, "places", 0)?;
+        self.program_view("timezone", "London picked", |g| {
+            g.other("selected ") == Some("Europe/London")
+        })?;
+        let london = zone_of("Europe/London")?;
+        let drawn = self.count("desktop: clock ");
+        let set = self.count("desktop: timezone set Europe/London");
+        self.click_program_widget("timezone", TITLE, "use")?;
+        self.lines("desktop: timezone set Europe/London", set + 1)?;
+        // The clock shows London's time and abbreviation (GMT or BST), at once.
+        self.clock_in(&london, drawn + 1)?;
+        self.program_view("timezone", "London in use", |g| {
+            g.other("current ") == Some("Europe/London")
+        })?;
+
+        // Add Mars's Jezero: its region (Mars is the one before UTC), then its row.
+        let regions = tzw::regions();
+        let mars = regions.iter().position(|r| r == tzw::MARS_REGION).ok_or("no Mars region")?;
+        let jezero = tzw::places_in(tzw::MARS_REGION)
+            .iter()
+            .position(|p| p.zone == "Mars/Jezero")
+            .ok_or("no Mars/Jezero")?;
+        self.click_row("timezone", TITLE, "regions", mars)?;
+        self.click_row("timezone", TITLE, "places", jezero)?;
+        self.program_view("timezone", "Jezero picked", |g| {
+            g.other("selected ") == Some("Mars/Jezero")
+        })?;
+        let extra = self.count("desktop: extra clock Jezero ");
+        let set = self.count("desktop: clocks set Mars/Jezero");
+        self.click_program_widget("timezone", TITLE, "add")?;
+        self.lines("desktop: clocks set Mars/Jezero", set + 1)?;
+        // The taskbar draws it: its line is `extra clock Jezero TIME LMST`, the time on
+        // Jezero's clock within the last few minutes.
+        self.lines("desktop: extra clock Jezero ", extra + 1)?;
+        let text = self.text();
+        let line = text
+            .lines()
+            .rev()
+            .find_map(|l| l.split_once("desktop: extra clock Jezero ").map(|(_, r)| r.trim()))
+            .ok_or("no extra clock line")?
+            .to_string();
+        let jezero_zone = zone_of("Mars/Jezero")?;
+        let now = host_seconds();
+        let shows = (0..=5u64).any(|m| {
+            let s = pbr_desktop::clock::local(now.saturating_sub(m * 60), &jezero_zone);
+            format!("{} {}", s.time, s.abbreviation) == line
+        });
+        if !shows {
+            return Err(format!("the taskbar's Jezero clock shows {line}, not Jezero's time"));
+        }
+        self.program_view("timezone", "Jezero among the extra clocks", |g| {
+            g.other("extra ") == Some("[Mars/Jezero]")
+        })?;
+
+        // Back to how it was: remove the extra clock (nothing is left), then use UTC.
+        let set = self.count("desktop: clocks set none");
+        self.click_row("timezone", TITLE, "clocks", 0)?;
+        self.click_program_widget("timezone", TITLE, "remove")?;
+        self.lines("desktop: clocks set none", set + 1)?;
+        self.program_view("timezone", "no extra clocks", |g| g.other("extra ") == Some("[]"))?;
+        let utc = regions.iter().position(|r| r == tzw::UTC_REGION).ok_or("no UTC region")?;
+        self.click_row("timezone", TITLE, "regions", utc)?;
+        self.click_row("timezone", TITLE, "places", 0)?;
+        self.program_view("timezone", "UTC picked", |g| g.other("selected ") == Some("UTC"))?;
+        let drawn = self.count("desktop: clock ");
+        let set = self.count("desktop: timezone set UTC");
+        self.click_program_widget("timezone", TITLE, "use")?;
+        self.lines("desktop: timezone set UTC", set + 1)?;
+        self.clock_in(&zone_of("UTC")?, drawn + 1)?;
+
+        let closed = self.count("desktop: timezone window closed");
+        self.click_program_widget("timezone", TITLE, "Close")?;
+        self.lines("desktop: timezone window closed", closed + 1)
     }
 
     /// Types `line` into Terminal and presses Enter, after waiting for its prompt; waits until
