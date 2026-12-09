@@ -272,6 +272,17 @@ Allison and McEwen (2000). In short:
 
 ## Changes
 
+- 9 December 2026, Mars's clocks built in `lib/tz` (`world.rs`), with these departures: leap
+  seconds are a second generated file, `lib/tz/src/leap.rs` (written by `cargo xtask tzdata`
+  beside `zones.bin`, checked by the same staleness test), not a new section of the table, so
+  the table's format and its fuzzed reader are unchanged. The arithmetic is exact (`i128`
+  nanoseconds), not floating point. Before 1972 TAI - UTC is taken as 10 s; after the list's
+  expiry (28 June 2027) the last value is kept. A Mars `Local` has `offset_seconds` 0 (it means
+  nothing: use `local()`), `summer` false and no next change; `from_local` is always `Never`.
+  `Mars/0W` is `Mars/0E` and `Mars/77.45E` stays that, not `Mars/Jezero`. New: `Day::Sol`,
+  `next_minute(zone, utc)` for every world's zones, `worlds()` (the named Mars zones, apart
+  from `zones()`), `leap_list_expiry()`, and `utc()` (a `UTC` zone needing no table, for
+  settings' default).
 - 9 December 2026, built (stage 5): the table holds 344 zones and 597 names in 79,665 bytes
   (2026f; zone1970.tab's 312 places are the ones offered for choosing, the rest are `Etc/` and
   zones kept for old settings). Each zone's changes run to the last year its rules name (2038

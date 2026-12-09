@@ -958,7 +958,7 @@ fn check_sums(dir: &Path) -> Result {
         }
         seen.insert(name.to_string());
     }
-    for name in SOURCE_FILES.iter().chain(&["zone1970.tab", "iso3166.tab"]) {
+    for name in SOURCE_FILES.iter().chain(&["zone1970.tab", "iso3166.tab", "leap-seconds.list"]) {
         if !seen.contains(*name) {
             return Err(format!("{name} is not listed in SHA512SUMS"));
         }
@@ -1221,10 +1221,67 @@ fn read_summary(bytes: &[u8]) -> Option<Summary> {
     Some((blobs, links))
 }
 
-/// `cargo xtask tzdata`: checks the source, compiles it, writes `lib/tz/src/zones.bin`, and
-/// says what changed.
+/// Seconds from 1900-01-01 (where NTP, and so `leap-seconds.list`, counts from) to 1970-01-01.
+const NTP_TO_UNIX: i64 = 2_208_988_800;
+
+/// Turns IERS's `leap-seconds.list` into the Rust source of `lib/tz/src/leap.rs` (note 0041,
+/// section 5's "Leap seconds"). Mars's clock needs TAI - UTC, which POSIX time leaves out.
+///
+/// The table is a separate small generated file, not a section of `zones.bin`, so the table's
+/// format (and its reader and fuzzer) stay as they are; the same command writes both and the
+/// same test checks both are current. Times are converted from NTP seconds to POSIX ones.
+pub fn leap_source(dir: &Path) -> Result<String> {
+    check_sums(dir)?;
+    let text = fs::read_to_string(dir.join("leap-seconds.list"))
+        .map_err(|e| format!("leap-seconds.list: {e}"))?;
+    let mut leaps: Vec<(i64, i64)> = Vec::new();
+    let mut expires = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("#@") {
+            let n: i64 = rest.trim().parse().map_err(|_| "leap-seconds.list: bad expiry")?;
+            expires = Some(n - NTP_TO_UNIX);
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
+            let mut f = line.split_whitespace();
+            let (Some(t), Some(d)) = (f.next(), f.next()) else {
+                return Err(format!("leap-seconds.list: bad line `{line}`"));
+            };
+            let t: i64 = t.parse().map_err(|_| format!("leap-seconds.list: bad line `{line}`"))?;
+            let d: i64 = d.parse().map_err(|_| format!("leap-seconds.list: bad line `{line}`"))?;
+            leaps.push((t - NTP_TO_UNIX, d));
+        }
+    }
+    let expires = expires.ok_or("leap-seconds.list has no expiry line (`#@`)")?;
+    if leaps.is_empty() || leaps.windows(2).any(|w| w[0].0 >= w[1].0 || w[0].1 >= w[1].1) {
+        return Err("leap-seconds.list: times and values must be in increasing order".into());
+    }
+    let mut out = String::new();
+    out.push_str("// SPDX-License-Identifier: MPL-2.0\n");
+    out.push_str("// Copyright (C) 2026 Christopher Cameron-Dow\n\n");
+    out.push_str(
+        "//! Leap seconds, made by `cargo xtask tzdata` from `data/tzdata/leap-seconds.list`.\n",
+    );
+    out.push_str(
+        "//! Do not edit by hand: a test fails if this is not what the source compiles to.\n\n",
+    );
+    out.push_str("/// Each leap second: the POSIX second count (since 1970 UTC) from which TAI - UTC is the\n");
+    out.push_str("/// second number, in seconds.\n");
+    writeln!(out, "pub(crate) static LEAPS: [(i64, i32); {}] = [", leaps.len()).ok();
+    for (t, d) in &leaps {
+        writeln!(out, "    ({t}, {d}),").ok();
+    }
+    out.push_str("];\n\n");
+    out.push_str("/// When the list expires (a POSIX second count): after it no later leap second is known.\n");
+    writeln!(out, "pub(crate) const LEAP_LIST_EXPIRES: i64 = {expires};").ok();
+    Ok(out)
+}
+
+/// `cargo xtask tzdata`: checks the source, compiles it, writes `lib/tz/src/zones.bin` and
+/// `lib/tz/src/leap.rs`, and says what changed.
 pub fn run(root: &Path) -> Result {
     let table = compile(&root.join("data").join("tzdata"))?;
+    let leap = leap_source(&root.join("data").join("tzdata"))?;
+    let leap_out = root.join("lib").join("tz").join("src").join("leap.rs");
+    fs::write(&leap_out, leap).map_err(|e| format!("{}: {e}", leap_out.display()))?;
     let out = root.join("lib").join("tz").join("src").join("zones.bin");
     let previous = fs::read(&out).ok().and_then(|b| read_summary(&b));
     fs::write(&out, &table.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -1504,6 +1561,13 @@ Zone Asia/Kolkata 5:30 - IST
         let (zones, links) = read_summary(&checked_in).expect("the table reads back");
         assert_eq!(zones, table.zones);
         assert_eq!(links, table.links);
+        let leap = leap_source(&root.join("data").join("tzdata")).unwrap();
+        let leap_in = fs::read_to_string(root.join("lib").join("tz").join("src").join("leap.rs"))
+            .expect("lib/tz/src/leap.rs is missing: run `cargo xtask tzdata`");
+        assert!(
+            leap == leap_in,
+            "lib/tz/src/leap.rs is out of date with data/tzdata: run `cargo xtask tzdata`"
+        );
     }
 
     #[test]

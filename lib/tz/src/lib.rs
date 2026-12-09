@@ -45,8 +45,10 @@
 #![cfg_attr(not(test), no_std)]
 
 mod civil;
+mod leap;
 mod posix;
 pub mod table;
+mod world;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +58,7 @@ use core::ops::Deref;
 
 use civil::{civil_from_days, days_from_civil, month_length, weekday_of};
 pub use table::{Error, Table, ZoneData, ZoneInfo};
+use world::{NAMED, Place, World};
 
 /// The built-in table, made by `cargo xtask tzdata` from `data/tzdata`.
 static BUILTIN: &[u8] = include_bytes!("zones.bin");
@@ -172,6 +175,9 @@ pub enum Day {
         /// The weekday: 0 for Sunday to 6 for Saturday.
         weekday: u8,
     },
+    /// A sol on Mars: the Mars Sol Date's whole part at the clock's longitude, so the sol
+    /// changes when that clock passes midnight (note 0041, section 5).
+    Sol(i64),
 }
 
 /// A moment as a wall clock shows it.
@@ -262,6 +268,10 @@ enum Repr {
     Earth(ZoneData<'static>),
     /// A fixed offset, in minutes east of UTC.
     Fixed(i16),
+    /// UTC itself, named `UTC`; needs no table.
+    Utc,
+    /// A clock for another world (Mars), see the `world` module.
+    World(World),
 }
 
 impl PartialEq for Zone {
@@ -307,7 +317,13 @@ pub fn release() -> &'static str {
 
 /// A zone by name (`Europe/London`) or by an old name for one (`Europe/Belfast`,
 /// `Asia/Calcutta`). Names are matched exactly.
+///
+/// Mars's zones are found here too: `Mars/Coordinated`, `Mars/Jezero`, `Mars/Gale`, and any
+/// `Mars/LONGITUDE` such as `Mars/150.2E` or `Mars/24.6W` (0 to 180 degrees, up to two decimals).
 pub fn zone(name: &str) -> Option<Zone> {
+    if let Some(rest) = name.strip_prefix("Mars/") {
+        return world::parse_mars(rest).map(|w| Zone(Repr::World(w)));
+    }
     builtin().lookup(name).map(|z| Zone(Repr::Earth(z)))
 }
 
@@ -318,6 +334,13 @@ pub fn fixed(offset_minutes: i32) -> Option<Zone> {
         return None;
     }
     Some(Zone(Repr::Fixed(offset_minutes as i16)))
+}
+
+/// UTC, always: it has no table to read, so it cannot fail. It is named `UTC` and its
+/// abbreviation is `UTC`, which suits a default for when nothing is set. ([`fixed`]`(0)` is a
+/// different zone, `+00:00`, that shows the same time.)
+pub fn utc() -> Zone {
+    Zone(Repr::Utc)
 }
 
 /// The value of the `timezone` setting (note 0041, section 3): a zone's name, or a fixed
@@ -340,6 +363,30 @@ pub fn setting(value: &str) -> Option<Zone> {
     zone(value)
 }
 
+/// A named place on another world, for choosing (see [`worlds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldInfo {
+    /// The zone's name, such as `Mars/Jezero`.
+    pub name: &'static str,
+    /// What it is: `Jezero crater, where Perseverance landed`.
+    pub comment: &'static str,
+    /// East longitude in hundredths of a degree (7745 is 77.45 degrees east).
+    pub longitude: i16,
+}
+
+/// The named zones on other worlds, to choose from, apart from the ones written as a
+/// longitude (which [`zone`] also accepts). Today these are Mars's. It is separate from
+/// [`zones`], whose entries are Earth's with countries.
+pub fn worlds() -> impl Iterator<Item = WorldInfo> {
+    NAMED.into_iter().map(|(_, name, comment, longitude)| WorldInfo { name, comment, longitude })
+}
+
+/// The leap second list's expiry: the UTC second count after which Mars's clocks keep the
+/// last known count of leap seconds (no later one is known). Mid-2027 for the built-in list.
+pub fn leap_list_expiry() -> i64 {
+    world::list_expiry()
+}
+
 /// Every zone to choose from: the ones in the database's `zone1970.tab`, in order of name,
 /// each with its countries and comment. (Old names, and zones such as `Etc/GMT+5` that have
 /// no place, are not listed; they can still be found with [`zone`].)
@@ -353,6 +400,12 @@ impl Zone {
         match &self.0 {
             Repr::Earth(z) => Text::new(z.name()),
             Repr::Fixed(minutes) => fixed_text(*minutes),
+            Repr::Utc => Text::new("UTC"),
+            Repr::World(w) => {
+                let mut buf = [0u8; 24];
+                let len = world::write_name(w, &mut buf);
+                Text::new(core::str::from_utf8(&buf[..len]).unwrap_or(""))
+            }
         }
     }
 
@@ -373,11 +426,35 @@ impl Zone {
                 },
                 None,
             ),
+            Repr::Utc => {
+                (Local { offset_seconds: 0, abbreviation: Text::new("UTC"), summer: false }, None)
+            }
+            // A world's clock has no offset from UTC that stays the same (a sol is not a
+            // whole number of Earth seconds), so `offset_seconds` is 0 and means nothing:
+            // use [`local`] for the time. It has no summer time and no changes.
+            Repr::World(w) => (
+                Local {
+                    offset_seconds: 0,
+                    abbreviation: Text::new(if w.place == Place::Coordinated {
+                        "MTC"
+                    } else {
+                        "LMST"
+                    }),
+                    summer: false,
+                },
+                None,
+            ),
         }
     }
 
     /// The UTC moment or moments at which this zone's wall clock showed `local`.
+    ///
+    /// For a clock on another world (Mars) this is always [`FromLocal::Never`]: an Earth date
+    /// is not a time on Mars, and turning a sol and time back into UTC is not offered yet.
     pub fn from_local(&self, local: LocalDateTime) -> FromLocal {
+        if let Repr::World(_) = self.0 {
+            return FromLocal::Never;
+        }
         let seconds = local.as_seconds();
         // Walk the stretches of time (between changes) from two days before the wanted time
         // until two days after, and in each ask whether the wall clock there could show it.
@@ -441,6 +518,16 @@ fn fixed_text(minutes: i16) -> Text {
 /// The date and time of day on `zone`'s clocks at `utc_seconds`.
 pub fn local(zone: &Zone, utc_seconds: i64) -> LocalTime {
     let (local, _) = zone.at(utc_seconds);
+    if let Repr::World(w) = &zone.0 {
+        let (sol, in_day) = w.day_and_second(utc_seconds);
+        return LocalTime {
+            day: Day::Sol(sol),
+            hour: (in_day / 3600) as u8,
+            minute: (in_day % 3600 / 60) as u8,
+            second: (in_day % 60) as u8,
+            local,
+        };
+    }
     // Far beyond a million years either way the calendar is meaningless; keep the arithmetic
     // in range (the zone applies the same bound to its own lookups).
     const FAR: i64 = 1 << 45;
@@ -455,4 +542,23 @@ pub fn local(zone: &Zone, utc_seconds: i64) -> LocalTime {
         second: (in_day % 60) as u8,
         local,
     }
+}
+
+/// The UTC moment (a second count) at which the zone's clock next shows a new minute, so a
+/// clock on screen can set one timer for it instead of polling. It is always later than
+/// `utc_seconds`. For an Earth zone it is the next whole minute of local time, or the next
+/// change of the zone if that comes first (the clock may jump); at most 60 seconds ahead. For
+/// Mars it is the next Mars minute, 61.6 seconds on, so at most 62 seconds ahead. (At
+/// `i64::MAX` there is no later second, and that is returned.)
+pub fn next_minute(zone: &Zone, utc_seconds: i64) -> i64 {
+    if let Repr::World(w) = &zone.0 {
+        return w.next_minute(utc_seconds);
+    }
+    const FAR: i64 = 1 << 45;
+    let (local, next) = zone.at(utc_seconds);
+    let t = utc_seconds.clamp(-FAR, FAR);
+    let into_minute = (t + i64::from(local.offset_seconds)).rem_euclid(60);
+    let whole = t + 60 - into_minute;
+    let at = next.map_or(whole, |n| n.min(whole));
+    at.max(utc_seconds.saturating_add(1))
 }

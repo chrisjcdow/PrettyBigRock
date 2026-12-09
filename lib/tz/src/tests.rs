@@ -567,7 +567,7 @@ fn every_zone_is_consistent() {
             // that show it (two, if the clocks went back).
             if count % 7 == 0 {
                 let lt = local(&z, t);
-                let Day::Date { year, month, day, .. } = lt.day;
+                let Day::Date { year, month, day, .. } = lt.day else { panic!("not a date") };
                 let wanted =
                     LocalDateTime::new(year, month, day, lt.hour, lt.minute, lt.second).unwrap();
                 match z.from_local(wanted) {
@@ -754,4 +754,271 @@ fn a_rebuilt_table_with_a_bad_zone_is_refused() {
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+// ---- UTC -------------------------------------------------------------------------------------
+
+#[test]
+fn utc_needs_no_table() {
+    let z = crate::utc();
+    assert_eq!(z.name(), "UTC");
+    let (l, next) = z.at(1_000_000_000);
+    assert_eq!((l.offset_seconds, &*l.abbreviation, l.summer, next), (0, "UTC", false, None));
+    assert_eq!(local(&z, 0).day, Day::Date { year: 1970, month: 1, day: 1, weekday: 4 });
+    // `fixed(0)` is another zone, that shows the same time.
+    assert_eq!(fixed(0).unwrap().name(), "+00:00");
+    assert_ne!(z, fixed(0).unwrap());
+}
+
+// ---- Mars ------------------------------------------------------------------------------------
+
+/// The clock's reading as (sol, hour, minute, second).
+fn mars(name: &str, t: i64) -> (i64, u8, u8, u8) {
+    let lt = local(&the(name), t);
+    let Day::Sol(sol) = lt.day else { panic!("not a sol") };
+    (sol, lt.hour, lt.minute, lt.second)
+}
+
+fn utc_s(year: i64, month: i64, day: i64, h: i64, m: i64, s: i64) -> i64 {
+    utc(year, month, day, h, m) + s
+}
+
+#[test]
+fn mars_known_answers() {
+    // GISS's Mars24 worked example, 2000-01-06 00:00:00 UTC: MSD 44795.9998, MTC 23:59:39.
+    // (Checked against `tools/mars_cross.py`, which derives it from the paper with exact
+    // fractions; 23:59:39 is 0.9998 of a sol and the published time.)
+    assert_eq!(mars("Mars/Coordinated", utc_s(2000, 1, 6, 0, 0, 0)), (44795, 23, 59, 39));
+    // Note 0041's figure: 2026-12-08 08:52 UTC, sol 54366, about 06:30 MTC, 11:39 at Jezero.
+    assert_eq!(mars("Mars/Coordinated", utc_s(2026, 12, 8, 8, 52, 0)), (54366, 6, 29, 34));
+    assert_eq!(mars("Mars/Jezero", utc_s(2026, 12, 8, 8, 52, 0)), (54366, 11, 39, 22));
+    // The leap second of 2016 shows in TT: TAI - UTC was 37 from 2017-01-01.
+    assert_eq!(tai_minus_utc_for_test(utc_s(2016, 12, 31, 23, 59, 59)), 36);
+    assert_eq!(tai_minus_utc_for_test(utc_s(2017, 1, 1, 0, 0, 0)), 37);
+    assert_eq!(tai_minus_utc_for_test(i64::MAX), 37);
+    assert!(leap_list_expiry() > utc_s(2026, 12, 8, 0, 0, 0));
+    // The zones' own display.
+    let (l, next) = the("Mars/Jezero").at(0);
+    assert_eq!((&*l.abbreviation, l.summer, next), ("LMST", false, None));
+    assert_eq!(&*the("Mars/Coordinated").at(0).0.abbreviation, "MTC");
+    assert_eq!(&*the("Mars/150.2E").at(0).0.abbreviation, "LMST");
+    // Converting back is not offered.
+    let d = LocalDateTime::new(2026, 12, 8, 8, 52, 0).unwrap();
+    assert_eq!(the("Mars/Gale").from_local(d), FromLocal::Never);
+}
+
+fn tai_minus_utc_for_test(t: i64) -> i64 {
+    crate::world::tai_minus_utc_pub(t)
+}
+
+#[test]
+fn mars_longitudes_shift_the_clock() {
+    let mut rng = Rng(0x4d41_5253);
+    for _ in 0..2000 {
+        let t = (rng.next() % 4_000_000_000) as i64 - 100_000_000;
+        // 0 degrees is MTC to the second.
+        assert_eq!(mars("Mars/0E", t), mars("Mars/Coordinated", t));
+        assert_eq!(mars("Mars/0W", t), mars("Mars/Coordinated", t));
+        // 15 degrees east is one Mars hour ahead: the sol's seconds are 3600 more, modulo a
+        // sol, and the sol is one more when that passes midnight.
+        let (sol, h, m, s) = mars("Mars/Coordinated", t);
+        let (sol15, h15, m15, s15) = mars("Mars/15E", t);
+        assert_eq!((m, s), (m15, s15));
+        assert_eq!(h15, (h + 1) % 24);
+        assert_eq!(sol15, sol + i64::from(h == 23));
+        // 15 degrees west: one hour behind.
+        let (solw, hw, ..) = mars("Mars/15W", t);
+        assert_eq!(hw, (h + 23) % 24);
+        assert_eq!(solw, sol - i64::from(h == 0));
+    }
+}
+
+/// The first UTC second at which the clock shows sol `n` or later.
+fn first_second_of_sol(name: &str, n: i64) -> i64 {
+    let z = the(name);
+    let sol = |t: i64| match local(&z, t).day {
+        Day::Sol(s) => s,
+        _ => panic!(),
+    };
+    let (mut low, mut high) = (-1_000_000_000_000i64, 1_000_000_000_000i64);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if sol(mid) >= n {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
+
+#[test]
+fn sols_come_every_88775_point_244_seconds() {
+    let first = 54_000i64;
+    // Sols never skip or go back, and a thousand sols last 88,775,244.147 seconds, found from
+    // the moments a sol begins (whole seconds, so either neighbour).
+    for name in ["Mars/Coordinated", "Mars/Jezero", "Mars/24.6W"] {
+        let b0 = first_second_of_sol(name, first);
+        let b1 = first_second_of_sol(name, first + 1);
+        assert!(b1 - b0 == 88_775 || b1 - b0 == 88_776, "{name}");
+        let b1000 = first_second_of_sol(name, first + 1000);
+        assert!(b1000 - b0 == 88_775_244 || b1000 - b0 == 88_775_245, "{name}: {}", b1000 - b0);
+        let mut last = mars(name, b0 - 200_000).0;
+        for t in (b0 - 200_000..b0 + 400_000).step_by(997) {
+            let sol = mars(name, t).0;
+            assert!(sol == last || sol == last + 1, "{name} {t}");
+            last = sol;
+        }
+    }
+}
+
+#[test]
+fn next_minute_is_soon_and_is_a_new_minute() {
+    let mut rng = Rng(0x6d69_6e75);
+    let names =
+        ["Mars/Coordinated", "Mars/Jezero", "Mars/24.6W", "Europe/London", "Asia/Kolkata", "UTC"];
+    for name in names {
+        let z = the(name);
+        let is_mars = name.starts_with("Mars");
+        for _ in 0..1500 {
+            let t = (rng.next() % 4_000_000_000) as i64 - 100_000_000;
+            let n = next_minute(&z, t);
+            assert!(n > t, "{name} {t}");
+            assert!(n - t <= if is_mars { 62 } else { 60 }, "{name} {t}: {}", n - t);
+            let shown = |t: i64| {
+                let lt = local(&z, t);
+                (lt.day, lt.hour, lt.minute)
+            };
+            if is_mars {
+                assert_ne!(shown(n), shown(t), "{name} {t}");
+                assert_eq!(shown(n - 1), shown(t), "{name} {t}");
+            } else {
+                // The next whole local minute: second 0 (or a change of the zone before it).
+                let lt = local(&z, n);
+                assert!(lt.second == 0 || z.at(n - 1).0 != z.at(n).0, "{name} {t}");
+            }
+        }
+    }
+    // Earth: the clocks going back at 01:00 UTC are a change before the next whole minute
+    // only if closer; a change never overshoots.
+    let london = the("Europe/London");
+    let change = 1_792_889_940 + 60;
+    assert_eq!(next_minute(&london, change - 30), change);
+    assert_eq!(next_minute(&london, i64::MAX), i64::MAX);
+    assert!(next_minute(&london, i64::MIN) > i64::MIN);
+}
+
+#[test]
+fn mars_names() {
+    let good = [
+        ("Mars/Coordinated", "Mars/Coordinated"),
+        ("Mars/Jezero", "Mars/Jezero"),
+        ("Mars/Gale", "Mars/Gale"),
+        ("Mars/150.2E", "Mars/150.2E"),
+        ("Mars/150.20E", "Mars/150.2E"),
+        ("Mars/24.6W", "Mars/24.6W"),
+        ("Mars/0E", "Mars/0E"),
+        ("Mars/0W", "Mars/0E"),
+        ("Mars/180E", "Mars/180E"),
+        ("Mars/180W", "Mars/180W"),
+        ("Mars/180.00W", "Mars/180W"),
+        ("Mars/5.05E", "Mars/5.05E"),
+        ("Mars/007E", "Mars/7E"),
+        ("Mars/77.45E", "Mars/77.45E"),
+    ];
+    for (typed, canonical) in good {
+        for z in [zone(typed), setting(typed)] {
+            assert_eq!(z.map(|z| z.name()), Some(Text::new(canonical)), "{typed}");
+        }
+    }
+    for bad in [
+        "Mars/181E",
+        "Mars/-5E",
+        "Mars/12.345E",
+        "Mars/E",
+        "Mars/12",
+        "Mars/",
+        "Mars",
+        "Mars/180.01E",
+        "Mars/12.E",
+        "Mars/.5E",
+        "Mars/1000E",
+        "Mars/12e",
+        "Mars/jezero",
+        "Mars/Jezero ",
+        "Mars/+5E",
+        "Mars/1 2E",
+        "Mars/12.5.5E",
+        "Mars/12EE",
+        "Mars/EW",
+        "mars/12E",
+        "Venus/12E",
+    ] {
+        assert!(zone(bad).is_none(), "{bad:?}");
+        assert!(setting(bad).is_none(), "{bad:?}");
+    }
+    // Every name a zone gives for itself leads back to it.
+    for w in worlds() {
+        assert_eq!(zone(w.name).unwrap().name(), w.name);
+    }
+    let names: Vec<&str> = worlds().map(|w| w.name).collect();
+    assert_eq!(names, ["Mars/Coordinated", "Mars/Jezero", "Mars/Gale"]);
+    assert_eq!(worlds().map(|w| w.longitude).collect::<Vec<_>>(), [0, 7745, 13744]);
+    // Earth's list is untouched.
+    assert!(zones().all(|z| !z.name.starts_with("Mars/")));
+}
+
+#[test]
+fn mars_never_panics() {
+    let mut rng = Rng(0x7061_6e69);
+    let mut moments =
+        std::vec![i64::MIN, i64::MIN + 1, -1, 0, 1, 1 << 45, -(1 << 45), i64::MAX - 1, i64::MAX];
+    moments.extend((0..2000).map(|_| rng.next() as i64));
+    for name in ["Mars/Coordinated", "Mars/180E", "Mars/180W", "Mars/Jezero"] {
+        let z = the(name);
+        for &t in &moments {
+            let lt = local(&z, t);
+            assert!(lt.hour < 24 && lt.minute < 60 && lt.second < 60);
+            let n = next_minute(&z, t);
+            assert!(n > t || t == i64::MAX);
+            let _ = (z.at(t), z.name());
+        }
+    }
+}
+
+/// A second Mars clock, written from the paper with exact fractions (`tools/mars_cross.py`),
+/// compared at a thousand moments from 1970 to 2100 for MTC and two longitudes.
+#[test]
+fn cross_check_mars_clocks() {
+    let python = Command::new("python3").args(["-I", "-c", "import fractions"]).status();
+    if !python.is_ok_and(|s| s.success()) {
+        std::eprintln!("cross_check_mars_clocks: skipped, python3 is not available");
+        return;
+    }
+    let mut rng = Rng(0x0004_d415_2026);
+    let mut dump = String::new();
+    for _ in 0..1000 {
+        let t = (rng.next() % 4_102_444_800) as i64;
+        for (name, lon) in [("Mars/Coordinated", 0), ("Mars/Jezero", 7745), ("Mars/24.6W", -2460)] {
+            let (sol, h, m, s) = mars(name, t);
+            dump.push_str(&format!("{lon} {t} {sol} {h} {m} {s}\n"));
+        }
+    }
+    let path = std::env::temp_dir().join(format!("pbr-mars-cross-{}.txt", std::process::id()));
+    fs::write(&path, dump).unwrap();
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg(repo("tools/mars_cross.py"))
+        .arg(repo("data/tzdata/leap-seconds.list"))
+        .arg(&path)
+        .output()
+        .expect("python3 runs");
+    let _ = fs::remove_file(&path);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success(),
+        "mars_cross.py found differences:\n{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::println!("{}", text.trim());
 }
