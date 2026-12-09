@@ -274,6 +274,11 @@ impl Settings {
         Ok(())
     }
 
+    /// Takes `key` away, so its default applies again (nothing happens if it isn't set).
+    pub fn remove(&mut self, key: &str) {
+        self.pairs.retain(|p| p.0 != key);
+    }
+
     /// The file's text for these settings. [`Settings::parse`] of it gives them back.
     pub fn to_text(&self) -> String {
         let mut text = String::new();
@@ -412,6 +417,9 @@ mod tests {
         let s = parse("clocks Europe/London +05:30\n").unwrap();
         let names: Vec<_> = s.clocks().iter().map(|z| z.name()).collect();
         assert_eq!(names, ["Europe/London", "+05:30"]);
+        let mut s = s;
+        s.remove(CLOCKS);
+        assert!(s.clocks().is_empty() && s.get(CLOCKS).is_none());
         let four = "Europe/London Asia/Tokyo America/New_York Australia/Sydney";
         assert_eq!(parse(&format!("clocks {four}\n")).unwrap().clocks().len(), 4);
         for bad in [

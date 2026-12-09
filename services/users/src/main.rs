@@ -1806,7 +1806,15 @@ impl Calls<'_> {
         }
         let name = self.s.sessions[self.session].user.name.clone();
         let mut set = self.s.read_settings(&name);
-        set.set(key, value).map_err(|_| UsersError::BadSetting)?;
+        // An empty value takes the setting away, back to its default: no extra clocks, UTC,
+        // the default wallpaper. Not the layout (the keyboard always has one, chosen from the
+        // input service's) nor `welcome` (once answered, it stays answered).
+        let removable = [settings::TIMEZONE, settings::CLOCKS, settings::WALLPAPER];
+        if value.is_empty() && removable.contains(&key) {
+            set.remove(key);
+        } else {
+            set.set(key, value).map_err(|_| UsersError::BadSetting)?;
+        }
         if key == settings::LAYOUT {
             // It must be a layout the input service has, which only it knows.
             let input = self.s.input().ok_or(UsersError::NotReady)?;

@@ -83,7 +83,8 @@ struct Setting {
 
 /// Changes one of the caller's own settings. The value is checked (a layout the input service
 /// has, a time zone `pbr_tz` knows), saved, and applied at once: a layout is applied if the
-/// caller is the user at the keyboard.
+/// caller is the user at the keyboard. An empty value takes `timezone`, `clocks` or `wallpaper`
+/// away, back to its default (UTC, no extra clocks, the default wallpaper).
 @9 fn set(key: string<32>, value: string<128>) -> () error UsersError;
 
 /// Turns the computer off (note 0024, section 7), for any user in M6: the screens show that it is
