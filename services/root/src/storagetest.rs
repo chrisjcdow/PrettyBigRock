@@ -158,7 +158,7 @@ pub fn run(s: &Storage, devmgr: &Devmgr) -> Result<String, String> {
     // Exactly the test disks' volumes (other disks, such as ARM's boot disk, may be there too).
     let data_v = find(&list, Filesystem::RockFs, "Data", 1, 8 * MIB)?;
     let usb = find(&list, Filesystem::Fat32, "USB", 2, 34 * MIB)?;
-    let home = find(&list, Filesystem::RockFs, "Home", 1, 4 * MIB)?;
+    let home = find(&list, Filesystem::RockFs, "Home", 1, 24 * MIB)?;
     let empty = find(&list, Filesystem::Empty, "", 0, 2 * MIB)?;
     let raw_v = find(&list, Filesystem::Empty, "", 3, 4 * MIB)?;
     if data_v.disk != usb.disk
