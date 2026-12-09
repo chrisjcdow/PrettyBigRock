@@ -1766,13 +1766,11 @@ impl Calls<'_> {
     fn own_settings(&self) -> Vec<users_if::Setting> {
         let name = &self.s.sessions[self.session].user.name;
         let set = self.s.read_settings(name);
-        let offset = set.timezone();
-        let (sign, minutes) = if offset < 0 { ('-', -offset) } else { ('+', offset) };
         let mut list = vec![
             users_if::Setting { key: settings::LAYOUT.into(), value: set.layout().into() },
             users_if::Setting {
                 key: settings::TIMEZONE.into(),
-                value: format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60),
+                value: set.timezone_value().into(),
             },
         ];
         for (key, value) in set.pairs() {
@@ -1792,7 +1790,13 @@ impl Calls<'_> {
         // are kept: a later version may have put them there.)
         // `wallpaper` (note 0040) is checked for its shape only: the desktop knows which
         // wallpapers there are, and shows the default for a name it doesn't know.
-        let known = [settings::LAYOUT, settings::TIMEZONE, settings::WELCOME, settings::WALLPAPER];
+        let known = [
+            settings::LAYOUT,
+            settings::TIMEZONE,
+            settings::CLOCKS,
+            settings::WELCOME,
+            settings::WALLPAPER,
+        ];
         if !known.contains(&key) {
             return Err(UsersError::BadSetting);
         }

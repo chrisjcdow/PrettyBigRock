@@ -98,7 +98,7 @@ use pbr_interfaces::pbr_display_session as display;
 use pbr_interfaces::pbr_file as file;
 use pbr_interfaces::pbr_sandbox::{
     self as sandbox, AppDetails, AppInfo, AppServices, Available, FileRights, Grant, GrantReason,
-    Opener, SandboxError,
+    Kinds, Opener, SandboxError,
 };
 use pbr_interfaces::pbr_terminal as terminal;
 use pbr_manifest::app::App;
@@ -175,6 +175,7 @@ mod op {
     pub const APPS: u32 = 11;
     pub const OPENERS: u32 = 12;
     pub const BRING_FORWARD_OPEN: u32 = 13;
+    pub const KINDS: u32 = 14;
 }
 
 /// Whether a holder of `kind` may call operation `op` (note 0024, section 9).
@@ -187,7 +188,7 @@ fn allowed(kind: u64, op: u32) -> bool {
         }
         badge::VIEWER => matches!(op, LIST | DETAILS | GRANTS | REVOKE | STOP),
         badge::PICKER => matches!(op, GRANT | DETAILS | BRING_FORWARD_OPEN),
-        badge::OPENER => matches!(op, OPENERS | PREPARE | CHOOSE | START | CANCEL),
+        badge::OPENER => matches!(op, OPENERS | KINDS | PREPARE | CHOOSE | START | CANCEL),
         _ => false,
     }
 }
@@ -1719,9 +1720,10 @@ impl Sandbox {
         }
     }
 
-    /// The apps a file can be opened with: those with windows that aren't hidden.
-    fn openers(&self) -> Vec<Opener> {
-        let mut out: Vec<Opener> = Vec::new();
+    /// The apps a file can be opened with: those with windows that aren't hidden, in name
+    /// order, at most 32, with the kinds of file each opens as media types (note 0041).
+    fn kinds(&self) -> Vec<Kinds> {
+        let mut out: Vec<Kinds> = Vec::new();
         for e in self.archive.entries() {
             let Some(name) = e.name.strip_prefix("apps/").and_then(|n| n.strip_suffix(".app"))
             else {
@@ -1731,11 +1733,32 @@ impl Sandbox {
             if !app.windows || app.hidden {
                 continue;
             }
-            out.push(Opener { app: String::from(name), title: app.title, opens: app.opens });
+            out.push(Kinds { app: String::from(name), title: app.title, opens: app.opens });
         }
         out.sort_by(|a, b| a.app.cmp(&b.app));
         out.truncate(32);
         out
+    }
+
+    /// The same apps, for callers from before media types: each kind turned into its file
+    /// extensions (`image/*` into every picture's), in order, without repeats, at most 16 (the
+    /// most `Opener` holds; `kinds` gives the whole answer).
+    fn openers(&self) -> Vec<Opener> {
+        let extensions = |opens: &[String]| {
+            let mut out: Vec<String> = Vec::new();
+            for pattern in opens {
+                let kinds =
+                    pbr_mime::all().iter().filter(|k| pbr_mime::matches(pattern, k.media_type));
+                for ext in kinds.flat_map(|k| k.extensions.iter()) {
+                    if out.len() < 16 && ext.len() <= 8 && !out.iter().any(|e| e == ext) {
+                        out.push(String::from(*ext));
+                    }
+                }
+            }
+            out
+        };
+        let kinds = self.kinds().into_iter();
+        kinds.map(|k| Opener { opens: extensions(&k.opens), app: k.app, title: k.title }).collect()
     }
 
     /// The apps in the start-up archive, for the start menu.
@@ -1907,6 +1930,13 @@ impl sandbox::Server for Sandbox {
             return answered(reply.err(SandboxError::NotAllowed));
         }
         answered(reply.ok(&Sandbox::openers(self)));
+    }
+
+    fn kinds(&mut self, reply: sandbox::kinds::Reply) {
+        if !may(reply.badge(), op::KINDS) {
+            return answered(reply.err(SandboxError::NotAllowed));
+        }
+        answered(reply.ok(&Sandbox::kinds(self)));
     }
 
     fn bring_forward_open(

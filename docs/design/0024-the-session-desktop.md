@@ -100,7 +100,8 @@ for a trusted app, `System` for `system`, `Desktop` for `desktop`. The title is 
   | Key | Meaning |
   |-----|---------|
   | `layout NAME` | The keyboard layout (note 0021); `us` if absent |
-  | `timezone ±HH:MM` | The offset from UTC for showing times; `+00:00` if absent |
+  | `timezone ZONE` | The time zone for showing times: a place or `±HH:MM` (note 0041); UTC if absent |
+  | `clocks ZONE...` | Up to four more clocks beside the main one (note 0041, section 5) |
   | `welcome done` | The Welcome window (section 6a) has been answered; absent until then |
 
   Unknown keys are kept but ignored (a later version may add some); a line that can't be read
@@ -240,7 +241,7 @@ badge the sandbox manager mints for each:
 | The desktop | launch (`prepare`, `choose`, `start`, `cancel`), `list`, `details`, `stop` |
 | The permissions viewer (`sandbox view`; note 0025) | `list`, `details`, `grants`, `revoke`, `stop` |
 | The file picker (started by the sandbox manager itself; note 0025) | `grant`, `details` (see Changes) |
-| The screenshot tool (`screenshot`; note 0040, M8) | `openers`; `prepare`, only of a windowed app that opens files; `choose`; `start` only once one file is chosen and the app's argument is that file's path; `cancel` |
+| The screenshot tool (`screenshot`; note 0040, M8) | `openers` and `kinds`; `prepare`, only of a windowed app that opens files; `choose`; `start` only once one file is chosen and the app's argument is that file's path; `cancel` |
 
 Anything else answers `NotAllowed` (a new `SandboxError` value).
 
@@ -339,6 +340,8 @@ The sandbox manager itself gets the session's display capability at its own role
 - Desktop icons for files and folders, not only apps.
 
 ## Changes
+- 9 December 2026 (M8, note 0041): `timezone` names a place (`Europe/London`, with its
+  summer time) or a fixed offset, and UTC is the default; `clocks` names up to four more.
 - 9 December 2026 (M8, note 0040): the screenshot tool's **opener** badge, so its note's Open
   can hand the picture it saved to Paint. It can't give more than it holds (a chosen file is
   derived from the capability it passes, as the desktop's are), can't pass arguments, and can't

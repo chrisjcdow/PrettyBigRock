@@ -8,5 +8,5 @@ budget 8M
 windows
 picker
 files documents read write
-opens txt md
+opens text/*
 icon notepad

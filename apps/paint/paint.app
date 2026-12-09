@@ -7,7 +7,7 @@
 # chosen.
 # The budget: a picture it holds is up to 6 Mi pixels of 4 bytes (24 MiB), and opening another
 # needs the old one still held, the file (up to 8 MiB) and a decoder's working memory (up to
-# 44 MiB); so 80M, which a 3584 x 1600 screenshot opens within. (A session has 192 MiB for
+# 44 MiB); so 80M, which a 3584 x 1600 screenshot opens within. (A session has 224 MiB for
 # everything it runs, services/users.)
 title "Rock Art"
 budget 80M
@@ -15,5 +15,5 @@ windows
 picker
 files pictures read write
 data
-opens png jpg jpeg bmp
+opens image/png image/jpeg image/bmp
 icon paint

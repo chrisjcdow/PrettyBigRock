@@ -11,6 +11,8 @@ publish.workspace = true
 
 [dependencies]
 pbr-filetree = { path = "../filetree" }
+pbr-mime = { path = "../mime" }
+pbr-tz = { path = "../tz" }
 
 [lints]
 workspace = true

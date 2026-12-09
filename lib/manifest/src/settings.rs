@@ -7,13 +7,15 @@
 //!
 //! ```text
 //! layout gb
-//! timezone +02:00
+//! timezone Africa/Johannesburg
+//! clocks Europe/London Mars/Jezero
 //! ```
 //!
 //! | Key | Meaning |
 //! |-----|---------|
 //! | `layout NAME` | The keyboard layout (note 0021); `us` if absent |
-//! | `timezone ±HH:MM` | The offset from UTC for showing times; `+00:00` if absent |
+//! | `timezone ZONE` | The time zone for showing times: a place (`Europe/London`, with its summer time) or a fixed offset (`+02:00`); UTC if absent (note 0041, section 3) |
+//! | `clocks ZONE...` | Up to four more zones, of any world, shown beside the main clock (note 0041, section 5) |
 //! | `welcome done` | The Welcome window has been answered (note 0024, section 6a) |
 //!
 //! One `key value` per line, in the style of every settings file here (`lines`). **Unknown
@@ -23,12 +25,15 @@
 //! empty and says so in the log: a half-read settings file is worse than the defaults.
 //!
 //! Whether a layout of that name exists is not checked here: only the input service knows
-//! which there are. This checks that the value could be a layout's name.
+//! which there are. This checks that the value could be a layout's name. A time zone is
+//! checked against the table built into `pbr_tz`, the time zone database's, so a name it
+//! doesn't know is refused.
 
 use crate::lines::{self, Limits, ReadError};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use pbr_tz::Zone;
 
 /// The largest settings file.
 pub const MAX_SIZE: usize = 4096;
@@ -43,6 +48,12 @@ pub const MAX_VALUE: usize = 128;
 pub const LAYOUT: &str = "layout";
 /// The key of the time zone.
 pub const TIMEZONE: &str = "timezone";
+/// The key of the extra clocks: zone names separated by spaces.
+pub const CLOCKS: &str = "clocks";
+/// The most extra clocks (note 0041, section 5: "up to four").
+pub const MAX_CLOCKS: usize = 4;
+/// The time zone when the file names none.
+pub const DEFAULT_TIMEZONE: &str = "UTC";
 /// The key the Welcome window sets once it has been answered, and its only value.
 pub const WELCOME: &str = "welcome";
 /// The wallpaper, by name (`table-mountain-from-bloubergstrand`, the photo, if absent; note
@@ -110,7 +121,9 @@ pub fn good_layout_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Reads a time zone, `+HH:MM` or `-HH:MM`, as minutes east of UTC. The sign, both digits of
+/// Reads a fixed offset, `+HH:MM` or `-HH:MM`, as minutes east of UTC: the setting's older
+/// form, which programs that haven't yet moved to [`Settings::timezone`] still read (a place's
+/// name gives `None` here). The sign, both digits of
 /// each part and the colon are all required; the hours are at most 14 and the minutes at most
 /// 59, and the whole is between -12:00 and +14:00, which covers every zone in use.
 pub fn timezone_minutes(value: &str) -> Option<i32> {
@@ -143,7 +156,8 @@ fn good_value(key: &str, value: &str) -> bool {
     }
     match key {
         LAYOUT => good_layout_name(value),
-        TIMEZONE => timezone_minutes(value).is_some(),
+        TIMEZONE => pbr_tz::setting(value).is_some(),
+        CLOCKS => good_clocks(value),
         // 1 to 64 lower-case letters, digits and `-`, as a wallpaper's name is (a layout's name
         // is at most 32, too short for `table-mountain-from-bloubergstrand`).
         WALLPAPER => {
@@ -159,6 +173,21 @@ fn good_value(key: &str, value: &str) -> bool {
                 && !value.ends_with(' ')
         }
     }
+}
+
+/// Whether `value` is a list of extra clocks: 1 to [`MAX_CLOCKS`] zones, each as `timezone`
+/// takes it, separated by single spaces, and no zone twice (an old name and its new one are
+/// the same zone: `Asia/Calcutta Asia/Kolkata` is refused).
+fn good_clocks(value: &str) -> bool {
+    let mut seen: Vec<Zone> = Vec::new();
+    for word in value.split(' ') {
+        let Some(zone) = pbr_tz::setting(word) else { return false };
+        if seen.len() == MAX_CLOCKS || seen.contains(&zone) {
+            return false;
+        }
+        seen.push(zone);
+    }
+    true
 }
 
 impl Settings {
@@ -202,9 +231,21 @@ impl Settings {
         self.get(LAYOUT).unwrap_or(DEFAULT_LAYOUT)
     }
 
-    /// The time zone in minutes east of UTC: the file's, or 0.
-    pub fn timezone(&self) -> i32 {
-        self.get(TIMEZONE).and_then(timezone_minutes).unwrap_or(0)
+    /// The `timezone` setting as written: the file's, or `UTC`.
+    pub fn timezone_value(&self) -> &str {
+        self.get(TIMEZONE).unwrap_or(DEFAULT_TIMEZONE)
+    }
+
+    /// The time zone: the file's, or UTC. (`parse` and `set` have checked the value, so the
+    /// fallback only matters for settings made in code.)
+    pub fn timezone(&self) -> Zone {
+        self.get(TIMEZONE).and_then(pbr_tz::setting).unwrap_or_else(pbr_tz::utc)
+    }
+
+    /// The extra clocks, in the order the file gives them; none if absent.
+    pub fn clocks(&self) -> Vec<Zone> {
+        let value = self.get(CLOCKS).unwrap_or("");
+        value.split(' ').filter_map(pbr_tz::setting).take(MAX_CLOCKS).collect()
     }
 
     /// Every pair, in order, unknown keys included.
@@ -258,7 +299,7 @@ mod tests {
     fn the_notes_example_reads() {
         let s = parse("layout gb\ntimezone +02:00\n").unwrap();
         assert_eq!(s.layout(), "gb");
-        assert_eq!(s.timezone(), 120);
+        assert_eq!(s.timezone().name(), "+02:00");
         assert_eq!(s.pairs().collect::<Vec<_>>(), [("layout", "gb"), ("timezone", "+02:00")]);
     }
 
@@ -266,7 +307,9 @@ mod tests {
     fn an_empty_file_is_every_default() {
         for text in ["", "\n\n", "# nothing set\n", "   \t\r\n"] {
             let s = parse(text).unwrap();
-            assert_eq!((s.layout(), s.timezone()), ("us", 0), "{text:?}");
+            assert_eq!((s.layout(), &*s.timezone().name()), ("us", "UTC"), "{text:?}");
+            assert_eq!(s.timezone_value(), DEFAULT_TIMEZONE);
+            assert!(s.clocks().is_empty());
             assert_eq!(s.pairs().count(), 0);
         }
         assert_eq!(Settings::new(), parse("").unwrap());
@@ -277,7 +320,7 @@ mod tests {
         let s = parse("# mine\r\n  layout\tus-intl   # for Afrikaans\r\n\r\ntimezone   -03:30\r\n")
             .unwrap();
         assert_eq!(s.layout(), "us-intl");
-        assert_eq!(s.timezone(), -210);
+        assert_eq!(s.timezone().name(), "-03:30");
     }
 
     #[test]
@@ -344,6 +387,43 @@ mod tests {
             "\u{2212}02:00",
         ] {
             assert_eq!(timezone_minutes(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn time_zones_are_places_or_offsets() {
+        let s = parse("timezone Europe/London\n").unwrap();
+        assert_eq!(s.timezone().name(), "Europe/London");
+        // An old name is kept as written, and means its new zone.
+        let s = parse("timezone Asia/Calcutta\n").unwrap();
+        assert_eq!(s.timezone_value(), "Asia/Calcutta");
+        assert_eq!(s.timezone().name(), "Asia/Kolkata");
+        for good in ["Africa/Johannesburg", "UTC", "+05:45", "-12:00", "America/Argentina/Salta"] {
+            assert!(parse(&format!("timezone {good}\n")).is_ok(), "{good}");
+        }
+        for bad in ["Europe/Londn", "europe/london", "Europe/London ", "+2:00", "2", "Nowhere"] {
+            let mut s = Settings::new();
+            assert_eq!(s.set(TIMEZONE, bad), Err(SettingsError::BadValue(0)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn clocks_are_up_to_four_zones_none_twice() {
+        let s = parse("clocks Europe/London +05:30\n").unwrap();
+        let names: Vec<_> = s.clocks().iter().map(|z| z.name()).collect();
+        assert_eq!(names, ["Europe/London", "+05:30"]);
+        let four = "Europe/London Asia/Tokyo America/New_York Australia/Sydney";
+        assert_eq!(parse(&format!("clocks {four}\n")).unwrap().clocks().len(), 4);
+        for bad in [
+            &format!("{four} Africa/Cairo")[..],
+            "Europe/London Europe/London",
+            "Asia/Calcutta Asia/Kolkata",
+            "Europe/London  Asia/Tokyo",
+            "Europe/London Nowhere",
+            " Europe/London",
+        ] {
+            let mut s = Settings::new();
+            assert_eq!(s.set(CLOCKS, bad), Err(SettingsError::BadValue(0)), "{bad:?}");
         }
     }
 
@@ -482,7 +562,8 @@ mod tests {
             }
             if let Ok(s) = Settings::parse(&text) {
                 assert!(good_layout_name(s.layout()));
-                assert!((-720..=840).contains(&s.timezone()));
+                assert!(pbr_tz::setting(s.timezone_value()).is_some());
+                assert!(s.clocks().len() <= MAX_CLOCKS);
                 assert_eq!(Settings::parse(s.to_text().as_bytes()).as_ref(), Ok(&s));
             }
         }

@@ -70,8 +70,9 @@ struct VolumeInfo {
 
 /// One of the user's settings (docs/design/0024-the-session-desktop.md, section 5).
 struct Setting {
-    /// `layout` (the keyboard layout, a name `pbr.seat.layouts` gives) or `timezone` (the
-    /// offset from UTC for showing times, as `+02:00`).
+    /// `layout` (the keyboard layout, a name `pbr.seat.layouts` gives), `timezone` (a place,
+    /// `Europe/London`, or a fixed offset, `+02:00`; note 0041), `clocks` (up to four more
+    /// zones), `welcome`, `wallpaper`, or one this version doesn't know.
     key: string<32>,
     value: string<128>,
 }
@@ -81,8 +82,8 @@ struct Setting {
 @8 fn settings() -> (settings: list<Setting, 32>) error UsersError;
 
 /// Changes one of the caller's own settings. The value is checked (a layout the input service
-/// has, a valid offset), saved, and applied at once: a layout is applied if the caller is the
-/// user at the keyboard.
+/// has, a time zone `pbr_tz` knows), saved, and applied at once: a layout is applied if the
+/// caller is the user at the keyboard.
 @9 fn set(key: string<32>, value: string<128>) -> () error UsersError;
 
 /// Turns the computer off (note 0024, section 7), for any user in M6: the screens show that it is

@@ -86,9 +86,22 @@ struct Opener {
     app: string<32>,
     /// Its manifest's title.
     title: string<64>,
-    /// The kinds of file its manifest says it `opens`, as extensions without the dot (`txt`),
-    /// in the manifest's order. Empty for an app that opens no kind in particular.
+    /// The kinds of file its manifest says it `opens`, as extensions without the dot (`txt`):
+    /// every extension of every kind they name (`image/*` gives `png`, `jpg`, …), in the
+    /// manifest's order, at most 16. Empty for an app that opens no kind in particular.
+    /// `kinds` gives the kinds themselves (note 0041, decision 8).
     opens: list<string<8>, 16>,
+}
+
+/// An app that can open files, with the kinds of file it opens as media types (note 0041,
+/// decision 8).
+struct Kinds {
+    app: string<32>,
+    /// Its manifest's title.
+    title: string<64>,
+    /// Its manifest's `opens`, in its order: media types (`image/png`) and whole types
+    /// (`image/*`). Empty for an app that opens no kind in particular.
+    opens: list<string<96>, 16>,
 }
 
 /// Starts preparing a launch of `apps/APP`, with `args` after its manifest's own arguments.
@@ -152,6 +165,11 @@ struct Opener {
 /// launched with that file. (A compatible addition to version 1.)
 @13 fn bring_forward_open(app: u32, path: string<1024>, rights: FileRights)
         -> (brought: bool) error SandboxError;
+
+/// The apps a file can be opened with, as `openers` gives them, but with the kinds of file each
+/// opens as media types (note 0041, decision 8). (A compatible addition to version 1;
+/// `Opener` couldn't grow.)
+@14 fn kinds() -> (apps: list<Kinds, 32>) error SandboxError;
 
 /// What can go wrong.
 flexible enum SandboxError {

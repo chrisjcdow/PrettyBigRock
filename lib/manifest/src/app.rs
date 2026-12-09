@@ -17,7 +17,9 @@
 //!
 //! M6 adds the desktop's keys (note 0024, section 3): `windows`, `data`, `picker`, `sysinfo`,
 //! `system`, `desktop`, `sandbox view` and `users welcome` ask for something; `hidden`, `icon NAME` and
-//! `opens EXT...` are hints for the desktop and Files, which grant nothing.
+//! `opens KIND...` are hints for the desktop and Files, which grant nothing. Since M8 (note
+//! 0041, decision 8) `opens` names *media types* (`image/png`), or `type/*` for every kind of
+//! one type (`text/*`), as `pbr_mime` checks them; the older extensions (`txt`) are refused.
 
 use crate::lines::{self, Limits, ReadError};
 use crate::{Place, Rights, is_name, size};
@@ -33,10 +35,12 @@ pub const MAX_TITLE: usize = 64;
 /// The longest `args` value. The sandbox manager adds the launch's own arguments after it, and
 /// a program can be given at most 3 KiB.
 pub const MAX_ARGS: usize = 1024;
-/// The most kinds of file one app may say it opens, and the longest such extension.
+/// The most kinds of file one app may say it opens, and the longest such kind, in bytes
+/// (`pbr.sandbox`'s `Kinds.opens`; long enough for
+/// `application/vnd.openxmlformats-officedocument.wordprocessingml.document`).
 pub const MAX_OPENS: usize = 16;
 /// See [`MAX_OPENS`].
-pub const MAX_EXTENSION: usize = 8;
+pub const MAX_KIND: usize = 96;
 
 /// The smallest and largest budgets.
 pub const MIN_BUDGET: u64 = 64 << 10;
@@ -85,7 +89,8 @@ pub struct App {
     pub hidden: bool,
     /// `icon NAME`: which of the system's icons to show for it.
     pub icon: Option<String>,
-    /// `opens EXT...`: the kinds of file it opens (`txt`, `md`), for "Open with...".
+    /// `opens KIND...`: the kinds of file it opens (`text/plain`, `image/*`), for "Open
+    /// with...", in the manifest's order.
     pub opens: Vec<String>,
 }
 
@@ -216,20 +221,20 @@ impl App {
                     if w.len() > MAX_OPENS {
                         return Err(Error::OutOfRange);
                     }
-                    let mut exts: Vec<String> = Vec::new();
-                    for e in w {
-                        // Lowercase letters and digits only: what follows the last `.` of a
-                        // file's name, as Files compares it.
-                        let plain = e.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-                        if e.is_empty() || e.len() > MAX_EXTENSION || !plain {
+                    let mut kinds: Vec<String> = Vec::new();
+                    for k in w {
+                        // A media type or `type/*` by RFC 6838's grammar, in lower case (media
+                        // types ignore case; one spelling keeps comparing them simple).
+                        let lower = !k.bytes().any(|b| b.is_ascii_uppercase());
+                        if k.len() > MAX_KIND || !lower || !pbr_mime::valid_pattern(k) {
                             return Err(Error::BadValue);
                         }
-                        if exts.iter().any(|x| x == e) {
+                        if kinds.iter().any(|x| x == k) {
                             return Err(Error::Repeated);
                         }
-                        exts.push(String::from(e));
+                        kinds.push(String::from(k));
                     }
-                    once(&mut opens, exts)?;
+                    once(&mut opens, kinds)?;
                 }
                 "args" => {
                     // The arguments are passed as they are written: quotes in them are just
@@ -298,12 +303,12 @@ mod tests {
 
     #[test]
     fn reads_the_desktop_keys() {
-        let text = "title \"Desktop\"\nbudget 8M\nwindows\ndesktop\ndata\nhidden\nsystem\npicker\nsysinfo\nsandbox view\nicon notepad\nopens txt md\n";
+        let text = "title \"Desktop\"\nbudget 8M\nwindows\ndesktop\ndata\nhidden\nsystem\npicker\nsysinfo\nsandbox view\nicon notepad\nopens text/plain image/*\n";
         let a = App::parse(text.as_bytes()).unwrap();
         assert!(a.windows && a.desktop && a.data && a.hidden && a.system && a.picker);
         assert!(a.sysinfo && a.sandbox_view && !a.trusted);
         assert_eq!(a.icon.as_deref(), Some("notepad"));
-        assert_eq!(a.opens, vec![String::from("txt"), String::from("md")]);
+        assert_eq!(a.opens, vec![String::from("text/plain"), String::from("image/*")]);
     }
 
     #[test]
@@ -363,12 +368,16 @@ mod tests {
         assert_eq!(with("icon ../x"), Err(Error::BadValue));
         assert_eq!(with("icon a\nicon b"), Err(Error::Repeated));
         assert_eq!(with("opens"), Err(Error::BadValue));
-        assert_eq!(with("opens .txt"), Err(Error::BadValue));
-        assert_eq!(with("opens TXT"), Err(Error::BadValue));
-        assert_eq!(with("opens toolongext"), Err(Error::BadValue));
-        assert_eq!(with("opens txt txt"), Err(Error::Repeated));
-        assert_eq!(with("opens txt\nopens md"), Err(Error::Repeated));
-        let many: Vec<String> = (0..17).map(|i| format!("e{i}")).collect();
+        // Note 0041's list: no subtype, an empty one, a wildcard type, and the old extensions.
+        for bad in ["image", "image/", "*/png", "*/*", "/png", "txt", "Image/PNG", "image/png;q=1"]
+        {
+            assert_eq!(with(&format!("opens {bad}")), Err(Error::BadValue), "{bad}");
+        }
+        let long = format!("application/{}", "x".repeat(MAX_KIND));
+        assert_eq!(with(&format!("opens {long}")), Err(Error::BadValue));
+        assert_eq!(with("opens text/plain text/plain"), Err(Error::Repeated));
+        assert_eq!(with("opens text/plain\nopens text/markdown"), Err(Error::Repeated));
+        let many: Vec<String> = (0..17).map(|i| format!("image/x.e{i}")).collect();
         assert_eq!(with(&format!("opens {}", many.join(" "))), Err(Error::OutOfRange));
         assert_eq!(with("args"), Err(Error::BadValue));
         assert_eq!(

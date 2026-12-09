@@ -489,6 +489,8 @@ name = "pbr-manifest"
 version = "0.0.0"
 dependencies = [
  "pbr-filetree",
+ "pbr-mime",
+ "pbr-tz",
 ]
 
 [[package]]
@@ -629,6 +631,7 @@ dependencies = [
  "pbr-granite",
  "pbr-interfaces",
  "pbr-manifest",
+ "pbr-mime",
  "pbr-supervise",
 ]
 
