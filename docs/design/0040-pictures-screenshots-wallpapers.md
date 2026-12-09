@@ -233,9 +233,16 @@ Note 0026's Paint changes (recorded there under Changes when built):
     are 1024 x 768, 960 x 540 and 540 x 960 (half of 1920 x 1080: the same code, a quarter of the
     repository's space); the desktop boot compares the photo pixel for pixel at the test's size.
   - **Budgets**: the desktop 40 MiB; Paint 80 MiB (a picture of up to 6 Mi pixels, the file
-    and the decoder's 44 MiB); the screenshot tool 56 MiB; a session 192 MiB (96 until now), so
-    Print Screen works while Paint holds a full-screen picture; the users service 608 MiB; the
-    display server 192 MiB. The test machines grew by 512 MiB (2560 MiB; 2688 on x86-64).
+    and the decoder's 44 MiB); the screenshot tool 56 MiB, held while its note is up (a program's
+    budget is fixed); a session 224 MiB (96 until now), so the note's Open can start Paint
+    beside the desktop, the picker and the tool; the users service 704 MiB; the display server
+    192 MiB. The test machines grew to 2560 MiB (2800 on x86-64, still below 2.75 GiB).
+  - **The note's Open** hands the saved file to Paint through the sandbox manager, as Files
+    does, with a narrow right of its own (note 0024, Changes): only the one file it chose, as
+    the only argument, to an app that opens files. The note opens where the display server
+    places new windows, not at the bottom right: `pbr.window` has no way for a normal window to
+    ask for a place (a question for notes and notifications generally, after M8).
+  - **About** credits the photo.
   - **The `wallpaper` setting** is checked for its shape only (1 to 64 lower-case letters, digits
     and `-`), not that the wallpaper exists: the desktop knows the list and shows the default
     for a name it doesn't know.

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! The screenshot tool's own work (docs/design/0040-pictures-screenshots-wallpapers.md,
-//! section 4), on the host where it can be tested: what the file is called, and the PNG.
+//! section 4), on the host where it can be tested: what the file is called, the PNG, and the
+//! small note that says what happened ([`Note`]).
 
 #![cfg_attr(not(test), no_std)]
 
@@ -11,6 +12,16 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use pbr_sandstone::{
+    App, Button, Column, Context, Element, Identify, Label, Length, Row, Settings, Stretch, Theme,
+};
+
+/// How long the note stays, unless the user closes it first, in milliseconds.
+pub const NOTE_MS: u64 = 5000;
+/// The kind of file the screenshot is, as an app's manifest names what it opens (`opens png`).
+pub const KIND: &str = "png";
+/// The app preferred for opening the screenshot, when more than one opens [`KIND`].
+pub const PREFERRED: &str = "paint";
 
 /// The file's name for a screenshot taken at `stamp` ("2026-12-08 08.52.36", local time, as the
 /// desktop gives it): `Screenshot 2026-12-08 08.52.36.png`, or with ` (2)`, ` (3)`… if `taken`
@@ -46,31 +57,152 @@ pub fn png(width: u32, height: u32, mut pixels: Vec<u32>) -> Option<Vec<u8>> {
     Some(pbr_png::encode_rgb(&picture))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The app to open a screenshot with: `list` is each app that opens files, by name, with the
+/// kinds it opens (the sandbox manager's `openers`). Paint if it is there, else the first that
+/// opens [`KIND`]; `None` if none does.
+pub fn pick_opener(list: &[(String, Vec<String>)]) -> Option<&str> {
+    let opens = |kinds: &Vec<String>| kinds.iter().any(|k| k.eq_ignore_ascii_case(KIND));
+    let found = |name: &str| list.iter().find(|(app, kinds)| app == name && opens(kinds));
+    found(PREFERRED)
+        .or_else(|| list.iter().find(|(_, kinds)| opens(kinds)))
+        .map(|(app, _)| app.as_str())
+}
 
-    #[test]
-    fn names_by_time_and_never_over_another() {
-        let stamp = "2026-12-08 08.52.36";
-        assert!(good_stamp(stamp));
-        assert_eq!(file_name(stamp, |_| false).unwrap(), "Screenshot 2026-12-08 08.52.36.png");
-        let taken = |n: &str| n == "Screenshot 2026-12-08 08.52.36.png";
-        assert_eq!(file_name(stamp, taken).unwrap(), "Screenshot 2026-12-08 08.52.36 (2).png");
-        assert_eq!(file_name(stamp, |_| true), None);
-        for bad in ["", "2026-12-08 08:52:36", "../../etc/passwd x", "2026-12-08 08.52.3x"] {
-            assert!(!good_stamp(bad), "{bad:?}");
+/// What the note does when **Open** is pressed: hands the saved file to the app that shows it.
+/// A *trait* is a list of functions a type promises to have; the program implements this one
+/// over the sandbox manager, and the host tests with a pretend one.
+pub trait Handoff {
+    /// Opens the file at `path` in an app, or says why it couldn't.
+    fn open(&mut self, path: &str) -> Result<(), String>;
+}
+
+/// What happened to the screenshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Saved as the file at this path.
+    Saved(String),
+    /// Not saved, and why.
+    Failed(String),
+}
+
+/// What the note's buttons and timer send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// **Open** was pressed.
+    Open,
+    /// Close, Escape or the window's own close button.
+    Close,
+    /// [`NOTE_MS`] have passed.
+    Timeout,
+}
+
+/// The window's size, in logical pixels. The window protocol has no way for an app to choose
+/// where an ordinary window opens, so the note opens where the display server puts windows,
+/// not at the screen's bottom right as note 0040 hoped.
+pub fn settings() -> Settings {
+    Settings { size: (300, 100), resizable: false, min_size: (300, 100), over: None, system: false }
+}
+
+/// The note the tool shows when it has finished: what happened, and for a saved picture an
+/// **Open** button. In sandstone (note 0023) an *app* is a type that describes its window from
+/// its state in [`App::view`] and changes that state in [`App::update`] when something
+/// happens; `cx.after` asks for a message later, which is how the note closes itself.
+pub struct Note<H: Handoff> {
+    outcome: Outcome,
+    handoff: H,
+    /// Words under the main line, if opening went wrong.
+    problem: Option<String>,
+    /// What happened, for the program's log (the test runner reads it).
+    log: Vec<String>,
+}
+
+impl<H: Handoff> Note<H> {
+    /// The note for `outcome`; `handoff` opens the picture.
+    pub fn new(outcome: Outcome, handoff: H) -> Note<H> {
+        let mut note = Note { outcome, handoff, problem: None, log: Vec::new() };
+        note.log.push(format!("note {}", note.text()));
+        note
+    }
+
+    /// The main line: what happened.
+    pub fn text(&self) -> String {
+        match &self.outcome {
+            Outcome::Saved(_) => String::from("Screenshot saved to Pictures"),
+            Outcome::Failed(why) => format!("The screenshot couldn't be saved: {why}"),
         }
     }
 
-    #[test]
-    fn the_png_reads_back_as_the_screen() {
-        let pixels: Vec<u32> =
-            (0..64 * 48u32).map(|i| i.wrapping_mul(2_654_435_761) & 0x00FF_FFFF).collect();
-        let file = png(64, 48, pixels.clone()).unwrap();
-        let back = pbr_png::decode(&file, 1 << 20).unwrap();
-        let got: Vec<u32> = back.pixels().iter().map(|p| p & 0x00FF_FFFF).collect();
-        assert_eq!(got, pixels);
-        assert!(png(0, 0, Vec::new()).is_none());
+    /// The words about opening that went wrong, if any.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// What happened since last asked, for the program's log.
+    pub fn take_log(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.log)
     }
 }
+
+impl<H: Handoff> App for Note<H> {
+    type Message = Message;
+
+    fn view(&self) -> Element<'_, Message> {
+        let t = Theme::STANDARD;
+        let mut buttons = Row::new().spacing(8).width(Length::Fill).push(Stretch::new());
+        if matches!(self.outcome, Outcome::Saved(_)) {
+            buttons = buttons.push(
+                Button::new("Open")
+                    .on_press(Message::Open)
+                    .default()
+                    .width(Length::Fixed(80))
+                    .id("open"),
+            );
+        }
+        buttons = buttons.push(
+            Button::new("Close")
+                .on_press(Message::Close)
+                .cancel()
+                .width(Length::Fixed(80))
+                .id("close"),
+        );
+        let mut column =
+            Column::new().padding(12).spacing(8).push(Label::new(&self.text()).wrap().id("note"));
+        if let Some(problem) = &self.problem {
+            column = column.push(Label::new(problem).colour(t.error).wrap().id("problem"));
+        }
+        column.push(Stretch::new()).push(buttons).into()
+    }
+
+    fn start(&mut self, cx: &mut Context<'_, Message>) {
+        cx.after(NOTE_MS, Message::Timeout);
+    }
+
+    fn update(&mut self, message: Message, cx: &mut Context<'_, Message>) {
+        match message {
+            Message::Open => {
+                let Outcome::Saved(path) = &self.outcome else { return };
+                match self.handoff.open(path) {
+                    Ok(()) => {
+                        self.log.push(format!("opened {path}"));
+                        cx.quit();
+                    }
+                    Err(why) => {
+                        self.log.push(format!("couldn't open {path}: {why}"));
+                        self.problem = Some(format!("It couldn't be opened: {why}"));
+                    }
+                }
+            }
+            Message::Close => {
+                self.log.push(String::from("note closed"));
+                cx.quit();
+            }
+            Message::Timeout => {
+                self.log.push(String::from("note timed out"));
+                cx.quit();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

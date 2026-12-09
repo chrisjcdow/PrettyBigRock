@@ -254,3 +254,10 @@ fn how_it_looks() {
         h.check_window_picture_in(WindowId::MAIN, &dir(), name);
     }
 }
+
+#[test]
+fn the_wallpaper_photo_is_credited() {
+    assert_eq!(wallpaper_credit(), "Wallpaper photo by Christopher Cameron-Dow, CC BY-SA 4.0");
+    let h = Harness::new(About::new(fake()), settings());
+    assert_eq!(shown(&h, "credit"), wallpaper_credit());
+}

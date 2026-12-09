@@ -24,6 +24,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use pbr_desktop::icons::{self, Icon};
+use pbr_desktop::wallpapers;
 use pbr_draw::{Canvas as DrawCanvas, Colour, Rect, TextStyle};
 use pbr_interfaces::pbr_sysinfo::{ScreenSummary, VolumeInfo};
 use pbr_sandstone::{
@@ -219,10 +220,11 @@ pub enum Message {
     Tick,
 }
 
-/// The window's size: 1.3's 400 x 260, and not resizable.
+/// The window's size: 1.3's 400 x 260 and 20 more for the wallpaper's credit, and not
+/// resizable.
 pub fn settings() -> Settings {
     Settings {
-        size: (WIDTH as u32, 260),
+        size: (WIDTH as u32, 280),
         resizable: false,
         min_size: (0, 0),
         over: None,
@@ -253,6 +255,19 @@ const TAGLINE_COLOUR: Colour = Colour::solid(0xa9cdbd);
 const VALUE_COLOUR: Colour = Colour::solid(0x2a2e38);
 /// The banner's last line.
 const TAGLINE: &str = "Named for Table Mountain, a pretty big rock.";
+
+/// The line crediting the default wallpaper's photo, from the wallpaper's own credit ("Photo by
+/// NAME, CC BY-SA 4.0") so that the words are kept in one place (note 0040, decision 10): the
+/// photo's licence asks for the photographer to be named wherever the photo is shown.
+pub fn wallpaper_credit() -> String {
+    match wallpapers::named(None).credit {
+        Some(credit) => match credit.strip_prefix("Photo ") {
+            Some(rest) => format!("Wallpaper photo {rest}"),
+            None => credit.to_string(),
+        },
+        None => String::new(),
+    }
+}
 
 /// About, over `S`.
 pub struct About<S: Sysinfo> {
@@ -356,7 +371,9 @@ impl<S: Sysinfo> App for About<S> {
                     .spacing(13 - t.line_height())
                     .push(Label::new("A small hobby operating system, written").colour(t.text_dim))
                     .push(Label::new("from scratch in Rust.").colour(t.text_dim)),
-            );
+            )
+            .push(Space::new(0, 3))
+            .push(Label::new(&wallpaper_credit()).colour(t.text_dim).id("credit"));
         Panel::new(Column::new().width(Length::Fill).push(self.banner_view()).push(
             Panel::new(facts).padding_each(Padding { top: 16, right: LEFT, bottom: 0, left: LEFT }),
         ))
