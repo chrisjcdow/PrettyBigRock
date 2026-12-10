@@ -1910,3 +1910,16 @@ left proven cryptography as an open question, to decide before stage 8. CI also 
 call on two screens taking 34 to 37 seconds against a 30-second limit on its emulated debug
 machines, passing once and failing the next time; it now has two minutes. CI is green on
 `c191406`.
+
+After stage 5, at Chris's asking: the file picker shows times in the user's time zone and
+follows a change while it is open. It has a `pbr.users` of a fourth kind, which the users
+service lets call `settings` and `watch_settings` and nothing else, refused before any call's
+own checks; settings watches are now kept per kind of capability, so the picker's doesn't
+replace the desktop's. Screenshots are drawn on a thread of their own from a snapshot the event
+loop copies, so the display server never pauses for one. Writing the snapshot's test showed
+that every screenshot since stage 4 had been black (a stride in bytes, which the canvas refused)
+and that a 1x screen beside a 2x one filled a quarter of its part; the boot test had checked
+only the size. Real screenshots then filled the 4 MiB test Home volume, which grew to 24 MiB;
+the self-test, which still expected 4 MiB, failed on CI because only the desktop boot was run
+again locally (after changing a test disk, run both boots). CI is green on `6b263a9`. Open for
+Chris: whether windows may be left out of screenshots.
