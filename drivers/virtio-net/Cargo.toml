@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-driver-virtio-net"
+description = "The virtio network card driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "virtio-net"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+pbr-granite = { path = "../../lib/granite" }
+pbr-driver = { path = "../../lib/driver" }
+pbr-devices = { path = "../../lib/devices" }
+pbr-virtio = { path = "../../lib/virtio" }
+pbr-interfaces = { path = "../../lib/interfaces" }
+pbr-netdev = { path = "../../lib/netdev" }
+
+[lints]
+workspace = true

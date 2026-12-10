@@ -103,6 +103,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("pbr-driver-virtio-blk", "virtio-blk", "drivers/virtio-blk"),
     ("pbr-driver-virtio-gpu", "virtio-gpu", "drivers/virtio-gpu"),
     ("pbr-driver-virtio-input", "virtio-input", "drivers/virtio-input"),
+    ("pbr-driver-virtio-net", "virtio-net", "drivers/virtio-net"),
     ("pbr-driver-virtio-rng", "virtio-rng", "drivers/virtio-rng"),
     ("pbr-test-echo", "echo", "echo"),
     ("pbr-test-probe", "probe", "probe"),
@@ -141,6 +142,7 @@ const ARCHIVE_FILES: &[(&str, &str)] = &[
     ("drivers/virtio-blk.drv", "drivers/virtio-blk.drv"),
     ("drivers/virtio-gpu.drv", "drivers/virtio-gpu.drv"),
     ("drivers/virtio-input.drv", "drivers/virtio-input.drv"),
+    ("drivers/virtio-net.drv", "drivers/virtio-net.drv"),
     ("drivers/virtio-rng.drv", "drivers/virtio-rng.drv"),
     // Apps' manifests sit beside them too (note 0017, section 4).
     ("apps/sandboxed.app", "tests/programs/sandboxed/sandboxed.app"),
@@ -188,6 +190,7 @@ const PROGRAM_CRATES: &[&str] = &[
     "pbr-driver-virtio-blk",
     "pbr-driver-virtio-gpu",
     "pbr-driver-virtio-input",
+    "pbr-driver-virtio-net",
     "pbr-driver-virtio-rng",
     "pbr-fat-server",
     "pbr-files",

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# Virtio network card: serves pbr.net to the network service (docs/design/0037-network-devices.md).
+# `dma` holds the card's queues and its all-zero header; `buffers` is the packet area shared
+# with the network service.
+class network
+match pci 1af4:1041
+match pci 1af4:1000 # transitional
+budget 4M
+dma 64K
+buffers 1 2M
+irqs 1

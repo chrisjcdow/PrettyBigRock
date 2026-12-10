@@ -13,9 +13,7 @@ use crate::transport::{self, find_layout};
 use core::cell::RefCell;
 use pbr_devices::pci::Capability;
 use pbr_devices::regs::{Heap, Registers};
-use pbr_netdev::{
-    AREA_SIZE, Client, Driver, MAX_FRAME, MIN_FRAME, RECEIVE_SLOTS, SLOT_COUNT, frame_offset,
-};
+use pbr_netdev::{AREA_SIZE, Client, Driver, MAX_FRAME, MIN_FRAME, SLOT_COUNT, frame_offset};
 use std::rc::Rc;
 
 const AREA_BUS: u64 = 0x5000_0000;
@@ -58,6 +56,9 @@ impl Area {
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.base.add(at), data.len()) };
     }
 }
+
+/// A descriptor chain as the device walks it: address, length and flags of each descriptor.
+type Chain = Vec<(u64, u32, u16)>;
 
 #[derive(Clone, Copy, Default)]
 struct Q {
@@ -130,7 +131,7 @@ impl Fake {
     }
 
     /// The next chain the driver made available on queue `i`: its head and descriptors.
-    fn take_chain(&mut self, i: usize) -> Option<(u16, Vec<(u64, u32, u16)>)> {
+    fn take_chain(&mut self, i: usize) -> Option<(u16, Chain)> {
         let q = self.q[i];
         if q.enable == 0 || self.status & 4 == 0 {
             return None;
