@@ -35,6 +35,8 @@ pub struct Driver<'a> {
     pub manifest: Manifest,
     /// Its program.
     pub program: &'a [u8],
+    /// The firmware file its manifest names, if the archive holds it.
+    pub firmware: Option<&'a [u8]>,
 }
 
 /// Reads every driver manifest in the archive. Manifests that are wrong, and drivers without a
@@ -52,7 +54,23 @@ pub fn load<'a>(archive: &Archive<'a>) -> Vec<Driver<'a>> {
         };
         match Manifest::parse(e.data) {
             Ok(manifest) => {
-                out.push(Driver { name: String::from(name), manifest, program: program.data })
+                // A firmware file that isn't there is not an error: the driver is told it's
+                // absent by not being given one (note 0037, section 7).
+                let firmware = manifest.firmware.as_ref().and_then(|path| {
+                    let found = archive.find(&format!("firmware/{path}")).map(|f| f.data);
+                    if found.is_none() {
+                        granite::info!(
+                            "devmgr: {name} would use firmware/{path}, which isn't here."
+                        );
+                    }
+                    found
+                });
+                out.push(Driver {
+                    name: String::from(name),
+                    manifest,
+                    program: program.data,
+                    firmware,
+                })
             }
             Err(err) => granite::warn!("devmgr: {} is wrong ({err:?}); skipped.", e.name),
         }
@@ -560,6 +578,27 @@ pub fn start(
         args = format!("{args} selftest");
     }
     let args = String::from(args.trim());
+    // The firmware file, copied into memory of its own that the driver may only read: its
+    // length, then its bytes (`role::FIRMWARE`). Made afresh for each start, so a driver that
+    // wrote to it somehow would change nothing for the next.
+    let firmware = match d.firmware {
+        Some(bytes) => {
+            let mem =
+                Memory::create(8 + bytes.len() as u64).map_err(err("making firmware memory"))?;
+            mem.write(0, &(bytes.len() as u64).to_le_bytes()).map_err(err("writing firmware"))?;
+            mem.write(8, bytes).map_err(err("writing firmware"))?;
+            Some(mem)
+        }
+        None => None,
+    };
+    if let Some(mem) = &firmware {
+        grants.push((
+            role::FIRMWARE,
+            mem.0.raw(),
+            rights::READ | rights::MAP | rights::INSPECT,
+            false,
+        ));
+    }
     let spawned = process::spawn(&Spawn {
         name: &name,
         program: d.program,

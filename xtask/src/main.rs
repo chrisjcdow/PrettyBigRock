@@ -104,6 +104,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("pbr-driver-virtio-gpu", "virtio-gpu", "drivers/virtio-gpu"),
     ("pbr-driver-virtio-input", "virtio-input", "drivers/virtio-input"),
     ("pbr-driver-virtio-net", "virtio-net", "drivers/virtio-net"),
+    ("pbr-driver-rtl8168", "rtl8168", "drivers/rtl8168"),
     ("pbr-driver-virtio-rng", "virtio-rng", "drivers/virtio-rng"),
     ("pbr-test-echo", "echo", "echo"),
     ("pbr-test-probe", "probe", "probe"),
@@ -143,6 +144,7 @@ const ARCHIVE_FILES: &[(&str, &str)] = &[
     ("drivers/virtio-gpu.drv", "drivers/virtio-gpu.drv"),
     ("drivers/virtio-input.drv", "drivers/virtio-input.drv"),
     ("drivers/virtio-net.drv", "drivers/virtio-net.drv"),
+    ("drivers/rtl8168.drv", "drivers/rtl8168.drv"),
     ("drivers/virtio-rng.drv", "drivers/virtio-rng.drv"),
     // Apps' manifests sit beside them too (note 0017, section 4).
     ("apps/sandboxed.app", "tests/programs/sandboxed/sandboxed.app"),
@@ -191,6 +193,7 @@ const PROGRAM_CRATES: &[&str] = &[
     "pbr-driver-virtio-gpu",
     "pbr-driver-virtio-input",
     "pbr-driver-virtio-net",
+    "pbr-driver-rtl8168",
     "pbr-driver-virtio-rng",
     "pbr-fat-server",
     "pbr-files",
@@ -406,7 +409,8 @@ const HELP: &str = "
 PrettyBigRock build tool
 
   cargo xtask build [--release]          build everything, and the boot disk image
-                                         (PBR_MICROCODE=<folder> adds Intel's microcode)
+                                         (PBR_MICROCODE=<folder> adds Intel's microcode;
+                                         PBR_FIRMWARE=<folder> adds the RTL8168E's PHY patch)
   cargo xtask run [--arch NAME] [--bios] [--el2] [--selftest] [--two-screens] [--cores N]
                   [--release]
                                          start PrettyBigRock in QEMU, in a window
@@ -715,6 +719,9 @@ fn build_archive(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Res
         let bytes = fs::read(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
         files.push((*name, bytes, only_for_tests(path)));
     }
+    for (name, bytes) in firmware()? {
+        files.push((name, bytes, false));
+    }
     let archive = |with_tests: bool| -> Result<Vec<u8>> {
         let refs: Vec<(&str, &[u8])> = files
             .iter()
@@ -727,6 +734,41 @@ fn build_archive(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Res
     write_out(root, &format!("build/{}/{profile}/startup.arc", arch.name), &tests)?;
     write_out(root, &format!("build/{}/{profile}/startup-plain.arc", arch.name), &plain)?;
     Ok(Archives { tests, plain })
+}
+
+/// Firmware files drivers may use (note 0037, section 7, and DESIGN.md section 14): never in
+/// the repository, taken from the folder `PBR_FIRMWARE` names (such as `/lib/firmware`) when it
+/// holds them, plain or compressed with zstd as Linux distributions keep them.
+const FIRMWARE_FILES: &[&str] = &["rtl_nic/rtl8168e-2.fw"];
+
+/// The firmware files to put in the start-up archive, each under `firmware/`.
+fn firmware() -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let Some(dir) = env::var_os("PBR_FIRMWARE") else { return Ok(Vec::new()) };
+    let dir = PathBuf::from(dir);
+    let mut out = Vec::new();
+    for name in FIRMWARE_FILES {
+        let plain = dir.join(name);
+        let packed = dir.join(format!("{name}.zst"));
+        let bytes = if plain.is_file() {
+            fs::read(&plain).map_err(|e| format!("{}: {e}", plain.display()))?
+        } else if packed.is_file() {
+            let o = Command::new("zstd").arg("-dc").arg(&packed).output().map_err(|e| {
+                format!("unpacking {} (is `zstd` installed?): {e}", packed.display())
+            })?;
+            if !o.status.success() {
+                return Err(format!("zstd couldn't unpack {}", packed.display()));
+            }
+            o.stdout
+        } else {
+            println!("firmware: {name} isn't in {}; the driver runs without it", dir.display());
+            continue;
+        };
+        println!("firmware: {name} ({} bytes) from {}", bytes.len(), dir.display());
+        // The archive's names live as long as the program: leak the few made here.
+        let archived: &'static str = Box::leak(format!("firmware/{name}").into_boxed_str());
+        out.push((archived, bytes));
+    }
+    Ok(out)
 }
 
 fn build_kernel(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Result<Vec<u8>> {

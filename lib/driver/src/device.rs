@@ -45,7 +45,14 @@ pub mod role {
     /// The machine capability with only `ENTROPY`, for a hardware random generator's driver
     /// (`class random`; note 0036).
     pub const ENTROPY: u32 = 1080;
+    /// The firmware file the manifest names (`firmware PATH`, note 0037, section 7), if the
+    /// start-up archive holds it: read-only memory holding its length (8 bytes, little-endian)
+    /// and then its bytes.
+    pub const FIRMWARE: u32 = 1090;
 }
+
+/// The largest firmware file a driver is given.
+pub const MAX_FIRMWARE: usize = 1 << 20;
 
 /// Why a driver couldn't be set up from what it was given.
 #[derive(Debug, PartialEq, Eq)]
@@ -100,10 +107,31 @@ pub struct Device {
     pub log_control: Option<Handle>,
     /// The arguments from the manifest.
     pub args: String,
+    /// The firmware file the manifest names, if there is one: untrusted data, to be checked
+    /// whole before any of it is used (note 0033).
+    pub firmware: Option<Vec<u8>>,
 }
 
 /// The largest piece of DMA memory the kernel makes (note 0010, section 5).
 const MAX_DMA: u64 = 16 << 20;
+
+/// Reads a firmware file from the memory the device manager gave (see [`role::FIRMWARE`]).
+fn read_firmware(mem: &Memory) -> Result<Vec<u8>, StartError> {
+    let mut len = [0u8; 8];
+    if mem.read(0, &mut len).is_err() {
+        return bad("the firmware can't be read");
+    }
+    let len = u64::from_le_bytes(len);
+    let size = mem.size().unwrap_or(0);
+    if len > MAX_FIRMWARE as u64 || len.saturating_add(8) > size {
+        return bad("the firmware's length is impossible");
+    }
+    let mut bytes = alloc::vec![0u8; len as usize];
+    if mem.read(8, &mut bytes).is_err() {
+        return bad("the firmware can't be read");
+    }
+    Ok(bytes)
+}
 
 fn bad<T>(what: &'static str) -> Result<T, StartError> {
     Err(StartError(what))
@@ -213,7 +241,12 @@ impl Device {
             (Kind::UsbInterface, None) => return bad("no USB interface"),
             _ => None,
         };
+        let firmware = match start.take(role::FIRMWARE) {
+            Some(h) => Some(read_firmware(&Memory(h))?),
+            None => None,
+        };
         Ok(Device {
+            firmware,
             record,
             config,
             bars,

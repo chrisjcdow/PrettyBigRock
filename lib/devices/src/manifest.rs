@@ -23,6 +23,8 @@ const LIMITS: Limits = Limits { max_size: MAX_SIZE, max_line: MAX_LINE, quotes: 
 pub const MAX_MATCHES: usize = 16;
 /// The longest `args` value.
 pub const MAX_ARGS: usize = 128;
+/// The longest `firmware` path.
+pub const MAX_FIRMWARE_PATH: usize = 64;
 /// The most interrupts a driver can ask for.
 pub const MAX_IRQS: u32 = 8;
 /// The most DMA memory a driver can ask for with `dma`.
@@ -162,6 +164,11 @@ pub struct Manifest {
     /// manager refuses a child of any other class, so a driver can't make itself, say, a
     /// keyboard that the input service would listen to (M7's review).
     pub children: Option<Class>,
+    /// A firmware file the driver is given if the start-up archive holds it (`firmware PATH`,
+    /// note 0037, section 7): a path under the archive's `firmware/` folder, such as
+    /// `rtl_nic/rtl8168e-2.fw`. Letters, digits, `.`, `_`, `-` and `/` only, never `..` or a
+    /// leading `/`, so it can't name anything outside that folder.
+    pub firmware: Option<String>,
 }
 
 /// What was wrong with a manifest.
@@ -190,6 +197,14 @@ pub enum Error {
     NotForUsb,
     /// `children` without `class controller`, or a controller without `children`.
     Children,
+}
+
+/// Whether `path` may be a `firmware` path.
+fn firmware_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_FIRMWARE_PATH
+        && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 fn hex(s: &str, max: u32) -> Result<u32, Error> {
@@ -274,6 +289,7 @@ impl Manifest {
         let mut dma_low = false;
         let mut buffers = None;
         let mut children = None;
+        let mut firmware = None;
         let mut matches = Vec::new();
         for line in lines {
             let (key, value) = (line.key, line.rest);
@@ -281,7 +297,15 @@ impl Manifest {
                 // Every key needs a value (`dma 0` and `irqs 0` say "none").
                 let known = matches!(
                     key,
-                    "class" | "match" | "budget" | "dma" | "buffers" | "irqs" | "args" | "children"
+                    "class"
+                        | "match"
+                        | "budget"
+                        | "dma"
+                        | "buffers"
+                        | "irqs"
+                        | "args"
+                        | "children"
+                        | "firmware"
                 );
                 return if known { Err(Error::BadValue) } else { Err(Error::UnknownKey) };
             }
@@ -371,6 +395,12 @@ impl Manifest {
                         _ => return Err(Error::BadValue),
                     },
                 )?,
+                "firmware" => {
+                    if !firmware_path(value) {
+                        return Err(Error::BadValue);
+                    }
+                    once(&mut firmware, String::from(value))?;
+                }
                 "args" => {
                     if value.len() > MAX_ARGS {
                         return Err(Error::OutOfRange);
@@ -408,6 +438,7 @@ impl Manifest {
                 irqs: irqs.unwrap_or(0),
                 args: args.unwrap_or_default(),
                 children,
+                firmware,
             }),
             _ => Err(Error::Missing),
         }
@@ -547,6 +578,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!((n.class, n.buffers, n.irqs), (Class::Network, (1, 2 << 20), 3));
+        assert_eq!(n.firmware, None);
+        // A firmware file, by a path inside the archive's `firmware/` folder only.
+        let tail = "class network\nmatch pci 10ec:8168\nbudget 4M\n";
+        let fw = |p: &str| Manifest::parse(alloc::format!("{tail}firmware {p}\n").as_bytes());
+        assert_eq!(
+            fw("rtl_nic/rtl8168e-2.fw").unwrap().firmware.as_deref(),
+            Some("rtl_nic/rtl8168e-2.fw")
+        );
+        for bad in ["../x", "/abs", "a//b", "a/./b", "a b", "x\\y", "a/"] {
+            assert_eq!(fw(bad).err(), Some(Error::BadValue), "{bad}");
+        }
+        assert_eq!(fw(&"a".repeat(65)).err(), Some(Error::BadValue));
     }
 
     #[test]
