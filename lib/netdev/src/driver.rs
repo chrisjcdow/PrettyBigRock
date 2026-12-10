@@ -43,6 +43,8 @@ pub struct Driver {
     held: [Held; SLOT_COUNT],
     /// The send flags the service may use (help turned on with `set_help`).
     allowed_flags: u32,
+    /// The longest frame the card sends: [`MAX_FRAME`] unless the card says less.
+    max_send: usize,
     /// Doorbell bits to ring on the service's notification.
     bell: u64,
 }
@@ -67,6 +69,7 @@ impl Driver {
             area,
             held: [Held::No; SLOT_COUNT],
             allowed_flags: 0,
+            max_send: MAX_FRAME,
             bell: 0,
         };
         // Look at the two rings the service fills, finding them empty: that asks to be told
@@ -81,6 +84,12 @@ impl Driver {
     /// Which send flags the service may now use (`set_help`).
     pub fn allow_flags(&mut self, flags: u32) {
         self.allowed_flags = flags;
+    }
+
+    /// Refuses frames to send longer than `max` bytes (the card's own largest frame, which
+    /// `pbr.net`'s `info` tells the service), as it refuses any other impossible frame.
+    pub fn limit_send(&mut self, max: usize) {
+        self.max_send = max.clamp(MIN_FRAME, MAX_FRAME);
     }
 
     /// Takes the doorbell bits gathered since last asked (`to_service::*`).
@@ -99,7 +108,7 @@ impl Driver {
         let Some(e) = area::pop(&mut self.send)? else { return Ok(None) };
         let (slot, len, flags) = (u16_at(&e, 0), u16_at(&e, 2), u32_at(&e, 4));
         self.take(slot, Held::Sending)?;
-        if !(MIN_FRAME..=MAX_FRAME).contains(&usize::from(len)) {
+        if !(MIN_FRAME..=self.max_send).contains(&usize::from(len)) {
             return Err(Error::Broken("the service sent a frame of an impossible length"));
         }
         if flags & !self.allowed_flags != 0 {

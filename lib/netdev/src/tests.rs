@@ -241,6 +241,16 @@ fn the_driver_refuses_a_hostile_service() {
     p.push(&entry(5, 60, 0)).unwrap();
     assert_eq!(d.next_send().unwrap().map(|s| s.slot), Some(5));
 
+    // A card that sends no more than Ethernet's 1514 bytes refuses a longer frame.
+    let mut m2 = Mem::new();
+    let mut d2 = m2.driver();
+    d2.limit_send(1514);
+    let mut p2 = m2.raw_producer(Ring::Send);
+    p2.push(&entry(1, 1514, 0)).unwrap();
+    assert_eq!(d2.next_send().unwrap().map(|s| s.len), Some(1514));
+    p2.push(&entry(2, 1515, 0)).unwrap();
+    assert!(is_broken(d2.next_send()));
+
     // Help, once it's on, is allowed.
     d.allow_flags(4);
     p.push(&entry(6, 60, 4)).unwrap();

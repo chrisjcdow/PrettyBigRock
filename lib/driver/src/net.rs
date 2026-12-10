@@ -138,19 +138,24 @@ fn answered(r: granite::Result<()>) {
     }
 }
 
+/// The bus address of the packet area `dev` was given (its one buffer), to start the card with
+/// before [`Net::new`] takes the area.
+pub fn area_bus(dev: &Device) -> Result<u64, &'static str> {
+    match dev.buffers.as_slice() {
+        [(_, bus)] => Ok(*bus),
+        _ => Err("a network driver needs exactly one buffer, for the packet area"),
+    }
+}
+
 impl<C: Card> Net<C> {
     /// Takes the packet area from `dev`'s buffers, and `note` (the notification
     /// [`Device::bind_interrupts`] tied to the driver's endpoint) as the doorbell the service
-    /// rings. Returns the bus address of the area's first byte, for the card.
-    pub fn new(
-        mut dev: Device,
-        note: &Notification,
-        card: impl FnOnce(u64) -> C,
-    ) -> Result<Self, &'static str> {
+    /// rings. The card was started first, with the area's bus address ([`area_bus`]).
+    pub fn new(mut dev: Device, note: &Notification, card: C) -> Result<Self, &'static str> {
         if dev.buffers.len() != 1 {
             return Err("a network driver needs exactly one buffer, for the packet area");
         }
-        let (area, bus) = dev.buffers.remove(0);
+        let (area, _) = dev.buffers.remove(0);
         match area.size() {
             Ok(s) if s >= AREA_SIZE as u64 => {}
             _ => return Err("the packet area is too small"),
@@ -163,7 +168,7 @@ impl<C: Card> Net<C> {
         let to_service_shared = Notification(copy(&to_service.0)?);
         let to_driver_shared = Notification(copy(&note.0)?);
         Ok(Net {
-            card: card(bus),
+            card,
             dev,
             _area: area,
             mapping,
@@ -228,9 +233,11 @@ impl<C: Card> Net<C> {
         }
         // SAFETY: the mapping is the whole area, writable, page-aligned, and ours alone until
         // the copies below are handed out (the old ones were just revoked).
-        let ring =
+        let mut ring =
             unsafe { Driver::create(self.mapping.as_mut_ptr(), self.mapping.len() as usize) }
                 .map_err(|_| NetError::DeviceError)?;
+        // A frame longer than the card sends is refused like any impossible one.
+        ring.limit_send(self.card.info().0.max_frame as usize);
         let area = self
             .area_shared
             .0

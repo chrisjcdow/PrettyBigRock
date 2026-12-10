@@ -57,10 +57,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     // The packet area is the driver's one buffer. `pbr_driver::net::Net::new` takes it from
     // the device; its bus address is read here so that the card can be started first, and a
     // card that can't be started is reported properly.
-    let area_bus = match dev.buffers.as_slice() {
-        [(_, bus)] => *bus,
-        _ => return Err("a network driver needs exactly one buffer, for the packet area"),
-    };
+    let area_bus = pbr_driver::net::area_bus(&dev)?;
 
     // The function: respond to memory accesses, be allowed to do DMA and write interrupt
     // messages, and not use the older interrupt lines.
@@ -113,7 +110,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     );
 
     let card = Nic { hw, next_poll: vector.is_none().then(|| time::after_ms(POLL_MS)) };
-    let mut net = pbr_driver::net::Net::new(dev, &note, |_| card)?;
+    let mut net = pbr_driver::net::Net::new(dev, &note, card)?;
     host_ready(host, &service).map_err(|_| "the device manager didn't take the endpoint")?;
     serve(&service, pbr_net::REQUEST_BUFFER, &mut net)
 }
