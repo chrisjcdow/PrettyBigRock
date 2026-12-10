@@ -7,7 +7,7 @@ as `claude/status.md`; the repository's copy is now the one that counts.
 Updated 10 December 2026: **M8 stage 6 (network devices, note 0037) is built**: `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
 patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test's network card
-test passes on all four configurations locally. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
+test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
 two release sticks with `log=debug`, with and without the PHY patch), then stage 7 (the stack,
 note 0038). Open for Chris: note 0037's changes (Changes section: open takes over, 896 slots,
 bounded patch loops, no undocumented PHY tables); whether the self-tests' 5 ms reconnect loop
