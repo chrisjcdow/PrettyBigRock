@@ -59,7 +59,7 @@ impl Driver {
         // SAFETY: as the caller promises.
         let area = unsafe { Area::new(base, len) }?;
         area.init_rings()?;
-        Ok(Driver {
+        let mut d = Driver {
             send: area.consumer(Ring::Send)?,
             sent: area.producer(Ring::Sent)?,
             empty: area.consumer(Ring::Empty)?,
@@ -68,7 +68,14 @@ impl Driver {
             held: [Held::No; SLOT_COUNT],
             allowed_flags: 0,
             bell: 0,
-        })
+        };
+        // Look at the two rings the service fills, finding them empty: that asks to be told
+        // (note 0008's `consumer_waiting`), so the service's first frames and slots ring the
+        // doorbell.
+        if d.next_send()?.is_some() || d.next_empty()?.is_some() {
+            return Err(Error::Broken("fresh rings weren't empty"));
+        }
+        Ok(d)
     }
 
     /// Which send flags the service may now use (`set_help`).

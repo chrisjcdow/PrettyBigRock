@@ -125,14 +125,19 @@ fn doorbells_only_when_asked() {
     let mut m = Mem::new();
     let mut d = m.driver();
     let mut c = m.client();
-    // Nobody has waited yet, so nobody asked to be told.
+    // A fresh driver asks to be told of the first slots and frames...
     c.fill().unwrap();
-    assert_eq!(c.take_doorbell(), 0);
-    // The driver found the empty ring empty and so asked for the doorbell...
-    while d.next_empty().unwrap().is_some() {}
     c.send(&frame(60, 1)).unwrap();
+    assert_eq!(c.take_doorbell(), to_driver::EMPTY | to_driver::SEND);
+    // ...but once it has taken a frame (and so isn't waiting), not of more, until it has found
+    // a ring empty again.
+    while d.next_empty().unwrap().is_some() {}
     let first = d.next_send().unwrap().unwrap();
     assert_eq!(first.len, 60);
+    c.send(&frame(60, 9)).unwrap();
+    assert_eq!(c.take_doorbell(), 0);
+    let extra = d.next_send().unwrap().unwrap();
+    d.sent(extra.slot, true).unwrap();
     assert_eq!(d.next_send(), Ok(None));
     c.send(&frame(60, 2)).unwrap();
     assert_eq!(c.take_doorbell(), to_driver::SEND);
@@ -144,7 +149,7 @@ fn doorbells_only_when_asked() {
     d.sent(first.slot, true).unwrap();
     assert_eq!(d.take_doorbell(), 0, "the service never waited for sent slots");
     // Once it has, the driver rings.
-    assert_eq!(c.collect_sent(), Ok((1, 0)));
+    assert_eq!(c.collect_sent(), Ok((2, 0)));
     let second = d.next_send().unwrap().unwrap();
     d.sent(second.slot, true).unwrap();
     assert_eq!(d.take_doorbell(), to_service::SENT);
