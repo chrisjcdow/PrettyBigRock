@@ -151,6 +151,7 @@ dependencies = [
  "pbr-keymap",
  "pbr-logring",
  "pbr-manifest",
+ "pbr-netdev",
  "pbr-partition",
  "pbr-png",
  "pbr-rockfs",
@@ -211,6 +212,13 @@ dependencies = [
 [[package]]
 name = "pbr-mime"
 version = "0.0.0"
+
+[[package]]
+name = "pbr-netdev"
+version = "0.0.0"
+dependencies = [
+ "pbr-granite",
+]
 
 [[package]]
 name = "pbr-partition"

@@ -38,6 +38,7 @@ pbr-jpeg = { path = "../lib/jpeg" }
 pbr-keymap = { path = "../lib/keymap" }
 pbr-logring = { path = "../lib/logring" }
 pbr-manifest = { path = "../lib/manifest" }
+pbr-netdev = { path = "../lib/netdev" }
 pbr-partition = { path = "../lib/partition" }
 pbr-png = { path = "../lib/png" }
 pbr-rockfs = { path = "../lib/rockfs" }
@@ -174,6 +175,13 @@ bench = false
 [[bin]]
 name = "tz"
 path = "fuzz_targets/tz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "netdev"
+path = "fuzz_targets/netdev.rs"
 test = false
 doc = false
 bench = false
