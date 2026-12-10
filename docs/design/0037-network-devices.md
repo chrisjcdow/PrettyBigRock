@@ -25,10 +25,13 @@ may be able to hurt the other through the memory they share.
 ## Key decisions
 
 1. **One interface, `pbr.net`, for every network card**, with a new device class, `Network`.
-   Its only client is the network service (note 0038); a second `open` is refused.
+   Its only client is the network service (note 0038); opening again takes the card over and
+   takes back the earlier caller's area and doorbells, so a service that crashed is never
+   locked out (as `pbr.input` does).
 2. **Frames move through a shared packet area and four rings** (note 0008's ring format): frames
    to send, frames sent, empty buffers for receiving, frames received. The packet area is
-   the driver's own DMA memory, mapped by the network service too.
+   DMA memory the device manager gives the driver for sharing (the manifest's `buffers 1 2M`),
+   mapped by the network service too.
 3. **Sending copies nothing; receiving copies once.** The service writes a frame straight into a
    buffer the card reads. A received frame is copied out by the service before it looks at it
    (note 0008's rule: never parse what the other side can still change), which is the one copy.
@@ -56,17 +59,20 @@ may be able to hurt the other through the memory they share.
 
 ### 1. The packet area
 
-The driver's DMA memory holds the packet area (2 MiB: the manifest's `dma 2M`):
+The packet area is 2 MiB of DMA memory, the driver's one display-style **buffer** (the manifest's
+`buffers 1 2M`, note 0020, section 4): a piece of DMA memory of its own that the driver may pass
+on, which the device manager zeroes but doesn't take back when the driver ends, so a service
+still mapping it is never left touching freed memory:
 
 | Offset | Size | What |
 |--------|------|------|
 | 0 | 4 × 64 KiB | the four rings (note 0008's layout; 16-byte entries) |
-| 256 KiB | 1024 × 2 KiB | **slots**: buffers of 2048 bytes, numbered from 0 |
-| | | the rest: the driver's own (the card's descriptor rings) |
+| 256 KiB | 896 × 2 KiB | **slots**: buffers of 2048 bytes, numbered from 0 |
 
 The packet area is the one memory object the driver gives the service; the descriptors the card
-reads stay in a separate DMA memory object the service never sees, so the service can't point
-the card at anything.
+reads stay in the driver's own DMA memory (the manifest's `dma`), which the service never sees,
+so the service can't point the card at anything. The service keeps 512 slots lent for receiving
+and the rest for sending.
 
 **A slot** holds one frame, which starts **64 bytes in** (the headroom), so a driver can put its
 card's own header in front without moving the frame (virtio-net's 12-byte header, section 5),
@@ -118,7 +124,7 @@ struct NetInfo {
 
 @1 fn info() -> (info: NetInfo, model: string<64>) error NetError;
 /// The packet area (section 1), the doorbell the driver rings, and the one the service rings.
-/// `Busy` if another client has it open.
+/// Opening again takes the card over from the earlier caller.
 @2 fn open() -> (area: handle<memory>, to_service: handle<notification>,
     to_driver: handle<notification>) error NetError;
 /// Whether the cable is connected and working, and at what speed.
@@ -132,7 +138,6 @@ struct NetInfo {
 @6 fn counters() -> (sent: u64, received: u64, dropped: u64, errors: u64) error NetError;
 
 flexible enum NetError {
-    Busy @1,
     /// The card failed or answered nonsense.
     DeviceError @2,
     BadArgument @3,
@@ -257,6 +262,12 @@ release images carry it is decided on Roxy (the open question below).
 - Several queues and cores for one card, at speeds beyond a gigabit (M14).
 
 ## Changes
+
+- 10 December 2026 (stage 6, building `lib/netdev`): the packet area is the driver's one
+  `buffers` object, not its `dma` (which keeps the card's descriptors), since only that kind of
+  DMA memory may be passed on and survives the driver ending; 896 slots, not 1024, since 1024
+  slots and the rings don't fit in 2 MiB; and a second `open` takes the card over instead of
+  being refused, so a network service that crashed can open it again.
 
 - 8 December 2026: accepted by Chris from its key decisions.
 - 7 December 2026: first draft.
