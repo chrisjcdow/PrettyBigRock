@@ -1,0 +1,48 @@
+# Roxy, M8 visit 1: the RTL8168E's link (stage 6)
+
+What it shows (docs/design/0043-m8-tests-stages-and-release.md, section 4): Roxy's network card
+comes up, through UEFI and through the BIOS, at 1000 Mbit/s full duplex, every time; and whether
+Realtek's PHY patch makes any difference (note 0037's open question: do release images carry
+it?).
+
+**Before the visit** (Claude, on Impala): two release stick images, both with `log=debug` in
+`cmdline.txt` so every step of bringing the link up is logged:
+
+- `roxy-m8-1-patch.img`: built with `PBR_FIRMWARE=/lib/firmware PBR_CMDLINE="log=debug"`, so the
+  start-up archive holds `firmware/rtl_nic/rtl8168e-2.fw`;
+- `roxy-m8-1-nopatch.img`: built with `PBR_CMDLINE="log=debug"` only.
+
+**Roxy's network**: the cable to the guest network or Roxy's own travel router (section 4), not
+Chris's main network. Nothing in stage 6 sends or receives a frame on Roxy: there is no network
+service yet to open the card and lend it buffers, so this visit is about the link alone.
+Counting received frames (note 0037's Testing) moves to visit 2, when the service exists.
+
+## Steps
+
+1. Write `roxy-m8-1-patch.img` with Rufus (Cancel if Windows offers to format).
+2. Start Roxy from it **ten times**: five through **UEFI** (boot menu, **F7**, the second entry)
+   and five through the **BIOS** entry, letting the desktop appear each time, then Start → Shut
+   down. Ten, because the stick keeps the logs of its ten newest starts (`System/logs/`).
+3. Once, through UEFI, photograph the screen early with `logscreen` if convenient; otherwise the
+   logs are enough.
+4. Bring the stick back to Impala: I copy `System/logs/` off it (`tools/rockfs.py`).
+5. Write `roxy-m8-1-nopatch.img` to the stick and repeat 2 and 4.
+6. If a start shows no link at all (the network light on Roxy's socket stays dark), unplug and
+   replug the cable once and note whether the light then comes on. That is the "link changed"
+   path, which the logs show too.
+
+## What I look for in the logs
+
+- `devmgr: … 10ec:8168 …: rtl8168.` and the driver's first line:
+  `rtl8168: RTL8168E (XID 0x2c2), address …, PHY patch used|not used, MSI`.
+- At debug: `rtl8168: resetting the PHY (try N)`, `auto-negotiation started`, and then
+  `rtl8168: link up, 1000 Mbit/s, full duplex, after N tries`. Any start that needed more than
+  one try, or never came up, is what Linux's own driver showed on Roxy; the times between the
+  lines say how long the link took.
+- `PCI Express power saving (ASPM) switched off` (present if the firmware had it on).
+- Any `declining the card: XID …` (a different chip from the one Linux reported): the visit
+  stops there, and the XID goes into note 0037.
+- `the chip can't be started: …` or `the card failed (…)`: the driver ended and was restarted;
+  the reason is in the line.
+
+Results go into DEVLOG and note 0037 (whether release images carry the patch).

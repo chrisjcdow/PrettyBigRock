@@ -205,8 +205,10 @@ tested against a fake chip, as `lib/ahci` is.
 **The PHY patch** (`rtl8168e-2.fw`). Its format, as linux-firmware ships it, is a short header
 (a name and a version) followed by a list of 32-bit instructions in a small language for writing
 and reading PHY registers (write, read, OR or AND into a value, skip if equal, a few more). The
-driver's `lib/rtl8168` checks it whole before using any of it, as Linux's does: every instruction
-known, every jump inside the list, no loops, the list's length within bounds, and then runs it.
+driver's `lib/rtl8168` checks it whole before using any of it: every instruction known, every
+register one of the PHY's 32, every jump inside the list (none to itself), waits short, the list's
+length within bounds; and then runs it with a bound on instructions carried out and time waited,
+since Realtek's own file loops to poll a register (Changes).
 It is fuzzed (note 0033), since it comes from outside. The device manager gives it to the driver
 as a read-only memory object when the manifest says `firmware rtl_nic/rtl8168e-2.fw` and the
 start-up archive holds it. The build tool puts it there only when `PBR_FIRMWARE` names a folder
@@ -236,8 +238,9 @@ release images carry it is decided on Roxy (the open question below).
   The service's side is tested by the same test with slots and lengths a hostile client would
   send, which the driver must refuse.
 - **Roxy** (stage 6's visit): the link comes up, at 1000 Mbit/s full duplex to Chris's router, on
-  20 starts in a row, through UEFI and the BIOS; frames are received (broadcasts are always on a
-  home network) and counted. With the PHY patch and without.
+  20 starts in a row, through UEFI and the BIOS, with the PHY patch and without
+  (`docs/roxy/m8-visit-1.md`). Receiving and counting frames moves to stage 7's visit: until
+  the network service opens the card, nobody lends it buffers.
 
 ## Alternatives considered
 
@@ -262,6 +265,18 @@ release images carry it is decided on Roxy (the open question below).
 - Several queues and cores for one card, at speeds beyond a gigabit (M14).
 
 ## Changes
+
+- 10 December 2026 (stage 6, built): the PHY patch may loop (Realtek's `rtl8168e-2.fw` polls a
+  register up to 20 times with a jump back), so loops aren't refused; each run is bounded to
+  200,000 instructions and 2 seconds of waits instead, and a jump to itself or before the start
+  is refused. The driver writes none of the chip-specific PHY settings Linux's driver keeps in
+  tables of its own (they aren't documented); the patch carries Realtek's. Multicast on the
+  RTL8168E is all or nothing until its hash filter is tried on Roxy. The firmware file reaches
+  the driver as read-only memory holding its length and then its bytes (`role::FIRMWARE`).
+  virtio-net gives the card's 12-byte header from the driver's private memory for sending (so
+  the service can't ask the device for anything), and the device writes its received header
+  into the slot's headroom. The self-test's network test runs on x86-64 UEFI, the Roxy-like
+  configuration and ARM64 at EL1, on QEMU's own router, until `testnet.py` (stage 7).
 
 - 10 December 2026 (stage 6, building `lib/netdev`): the packet area is the driver's one
   `buffers` object, not its `dma` (which keeps the card's descriptors), since only that kind of
