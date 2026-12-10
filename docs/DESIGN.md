@@ -584,6 +584,7 @@ The rule is to write everything ourselves. Anything borrowed:
 | `cargo fuzz` (libFuzzer, through the `libfuzzer-sys` crate and its helpers) | Fuzzing the parsers, in its own `fuzz/` workspace with a pinned nightly | MIT/Apache-2.0, LLVM's Apache-2.0 with exceptions | A test tool, not part of the OS; the one place outside crates are allowed (`docs/m8-plan.md`, Q2). |
 | Raspberry Pi firmware | Starting the Pi 5 | Broadcom licence | Firmware the board needs; not part of the OS. |
 | Intel processor microcode | Fixing processor flaws (MDS on Roxy) | Intel's licence (redistribution in binary form) | Firmware the processor needs; not part of the OS (note 0027). |
+| Realtek's RTL8168E PHY patch (`rtl_nic/rtl8168e-2.fw`, from linux-firmware) | Setting up Roxy's network card's PHY, if given | Realtek's licence in linux-firmware's `WHENCE` (redistribution unchanged) | Firmware the card may need; optional, and whether release images carry it is decided on Roxy (note 0037). |
 | v86 emulator | Browser player for 1.x | BSD-2 | 32-bit only; see open question Q3. |
 
 Nothing borrowed is part of PrettyBigRock 2 itself yet.
