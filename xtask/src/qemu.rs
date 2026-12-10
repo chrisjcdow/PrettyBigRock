@@ -118,6 +118,8 @@ pub const TESTS: &[Config] = &[
             "a block device (2048 sectors, reads, writes and refusals)",
             "a driver crashed and restarted",
             "Device self-test passed",
+            // The network card (note 0037): QEMU's router answered ARP through virtio-net.
+            "an ARP question answered, refusals, and four crashes",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -165,6 +167,8 @@ pub const TESTS: &[Config] = &[
             "the foreign disk left alone",
             "a driver crashed and restarted",
             "Device self-test passed",
+            // The network card (note 0037): QEMU's router answered ARP through virtio-net.
+            "an ARP question answered, refusals, and four crashes",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -203,6 +207,8 @@ pub const TESTS: &[Config] = &[
             "the system disk on AHCI",
             "a driver crashed and restarted",
             "Device self-test passed",
+            // The network card (note 0037): QEMU's router answered ARP through virtio-net.
+            "an ARP question answered, refusals, and four crashes",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -236,6 +242,8 @@ pub const TESTS: &[Config] = &[
             "a block device (2048 sectors, reads, writes and refusals)",
             "a driver crashed and restarted",
             "Device self-test passed",
+            // No network card, on purpose (note 0043, section 3).
+            "Network card self-test passed: no network card",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -478,6 +486,19 @@ pub(crate) fn command_on(
         if !cfg.bios {
             cmd.args(["-device", "virtio-rng-pci"]);
         }
+        // A network card on QEMU's own router (slirp), which can reach nothing outside
+        // (`restrict=on`); the card is modern virtio on UEFI and the transitional one, with its
+        // older ID `1af4:1000`, on the Roxy-like configuration (note 0043, section 3). `-nic
+        // none` keeps out the card q35 would otherwise add by itself.
+        cmd.args(["-nic", "none", "-netdev", "user,id=net0,restrict=on"]);
+        cmd.args([
+            "-device",
+            if cfg.bios {
+                "virtio-net-pci,netdev=net0"
+            } else {
+                "virtio-net-pci,netdev=net0,disable-legacy=on"
+            },
+        ]);
         // The screen has a name so that the keyboard and mouse below can be tied to it: the
         // test runner then sends them keys without the PS/2 pair getting any (and the other
         // way round).
@@ -510,6 +531,13 @@ pub(crate) fn command_on(
         // A hardware random generator at EL1 only; EL2 has none (note 0036, section 5).
         if !cfg.el2 {
             cmd.args(["-device", "virtio-rng-pci"]);
+        }
+        // A modern virtio network card at EL1, on QEMU's router; none at EL2, on purpose, so a
+        // machine without a network is tested too (note 0043, section 3).
+        cmd.args(["-nic", "none"]);
+        if !cfg.el2 {
+            cmd.args(["-netdev", "user,id=net0,restrict=on"]);
+            cmd.args(["-device", "virtio-net-pci,netdev=net0,disable-legacy=on"]);
         }
     }
     let disk = if fresh { test_disk(work)? } else { work.join("test-disk.img") };

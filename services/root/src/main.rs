@@ -36,6 +36,7 @@ mod filestest;
 mod kernel12;
 mod kernel13;
 mod kernel16;
+mod nettest;
 #[cfg(target_arch = "x86_64")]
 mod phys;
 mod pickerparts;

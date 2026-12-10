@@ -153,6 +153,12 @@ fn all(
     }
     step("USB", usb.as_ref().map(|_| ()).map_err(Clone::clone))?;
     done.push("USB devices coming and going");
+    let network = crate::nettest::run(&devmgr);
+    if let Ok(summary) = &network {
+        granite::println!("Network card self-test passed: {summary}");
+    }
+    step("network card", network.as_ref().map(|_| ()).map_err(Clone::clone))?;
+    done.push("a network card");
     sup.start(Kind::Storage, "")?;
     let storage = crate::storagetest::connect(&sup)?;
     let st = crate::storagetest::run(&storage, &devmgr);

@@ -268,6 +268,12 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
     // That each configuration that should have one does is checked by the boot test, which
     // looks for the driver's log line.
     let generators = count(DeviceClass::Random, "virtio-rng");
+    // A network card (note 0043, section 3): every configuration but ARM64 at EL2 has one, and
+    // `nettest.rs` tells them apart; here there may be none or one.
+    let cards = count(DeviceClass::Network, "virtio-net");
+    if cards > 1 {
+        return Err(format!("{cards} network cards, expected at most 1; the list is {list:?}"));
+    }
     if generators > 1 {
         return Err(format!(
             "{generators} random generators, expected at most 1; the list is {list:?}"
@@ -321,6 +327,7 @@ fn scan(d: &Devmgr, m: &Machine) -> Result<Vec<DeviceInfo>, String> {
         ),
         ("virtio-gpus", count(DeviceClass::Display, "virtio-gpu"), usize::from(m.screen.is_none())),
         ("random generators", generators, generators),
+        ("network cards", cards, cards),
         ("USB host controllers", usb.0, usb.0),
         ("USB devices", usb.1, usb.1),
     ];
