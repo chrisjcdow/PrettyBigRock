@@ -35,6 +35,7 @@ members = [
     "drivers/virtio-gpu",
     "drivers/virtio-input",
     "drivers/virtio-net",
+    "drivers/rtl8168",
     "drivers/virtio-rng",
     "kernel",
     "lib/aml",

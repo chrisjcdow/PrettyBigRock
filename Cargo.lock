@@ -272,6 +272,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-driver-rtl8168"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+ "pbr-driver",
+ "pbr-granite",
+ "pbr-interfaces",
+ "pbr-netdev",
+ "pbr-rtl8168",
+]
+
+[[package]]
 name = "pbr-driver-serial16550"
 version = "0.0.0"
 dependencies = [

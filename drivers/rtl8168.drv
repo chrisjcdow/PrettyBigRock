@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+
+# Realtek's RTL8168 gigabit Ethernet chip, Roxy's network card (docs/design/0037-network-devices.md,
+# section 6). Only the RTL8168E is driven; other versions are declined. `dma` holds the chip's two
+# descriptor rings; `buffers` is the packet area shared with the network service. The PHY patch is
+# given if the start-up archive holds it (PBR_FIRMWARE at build time); it isn't needed.
+class network
+match pci 10ec:8168
+budget 4M
+dma 8K
+buffers 1 2M
+irqs 1
+firmware rtl_nic/rtl8168e-2.fw
