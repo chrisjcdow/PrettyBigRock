@@ -887,6 +887,7 @@ name = "pbr-virtio"
 version = "0.0.0"
 dependencies = [
  "pbr-devices",
+ "pbr-netdev",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "pbr-virtio"
-description = "The modern virtio PCI transport, split virtqueues and the block device (note 0011)"
+description = "The modern virtio PCI transport, split virtqueues and the block, network and other devices (note 0011)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 pbr-devices = { path = "../devices" }
+pbr-netdev = { path = "../netdev" }
 
 [lints]
 workspace = true

@@ -433,6 +433,11 @@ impl<R: Registers> DeviceConfig<'_, R> {
         Ok(self.bar.read8(self.at(offset, 1)?))
     }
 
+    /// Reads 16 bits.
+    pub fn read16(&self, offset: u32) -> Result<u16, Error> {
+        Ok(self.bar.read16(self.at(offset, 2)?))
+    }
+
     /// Reads 32 bits.
     pub fn read32(&self, offset: u32) -> Result<u32, Error> {
         Ok(self.bar.read32(self.at(offset, 4)?))
