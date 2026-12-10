@@ -60,6 +60,9 @@ pub enum Class {
     /// random pool. Its driver, and only it, is given the machine capability with the `ENTROPY`
     /// right (docs/design/0036-kernel-1.6-random-numbers.md, section 3).
     Random,
+    /// A network card (`class network`): `pbr.net`, whose only client is the network service
+    /// (docs/design/0037-network-devices.md).
+    Network,
 }
 
 /// The devices that are neither on PCI nor described by ACPI: only the firmware's framebuffer
@@ -301,6 +304,7 @@ impl Manifest {
                         "usb-host" => Class::UsbHost,
                         "test" => Class::Test,
                         "random" => Class::Random,
+                        "network" => Class::Network,
                         _ => return Err(Error::BadValue),
                     },
                 )?,
@@ -537,6 +541,12 @@ mod tests {
         .unwrap();
         assert_eq!((a.class, a.dma, a.dma_low), (Class::Controller, 2 << 20, true));
         assert_eq!((a.children, m.children), (Some(Class::Block), None));
+        // A network card's driver: its packet area is its one buffer (note 0037, section 1).
+        let n = Manifest::parse(
+            b"class network\nmatch pci 1af4:1041\nbudget 4M\ndma 64K\nbuffers 1 2M\nirqs 3\n",
+        )
+        .unwrap();
+        assert_eq!((n.class, n.buffers, n.irqs), (Class::Network, (1, 2 << 20), 3));
     }
 
     #[test]

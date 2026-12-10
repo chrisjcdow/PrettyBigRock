@@ -26,8 +26,10 @@ flexible enum DeviceClass {
     /// A test driver, started only in self-test runs (`pbr.test.usb`).
     Test @8,
     /// A hardware random generator: its driver feeds the kernel's random pool and serves
-    /// nothing (docs/design/0036-kernel-1.6-random-numbers.md). (`Network @9` is note 0037's.)
+    /// nothing (docs/design/0036-kernel-1.6-random-numbers.md).
     Random @10,
+    /// `pbr.net`: a network card (docs/design/0037-network-devices.md).
+    Network @9,
 }
 
 /// Where a device's driver is.

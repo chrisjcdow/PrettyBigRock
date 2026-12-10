@@ -507,6 +507,13 @@ name = "pbr-mime"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-netdev"
+version = "0.0.0"
+dependencies = [
+ "pbr-granite",
+]
+
+[[package]]
 name = "pbr-notepad"
 version = "0.0.0"
 dependencies = [

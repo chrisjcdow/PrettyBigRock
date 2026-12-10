@@ -71,6 +71,7 @@ pub fn device_class(c: Class) -> pbr_interfaces::pbr_devices::DeviceClass {
         Class::Controller => DeviceClass::Controller,
         Class::UsbHost => DeviceClass::UsbHost,
         Class::Random => DeviceClass::Random,
+        Class::Network => DeviceClass::Network,
         Class::Test => DeviceClass::Test,
     }
 }

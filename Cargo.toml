@@ -66,6 +66,7 @@ members = [
     "lib/jpeg",
     "lib/keymap",
     "lib/logring",
+    "lib/netdev",
     "lib/manifest",
     "lib/microcode",
     "lib/mime",

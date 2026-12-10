@@ -288,6 +288,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-platform",
     "pbr-png",
     "pbr-mime",
+    "pbr-netdev",
     "pbr-tz",
     "pbr-ranges",
     "pbr-rockfs",
