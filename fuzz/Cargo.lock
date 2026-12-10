@@ -155,6 +155,7 @@ dependencies = [
  "pbr-partition",
  "pbr-png",
  "pbr-rockfs",
+ "pbr-rtl8168",
  "pbr-shell",
  "pbr-tz",
  "pbr-usb",
@@ -241,6 +242,14 @@ version = "0.0.0"
 dependencies = [
  "pbr-crc",
  "pbr-fs",
+]
+
+[[package]]
+name = "pbr-rtl8168"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+ "pbr-netdev",
 ]
 
 [[package]]

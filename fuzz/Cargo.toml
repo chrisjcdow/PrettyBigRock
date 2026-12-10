@@ -42,6 +42,7 @@ pbr-netdev = { path = "../lib/netdev" }
 pbr-partition = { path = "../lib/partition" }
 pbr-png = { path = "../lib/png" }
 pbr-rockfs = { path = "../lib/rockfs" }
+pbr-rtl8168 = { path = "../lib/rtl8168" }
 pbr-shell = { path = "../lib/shell" }
 pbr-tz = { path = "../lib/tz" }
 pbr-usb = { path = "../lib/usb" }
@@ -182,6 +183,13 @@ bench = false
 [[bin]]
 name = "netdev"
 path = "fuzz_targets/netdev.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rtl8168_patch"
+path = "fuzz_targets/rtl8168_patch.rs"
 test = false
 doc = false
 bench = false
