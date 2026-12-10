@@ -52,7 +52,11 @@ manager). The desktop's clock follows the zone and changes at a change of summer
 itself (the dana boot starts its clock just before London's, 28 March 2027), with extra clocks
 on the taskbar and a Time zone… dialog. `lib/tz/src/zones.bin` was kept out of git by `*.bin`
 for most of a day: CI couldn't build, while every local run passed. **Next**: stage 6, network
-devices (virtio-net, the RTL8168; a Roxy visit). Open before stage 8: proven cryptography in
+devices (virtio-net, the RTL8168; a Roxy visit), in a fresh session, from note 0037 (accepted)
+and note 0043's stage plan; no alpha.3 first (Chris, 10 December). Waiting on Chris: whether a
+window may keep itself out of screenshots (suggested: a "private" mark that blanks its contents
+in a capture, always on for our own password and key windows, with the screenshot tool able to
+include them when the user chooses; now, or with screen recording in M15). Open before stage 8: proven cryptography in
 place of our own (note 0039). Since: the file picker shows times in the user's zone and follows a
 change while open (a `pbr.users` that may only read and watch settings); screenshots are drawn
 on a thread of their own, and were black since stage 4 (a stride in bytes), which the boot test
