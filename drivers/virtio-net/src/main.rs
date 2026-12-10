@@ -7,8 +7,9 @@
 //! file starts the device and tells that server how to talk to it, as a [`Card`].
 //!
 //! Like the other virtio drivers it starts the device from reset, and a device that lies makes
-//! the driver end, so that the device manager starts it again (note 0012). With no interrupt
-//! to use it polls the card every 10 milliseconds.
+//! the driver end, so that the device manager starts it again (note 0012). It takes MSI-X,
+//! or else the card's wired (perhaps shared) line; only a card given no interrupt at all is
+//! polled.
 
 #![no_std]
 #![no_main]
@@ -29,7 +30,8 @@ use pbr_virtio::transport::find_layout;
 
 granite::main!(main);
 
-/// How often a card with no interrupt is looked at, in milliseconds.
+/// How often a card is looked at when the device manager could give it no interrupt at all (no
+/// MSI-X, and no route known for its wired line), in milliseconds.
 const POLL_MS: u64 = 10;
 
 fn main(mut start: granite::Start) -> i32 {
@@ -59,9 +61,16 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     // card that can't be started is reported properly.
     let area_bus = pbr_driver::net::area_bus(&dev)?;
 
-    // The function: respond to memory accesses, be allowed to do DMA and write interrupt
-    // messages, and not use the older interrupt lines.
-    pci::update_command(&mut cfg, command::MEMORY | command::BUS_MASTER | command::INTX_DISABLE, 0);
+    // The interrupt: messages through MSI-X if the device manager gave them (it does for any
+    // card with MSI-X, as QEMU's have); otherwise the card's wired line (the record's address 0),
+    // perhaps shared with other devices (note 0027). On a wired line the card says it raised the
+    // interrupt in its status register, which `pump` reads, clearing it, and a call that wasn't
+    // the card's finds nothing to do. Only with neither, if the firmware didn't say where the
+    // line goes, is the card polled. The older wired interrupt is switched off only with MSI-X.
+    let messages = dev.irqs.first().is_some_and(|i| i.message.address != 0);
+    let (set, clear) =
+        if messages { (command::INTX_DISABLE, 0) } else { (0, command::INTX_DISABLE) };
+    pci::update_command(&mut cfg, command::MEMORY | command::BUS_MASTER | set, clear);
     let (caps, sound) = pci::capabilities(&mut cfg);
     if !sound {
         return Err("the capability list is damaged");
@@ -70,10 +79,10 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let layout =
         find_layout(&mut cfg, &caps, &sizes).map_err(|_| "the virtio structures are unusable")?;
 
-    // Interrupts: the MSI-X table in its BAR gets the messages the kernel gave us. One vector
-    // serves both queues and configuration changes.
+    // With messages, the MSI-X table in its BAR gets those the kernel gave us; one vector
+    // serves both queues and configuration changes. Without, no vector: the wired line.
     let vector = match msix::info(&mut cfg, &caps) {
-        Some(info) if !dev.irqs.is_empty() => {
+        Some(info) if messages => {
             let size = sizes.get(usize::from(info.bar)).copied().unwrap_or(0);
             msix::check(&info, size).map_err(|_| "the MSI-X table is unusable")?;
             let table = dev.bars[usize::from(info.bar)]
@@ -83,7 +92,8 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
             msix::enable(&mut cfg, &info, table, &messages).map_err(|_| "can't enable MSI-X")?;
             Some(0)
         }
-        _ => None, // no interrupts: the card is polled
+        None if messages => return Err("MSI-X messages were given, but the card has no MSI-X"),
+        _ => None,
     };
 
     let service = Endpoint::create().map_err(|_| "can't make an endpoint")?;
@@ -104,12 +114,14 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         mac[5],
         if hw.link().up { "up" } else { "down" },
     );
-    granite::debug!(
-        "virtio-net: {}",
-        if vector.is_some() { "interrupts" } else { "polled every 10 ms" }
-    );
+    let polled = dev.irqs.is_empty();
+    if polled {
+        granite::warn!("virtio-net: no interrupt was given; polling every {POLL_MS} ms");
+    } else {
+        granite::debug!("virtio-net: {}", if vector.is_some() { "MSI-X" } else { "a wired line" });
+    }
 
-    let card = Nic { hw, next_poll: vector.is_none().then(|| time::after_ms(POLL_MS)) };
+    let card = Nic { hw, next_poll: polled.then(|| time::after_ms(POLL_MS)) };
     let mut net = pbr_driver::net::Net::new(dev, &note, card)?;
     host_ready(host, &service).map_err(|_| "the device manager didn't take the endpoint")?;
     serve(&service, pbr_net::REQUEST_BUFFER, &mut net)

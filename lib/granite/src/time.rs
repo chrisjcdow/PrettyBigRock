@@ -38,5 +38,11 @@ pub fn wall_seconds() -> u64 {
 
 /// Sleeps for at least `ms` milliseconds.
 pub fn sleep_ms(ms: u64) {
-    let _ = sys::call(sys::num::THREAD_SLEEP, [after_ms(ms), 0, 0, 0, 0, 0]);
+    sleep_until(after_ms(ms));
+}
+
+/// Sleeps until the clock reaches `deadline` (nanoseconds since start), for waits shorter than
+/// a millisecond, such as a driver giving a device the few microseconds it needs.
+pub fn sleep_until(deadline: u64) {
+    let _ = sys::call(sys::num::THREAD_SLEEP, [deadline, 0, 0, 0, 0, 0]);
 }

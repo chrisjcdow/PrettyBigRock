@@ -19,7 +19,6 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
-use granite::notification::Notification;
 use granite::{process, time};
 use pbr_devices::msi;
 use pbr_devices::pci::{self, Config, cap, command};
@@ -34,7 +33,8 @@ granite::main!(main);
 
 /// The chip's registers are in BAR 2 (BAR 0 is the same registers as I/O ports).
 const REGISTERS_BAR: usize = 2;
-/// How often a chip with no interrupt is looked at, in milliseconds.
+/// How often a chip is looked at when the device manager could give it no interrupt at all (no
+/// MSI, and no route known for its wired line), in milliseconds.
 const POLL_MS: u64 = 10;
 
 fn main(mut start: granite::Start) -> i32 {
@@ -54,18 +54,16 @@ fn main(mut start: granite::Start) -> i32 {
     }
 }
 
-/// The driver's clock and log, for `pbr-rtl8168`. Waits sleep on a notification nobody
-/// signals, so they are plain sleeps that can't be cut short by an interrupt meanwhile.
-struct Kernel {
-    sleep: Notification,
-}
+/// The driver's clock and log, for `pbr-rtl8168`. Its waits are for things the chip has no
+/// interrupt for (its reset finishing, a PHY register read or written), so they sleep.
+struct Kernel;
 
 impl Host for Kernel {
     fn now_ns(&mut self) -> u64 {
         time::now()
     }
     fn wait_us(&mut self, us: u64) {
-        let _ = self.sleep.wait(time::now().saturating_add(us * 1000));
+        time::sleep_until(time::now().saturating_add(us.saturating_mul(1000)));
     }
     fn debug(&mut self, what: core::fmt::Arguments<'_>) {
         granite::debug!("{what}");
@@ -109,20 +107,33 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         decline(host_ep, &alloc::format!("XID {xid:#x} isn't an RTL8168E, the only one tested"));
     }
 
-    // Respond to memory accesses, do DMA, and use a message rather than the older lines.
-    pci::update_command(&mut cfg, command::MEMORY | command::BUS_MASTER | command::INTX_DISABLE, 0);
+    // The interrupt: a message (MSI) if the device manager gave one, which it does for any chip
+    // that has MSI (Roxy's does); otherwise the chip's wired line (the record's address 0),
+    // perhaps shared with other devices (note 0027), which works because `pump` looks at the
+    // chip's own status and does nothing if the interrupt wasn't its. Only with neither, if the
+    // firmware didn't say where the line goes, is the chip polled. Respond to memory accesses
+    // and do DMA either way; the older wired interrupt is switched off only with MSI.
+    let msi_given = dev.irqs.first().is_some_and(|i| i.message.address != 0);
+    let (set, clear) =
+        if msi_given { (command::INTX_DISABLE, 0) } else { (0, command::INTX_DISABLE) };
+    pci::update_command(&mut cfg, command::MEMORY | command::BUS_MASTER | set, clear);
     let (caps, sound) = pci::capabilities(&mut cfg);
     if !sound {
         return Err("the capability list is damaged");
     }
     no_power_saving(&mut cfg, &caps);
-    let interrupts = match (msi::info(&mut cfg, &caps), dev.irqs.first()) {
-        (Some(info), Some(irq)) => {
-            msi::enable(&mut cfg, &info, irq.message).map_err(|_| "MSI can't reach the kernel")?;
-            true
+    if msi_given {
+        let info = msi::info(&mut cfg, &caps).ok_or("an MSI was given, but the chip has none")?;
+        msi::enable(&mut cfg, &info, dev.irqs[0].message)
+            .map_err(|_| "MSI can't reach the kernel")?;
+    }
+    let interrupt = match (msi_given, dev.irqs.is_empty()) {
+        (true, _) => "MSI",
+        (false, false) => "a wired line",
+        (false, true) => {
+            granite::warn!("rtl8168: no interrupt was given; polling every {POLL_MS} ms");
+            "polled"
         }
-        // No MSI: the chip is polled. (A shared line, note 0027, isn't given to it yet.)
-        _ => false,
     };
 
     // The PHY patch, checked whole before any of it is used.
@@ -142,8 +153,7 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
 
     let service = Endpoint::create().map_err(|_| "can't make an endpoint")?;
     let note = dev.bind_interrupts(&service).map_err(|e| e.0)?;
-    let mut kernel =
-        Kernel { sleep: Notification::create().map_err(|_| "can't make a notification")? };
+    let mut kernel = Kernel;
     let chip = Chip::start(regs, dma, dma_bus, area_bus, patch.as_ref(), &mut kernel);
     let chip = match chip {
         Ok(c) => c,
@@ -162,9 +172,10 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         a[4],
         a[5],
         if patch.is_some() { "used" } else { "not used" },
-        if interrupts { "MSI" } else { "polled" },
+        interrupt,
     );
-    let card = Nic { chip, kernel, polled: !interrupts, next_poll: time::after_ms(POLL_MS) };
+    let polled = dev.irqs.is_empty();
+    let card = Nic { chip, kernel, polled, next_poll: time::after_ms(POLL_MS) };
     let mut net = pbr_driver::net::Net::new(dev, &note, card)?;
     host_ready(host_ep, &service).map_err(|_| "the device manager didn't take the endpoint")?;
     serve(&service, pbr_net::REQUEST_BUFFER, &mut net)

@@ -488,13 +488,14 @@ pub(crate) fn command_on(
         }
         // A network card on QEMU's own router (slirp), which can reach nothing outside
         // (`restrict=on`); the card is modern virtio on UEFI and the transitional one, with its
-        // older ID `1af4:1000`, on the Roxy-like configuration (note 0043, section 3). `-nic
-        // none` keeps out the card q35 would otherwise add by itself.
+        // older ID `1af4:1000`, on the Roxy-like configuration (note 0043, section 3), where it
+        // also has no MSI-X (`vectors=0`), so its driver takes a wired line as Roxy's USB
+        // controllers do (note 0027). `-nic none` keeps out the card q35 would otherwise add.
         cmd.args(["-nic", "none", "-netdev", "user,id=net0,restrict=on"]);
         cmd.args([
             "-device",
             if cfg.bios {
-                "virtio-net-pci,netdev=net0"
+                "virtio-net-pci,netdev=net0,vectors=0"
             } else {
                 "virtio-net-pci,netdev=net0,disable-legacy=on"
             },
