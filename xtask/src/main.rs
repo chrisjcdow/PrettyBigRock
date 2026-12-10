@@ -292,6 +292,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-tz",
     "pbr-ranges",
     "pbr-rockfs",
+    "pbr-rtl8168",
     "pbr-sandstone",
     "pbr-seat",
     "pbr-shell",

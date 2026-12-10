@@ -226,6 +226,7 @@ dependencies = [
  "pbr-devices",
  "pbr-granite",
  "pbr-interfaces",
+ "pbr-netdev",
 ]
 
 [[package]]
@@ -629,10 +630,20 @@ dependencies = [
  "pbr-interfaces",
  "pbr-logring",
  "pbr-manifest",
+ "pbr-netdev",
  "pbr-partition",
  "pbr-platform",
  "pbr-supervise",
  "pbr-test-protocol",
+]
+
+[[package]]
+name = "pbr-rtl8168"
+version = "0.0.0"
+dependencies = [
+ "pbr-devices",
+ "pbr-granite",
+ "pbr-netdev",
 ]
 
 [[package]]

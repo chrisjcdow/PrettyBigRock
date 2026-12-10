@@ -75,6 +75,7 @@ members = [
     "lib/png",
     "lib/ranges",
     "lib/rockfs",
+    "lib/rtl8168",
     "lib/sandstone",
     "lib/seat",
     "lib/shell",
