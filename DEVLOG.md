@@ -1923,3 +1923,26 @@ only the size. Real screenshots then filled the 4 MiB test Home volume, which gr
 the self-test, which still expected 4 MiB, failed on CI because only the desktop boot was run
 again locally (after changing a test disk, run both boots). CI is green on `6b263a9`. Open for
 Chris: whether windows may be left out of screenshots.
+
+Stage 6, network devices (note 0037), built. `pbr.net` is the one interface every network
+card's driver serves, and `lib/netdev` both sides of its packet area: four rings and 896 slots of
+2 KiB, each side checking every slot number and length the other gives, host-tested against a
+hostile other side and fuzzed. The shared server in `lib/driver` hands out the area and doorbells
+and takes them back at each `open`, so a second `open` takes the card over rather than being
+refused (a crashed network service can always open it again). virtio-net (Sonnet, reviewed)
+sends the card's header from the driver's private memory, so the service can't ask the device
+for anything. `lib/rtl8168` was written from the data sheets' registers, the IEEE PHY registers
+and the patch file's format, not from Linux's driver: only the RTL8168E is driven, and its PHY
+patch arrives through a new `firmware PATH` manifest key and `PBR_FIRMWARE` at build time.
+Realtek's own patch file loops to poll a register, so the note's "no loops" became "every run
+bounded"; the note's 1024 slots didn't fit in 2 MiB beside the rings. The self-test plays the
+network service: QEMU's router answers ARP through virtio-net on three configurations, the
+driver refuses a hostile service's slots and lengths, and survives four kinds of crash; ARM64 at
+EL2 has no card, on purpose. A fresh driver never asked for the doorbell, so the first slots
+lent rang nothing (found writing the self-test). Chris, on polling: fine where hardware gives no
+event, never where it's lazy; both drivers had fallen back to a 10 ms timer without MSI, though
+the device manager gives such a card its wired line, so they now take the line and poll only
+when given no interrupt at all, and the Roxy-like configuration's card has no MSI-X so the wired
+path is booted. Roxy's visit 1 (`docs/roxy/m8-visit-1.md`) shows the link with the patch and
+without; counting received frames moves to visit 2, since until the network service exists
+nothing lends the card buffers.

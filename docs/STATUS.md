@@ -4,7 +4,15 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 9 December 2026: **M8 stage 4 (pictures, note 0040) is built**, waiting on CI.
+Updated 10 December 2026: **M8 stage 6 (network devices, note 0037) is built**: `pbr.net`,
+`lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
+patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test's network card
+test passes on all four configurations locally. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
+two release sticks with `log=debug`, with and without the PHY patch), then stage 7 (the stack,
+note 0038). Open for Chris: note 0037's changes (Changes section: open takes over, 896 slots,
+bounded patch loops, no undocumented PHY tables); whether the self-tests' 5 ms reconnect loop
+(`crashtest::reconnect`) should wait on the device manager's `watch` instead.
+Earlier, 9 December 2026: **M8 stage 4 (pictures, note 0040) is built**, waiting on CI.
 Earlier, 8 December 2026 (session after the release): **M8 has started on branch `m8`.**
 `docs/m8-plan.md` is agreed by Chris: notes 0036 (kernel 1.6, random numbers), 0037 (`pbr.net`,
 virtio-net, the RTL8168), 0038 (the stack and the network as a capability), 0039 (cryptography,
@@ -51,9 +59,7 @@ use zones and media types, and manifests' `opens` names media types (`kinds()` i
 manager). The desktop's clock follows the zone and changes at a change of summer time by
 itself (the dana boot starts its clock just before London's, 28 March 2027), with extra clocks
 on the taskbar and a Time zone… dialog. `lib/tz/src/zones.bin` was kept out of git by `*.bin`
-for most of a day: CI couldn't build, while every local run passed. **Next**: stage 6, network
-devices (virtio-net, the RTL8168; a Roxy visit), in a fresh session, from note 0037 (accepted)
-and note 0043's stage plan; no alpha.3 first (Chris, 10 December). Waiting on Chris: whether a
+for most of a day: CI couldn't build, while every local run passed. Stage 6 followed (above); no alpha.3 first (Chris, 10 December). Waiting on Chris: whether a
 window may keep itself out of screenshots (suggested: a "private" mark that blanks its contents
 in a capture, always on for our own password and key windows, with the screenshot tool able to
 include them when the user chooses; now, or with screen recording in M15). Open before stage 8: proven cryptography in
