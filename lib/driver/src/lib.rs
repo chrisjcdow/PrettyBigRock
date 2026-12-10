@@ -28,6 +28,7 @@ pub mod debug;
 mod device;
 pub mod display;
 pub mod input;
+pub mod net;
 mod regions;
 mod serve;
 
