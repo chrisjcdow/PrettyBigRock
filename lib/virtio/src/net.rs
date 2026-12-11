@@ -32,7 +32,7 @@ use crate::transport::{self, Layout as TransportLayout, Transport};
 use alloc::vec;
 use alloc::vec::Vec;
 use pbr_devices::regs::Registers;
-use pbr_netdev::{AREA_SIZE, Driver, MAX_FRAME, MIN_FRAME, frame_offset};
+use pbr_netdev::{Driver, Layout, MAX_AREA, MIN_FRAME};
 
 /// The device has a MAC address in its configuration space.
 pub const F_MAC: u64 = 1 << 5;
@@ -214,7 +214,7 @@ impl<R: Registers, M: Registers> Net<R, M> {
             || !dma_bus.is_multiple_of(4096)
             || dma_bus.checked_add(dma.len() as u64).is_none()
             || !area_bus.is_multiple_of(4096)
-            || area_bus.checked_add(AREA_SIZE as u64).is_none()
+            || area_bus.checked_add(MAX_AREA as u64).is_none()
         {
             return Err(Error::DmaMemory);
         }
@@ -321,25 +321,26 @@ impl<R: Registers, M: Registers> Net<R, M> {
     }
 
     /// Gives slot `slot` to the device for receiving into.
-    fn post_receive(&mut self, slot: u16) -> Result<(), Error> {
+    fn post_receive(&mut self, l: &Layout, slot: u16) -> Result<(), Error> {
         // The device writes its header just before the frame, in the slot's headroom, then the
         // frame itself.
-        let bus = self.area_bus + (frame_offset(slot) - HEADER_LEN) as u64;
-        let buffer = Buffer { bus, len: (HEADER_LEN + MAX_FRAME) as u32, device_writes: true };
+        let bus = self.area_bus + (l.frame_offset(slot) - HEADER_LEN) as u64;
+        let len = (HEADER_LEN + l.max_frame()) as u32;
+        let buffer = Buffer { bus, len, device_writes: true };
         let head = self.rx.queue.push(&self.dma, &[buffer])?;
         self.rx.slots[usize::from(head)] = Some(slot);
         Ok(())
     }
 
     /// Gives the device the frame in slot `slot`, `len` bytes long, to send.
-    fn post_send(&mut self, slot: u16, len: u16) -> Result<(), Error> {
+    fn post_send(&mut self, l: &Layout, slot: u16, len: u16) -> Result<(), Error> {
         let header = Buffer {
             bus: self.dma_bus + HEADER_AT as u64,
             len: HEADER_LEN as u32,
             device_writes: false,
         };
         let frame = Buffer {
-            bus: self.area_bus + frame_offset(slot) as u64,
+            bus: self.area_bus + l.frame_offset(slot) as u64,
             len: u32::from(len),
             device_writes: false,
         };
@@ -375,6 +376,9 @@ impl<R: Registers, M: Registers> Net<R, M> {
     }
 
     fn pump_frames(&mut self, ring: &mut Driver, now: u64) -> Result<(), Error> {
+        // Where the slots are, as the driver laid out the area at `open`. (A small value, copied
+        // so that `ring` can still be used mutably below.)
+        let l = *ring.layout();
         let (mut kick_rx, mut kick_tx) = (false, false);
 
         // Finished sends go back to the service.
@@ -388,10 +392,10 @@ impl<R: Registers, M: Registers> Net<R, M> {
         while let Some(done) = self.rx.queue.pop(&self.dma)? {
             let slot = self.rx.slots[usize::from(done.head)].take().ok_or(Error::BadCompletion)?;
             let written = done.written as usize;
-            if !(HEADER_LEN + MIN_FRAME..=HEADER_LEN + MAX_FRAME).contains(&written) {
+            if !(HEADER_LEN + MIN_FRAME..=HEADER_LEN + l.max_frame()).contains(&written) {
                 // The slot is still ours: back to the device, never to the service.
                 self.counters.errors += 1;
-                self.post_receive(slot)?;
+                self.post_receive(&l, slot)?;
                 kick_rx = true;
                 continue;
             }
@@ -404,14 +408,14 @@ impl<R: Registers, M: Registers> Net<R, M> {
         // taken is always sent.
         while usize::from(self.tx.queue.size()) - 2 * usize::from(self.tx.queue.in_flight()) >= 2 {
             let Some(send) = ring.next_send()? else { break };
-            self.post_send(send.slot, send.len)?;
+            self.post_send(&l, send.slot, send.len)?;
             kick_tx = true;
         }
 
         // New empty slots, while the queue has room.
         while self.rx.queue.in_flight() < self.rx.queue.size() {
             let Some(slot) = ring.next_empty()? else { break };
-            self.post_receive(slot)?;
+            self.post_receive(&l, slot)?;
             kick_rx = true;
         }
 

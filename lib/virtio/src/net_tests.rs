@@ -13,7 +13,15 @@ use crate::transport::{self, find_layout};
 use core::cell::RefCell;
 use pbr_devices::pci::Capability;
 use pbr_devices::regs::{Heap, Registers};
-use pbr_netdev::{AREA_SIZE, Client, Driver, MAX_FRAME, MIN_FRAME, SLOT_COUNT, frame_offset};
+use pbr_netdev::{Client, Driver, Layout, MIN_FRAME, SLOT_SIZE};
+
+/// The packet area the tests use: a network card's usual 2 MiB.
+const AREA_SIZE: usize = 2 << 20;
+
+/// The layout a driver makes of it.
+fn layout() -> Layout {
+    Layout::plan(AREA_SIZE, SLOT_SIZE).unwrap()
+}
 use std::rc::Rc;
 
 const AREA_BUS: u64 = 0x5000_0000;
@@ -199,7 +207,7 @@ impl Fake {
         assert_eq!(chain.len(), 1);
         let (addr, len, flags) = chain[0];
         assert_eq!(flags, 2, "a receive buffer is one writable descriptor");
-        assert_eq!(len as usize, 12 + MAX_FRAME);
+        assert_eq!(len as usize, 12 + layout().max_frame());
         if let Some(f) = frame {
             let mut header = [0u8; 12];
             header[10] = 1; // num_buffers
@@ -551,8 +559,8 @@ fn frames_sent_arrive_with_a_zero_header_from_private_memory() {
     let mut r = rig();
     // Whatever the service leaves in front of a frame must make no difference: the headroom
     // is full of ones, which a device reading its header from there would take as offloads.
-    for slot in 0..SLOT_COUNT as u16 {
-        r.area.write(frame_offset(slot) - net::HEADER_LEN, &[0xFF; net::HEADER_LEN]);
+    for slot in 0..layout().slot_count() as u16 {
+        r.area.write(layout().frame_offset(slot) - net::HEADER_LEN, &[0xFF; net::HEADER_LEN]);
     }
     // 300 frames, more than the queue holds (256 entries, two for each send): the rest wait
     // in the ring until the card has finished some.
@@ -580,7 +588,7 @@ fn slots_come_back_after_a_send() {
     let mut r = rig();
     let free = r.client.free_slots();
     r.client.send(&frame(100, 1)).unwrap();
-    r.client.send(&frame(MAX_FRAME, 2)).unwrap();
+    r.client.send(&frame(layout().max_frame(), 2)).unwrap();
     assert_eq!(r.client.free_slots(), free - 2);
     assert_eq!(r.net.pump(Some(&mut r.driver), 5), Ok(false));
     assert_eq!(r.net.in_flight(), (0, 2));
@@ -589,7 +597,7 @@ fn slots_come_back_after_a_send() {
     assert_eq!(r.net.in_flight(), (0, 0));
     assert_eq!(r.client.collect_sent(), Ok((2, 0)));
     assert_eq!(r.client.free_slots(), free);
-    assert_eq!(r.fake.borrow().sent[1].frame, frame(MAX_FRAME, 2));
+    assert_eq!(r.fake.borrow().sent[1].frame, frame(layout().max_frame(), 2));
 }
 
 #[test]
@@ -599,7 +607,7 @@ fn frames_received_reach_the_service_intact() {
     // The queue holds 256 buffers; the other lent slots wait in the empty ring.
     r.net.pump(Some(&mut r.driver), 0).unwrap();
     assert_eq!(r.net.in_flight(), (256, 0));
-    let mut out = vec![0u8; MAX_FRAME];
+    let mut out = vec![0u8; layout().max_frame()];
     let mut total = 0usize;
     for round in 0..3u8 {
         for i in 0..256usize {
@@ -636,15 +644,15 @@ fn a_received_frame_of_an_impossible_length_goes_straight_back_to_the_device() {
     assert_eq!(r.net.counters().errors, 4);
     assert_eq!(r.net.counters().received, 0);
     assert_eq!(r.net.in_flight().0, 256, "all four buffers were posted again");
-    let mut out = vec![0u8; MAX_FRAME];
+    let mut out = vec![0u8; layout().max_frame()];
     assert_eq!(r.client.receive(&mut out), Ok(None), "the service heard nothing");
     // The shortest and longest frames pass.
-    for n in [MIN_FRAME, MAX_FRAME] {
+    for n in [MIN_FRAME, layout().max_frame()] {
         assert!(r.fake.borrow_mut().receive(&frame(n, 3)));
     }
     r.net.pump(Some(&mut r.driver), 10).unwrap();
     assert_eq!(r.client.receive(&mut out).unwrap().unwrap().len, MIN_FRAME);
-    assert_eq!(r.client.receive(&mut out).unwrap().unwrap().len, MAX_FRAME);
+    assert_eq!(r.client.receive(&mut out).unwrap().unwrap().len, layout().max_frame());
 }
 
 #[test]
@@ -653,7 +661,7 @@ fn a_device_that_lies_about_a_completion_is_an_error_of_the_device() {
     let mut r = rig();
     r.client.fill().unwrap();
     r.net.pump(Some(&mut r.driver), 0).unwrap();
-    assert!(r.fake.borrow_mut().receive_as(None, 12 + MAX_FRAME as u32 + 1));
+    assert!(r.fake.borrow_mut().receive_as(None, 12 + layout().max_frame() as u32 + 1));
     assert_eq!(r.net.pump(Some(&mut r.driver), 0), Err(net::Error::Queue(queue::Error::BadLength)));
     assert_eq!(r.net.pump(Some(&mut r.driver), 0), Err(net::Error::Queue(queue::Error::Broken)));
 
@@ -692,8 +700,9 @@ fn a_service_that_breaks_the_area_is_an_error_of_the_ring_not_the_device() {
     let mut r = rig();
     r.client.send(&frame(60, 1)).unwrap();
     // The service changes the entry after putting it in the ring: a length of 3 bytes. The send
-    // ring is the first in the area and its entries start 256 bytes in.
-    r.area.write(256 + 2, &3u16.to_le_bytes());
+    // ring is the first in the area and its entries start 256 bytes into it.
+    let send = layout().ring_offset(pbr_netdev::Ring::Send);
+    r.area.write(send + 256 + 2, &3u16.to_le_bytes());
     let e = r.net.pump(Some(&mut r.driver), 0);
     assert!(matches!(e, Err(net::Error::Ring(pbr_netdev::Error::Broken(_)))), "{e:?}");
     assert!(r.fake.borrow().sent.is_empty(), "nothing reached the device");
@@ -701,7 +710,7 @@ fn a_service_that_breaks_the_area_is_an_error_of_the_ring_not_the_device() {
     // Help the card doesn't offer.
     let mut r = rig();
     r.client.send(&frame(60, 1)).unwrap();
-    r.area.write(256 + 4, &1u32.to_le_bytes());
+    r.area.write(layout().ring_offset(pbr_netdev::Ring::Send) + 256 + 4, &1u32.to_le_bytes());
     assert!(matches!(r.net.pump(Some(&mut r.driver), 0), Err(net::Error::Ring(_))));
 }
 
@@ -770,7 +779,7 @@ fn forgetting_slots_leaves_nothing_in_flight_and_works_again() {
     assert_eq!(r.fake.borrow().sent.last().unwrap().frame, frame(90, 7));
     assert!(r.fake.borrow_mut().receive(&frame(70, 8)));
     r.net.pump(Some(&mut driver), 3).unwrap();
-    let mut out = vec![0u8; MAX_FRAME];
+    let mut out = vec![0u8; layout().max_frame()];
     let got = client.receive(&mut out).unwrap().unwrap();
     assert_eq!(out[..got.len], frame(70, 8));
 

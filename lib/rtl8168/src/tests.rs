@@ -9,7 +9,15 @@ use super::*;
 use crate::model::{self, AREA_BUS, DMA_BUS, FakeHost, Regs, Shared};
 use crate::patch::{PatchError, RunError};
 use pbr_devices::regs::Heap;
-use pbr_netdev::{AREA_SIZE, Client, MAX_FRAME as AREA_MAX};
+use pbr_netdev::{Client, Layout, SLOT_SIZE};
+
+/// The packet area the tests use: a network card's usual 2 MiB.
+const AREA_SIZE: usize = 2 << 20;
+
+/// The layout a driver makes of it.
+fn layout() -> Layout {
+    Layout::plan(AREA_SIZE, SLOT_SIZE).unwrap()
+}
 use std::rc::Rc;
 
 /// A packet area in test memory, page-aligned.
@@ -78,7 +86,7 @@ impl Rig {
         self.fake.borrow_mut().now += ms * 1_000_000;
     }
     fn receive(&mut self) -> Option<Vec<u8>> {
-        let mut out = vec![0u8; AREA_MAX];
+        let mut out = vec![0u8; layout().max_frame()];
         self.client.receive(&mut out).unwrap().map(|f| out[..f.len].to_vec())
     }
 }
@@ -190,7 +198,7 @@ fn bad_frames_are_counted_and_their_slots_reused() {
     assert!(r.fake.borrow_mut().receive(&good, 0, None));
     r.pump().unwrap();
     assert_eq!(r.receive(), Some(good));
-    for _ in 0..pbr_netdev::RECEIVE_SLOTS.min(RX_COUNT) - 1 {
+    for _ in 0..layout().receive_slots().min(RX_COUNT) - 1 {
         assert!(r.fake.borrow_mut().receive(&frame(80, 2), 0, None));
     }
 }
@@ -311,8 +319,10 @@ fn a_broken_area_stops_the_ring_not_the_chip() {
     r.pump().unwrap();
     // A hostile service asks to send from a slot that doesn't exist.
     let base = r._area.base();
-    // SAFETY: the send ring is the area's first, inside the test memory.
-    let mut p = unsafe { granite::ring::Producer::new(base, 65536) }.unwrap();
+    let send = layout().ring_offset(pbr_netdev::Ring::Send);
+    // SAFETY: the send ring is inside the test memory, where the layout puts it.
+    let mut p =
+        unsafe { granite::ring::Producer::new(base.add(send), layout().ring_bytes()) }.unwrap();
     let mut e = [0u8; 16];
     e[0..2].copy_from_slice(&u16::MAX.to_le_bytes());
     e[2..4].copy_from_slice(&60u16.to_le_bytes());

@@ -39,7 +39,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
 pub use patch::Patch;
 use pbr_devices::regs::Registers;
-use pbr_netdev::{Driver, MIN_FRAME, frame_offset};
+use pbr_netdev::{Driver, HEADROOM, MIN_FRAME, SLOT_SIZE};
 
 /// The chip's registers: offsets in its memory-mapped register block (BAR 2).
 pub mod reg {
@@ -194,6 +194,9 @@ pub const DMA_NEEDED: usize = 8192;
 /// The size of each receive buffer, and the largest frame the receiver accepts, with its 4-byte
 /// checksum: more than Ethernet's 1518 (1522 with a VLAN tag), less than a slot's room.
 pub const RX_BUFFER: usize = 1536;
+// Any slot holds a whole receive buffer: the smallest slot is 2 KiB with 64 bytes of headroom.
+const _: () = assert!(RX_BUFFER <= SLOT_SIZE - HEADROOM);
+
 /// The largest frame without its checksum, as `pbr.net` reports it.
 pub const MAX_FRAME: usize = 1514;
 /// The interrupts the driver wants.
@@ -300,7 +303,7 @@ pub struct Chip<R: Registers, M: Registers> {
     regs: R,
     dma: M,
     dma_bus: u64,
-    /// The packet area's bus address: a slot's frame is at `area_bus + frame_offset(slot)`.
+    /// The packet area's bus address: a slot's frame is that plus the layout's `frame_offset`.
     area_bus: u64,
     xid: u16,
     address: [u8; 6],
@@ -706,7 +709,7 @@ impl<R: Registers, M: Registers> Chip<R, M> {
         while (self.tx_head.wrapping_sub(self.tx_tail) as usize) < TX_COUNT {
             let Some(s) = ring.next_send()? else { break };
             let i = self.tx_head as usize % TX_COUNT;
-            let addr = self.area_bus + frame_offset(s.slot) as u64;
+            let addr = self.area_bus + ring.layout().frame_offset(s.slot) as u64;
             self.tx_slot[i] = Some(s.slot);
             self.put_desc(TX_AT, i, desc::OWN | desc::FIRST | desc::LAST | u32::from(s.len), addr);
             self.tx_head = self.tx_head.wrapping_add(1);
@@ -730,7 +733,7 @@ impl<R: Registers, M: Registers> Chip<R, M> {
                 },
             };
             let i = self.rx_fill as usize % RX_COUNT;
-            let addr = self.area_bus + frame_offset(slot) as u64;
+            let addr = self.area_bus + ring.layout().frame_offset(slot) as u64;
             self.rx_slot[i] = Some(slot);
             self.put_desc(RX_AT, i, desc::OWN | RX_BUFFER as u32, addr);
             self.rx_fill = self.rx_fill.wrapping_add(1);

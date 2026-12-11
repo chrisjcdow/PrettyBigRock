@@ -5,7 +5,8 @@
 //! handing out the packet area and the two doorbells, taking them back at each `open`, and
 //! moving the area's rings along. A driver supplies only its card, as a [`Card`].
 //!
-//! **The packet area** is the driver's one buffer (the manifest's `buffers 1 2M`): DMA memory
+//! **The packet area** is the driver's one buffer (the manifest's `buffers 1 SIZE`; its size,
+//! and so how many slots it has, is the driver's choice, and its header says so): DMA memory
 //! the device manager made for sharing, which it zeroes but never takes back when the driver
 //! ends, so the network service can't be left mapping freed memory. `pbr-netdev` is both sides
 //! of it; this module holds the driver's side and the capabilities.
@@ -23,7 +24,7 @@ use granite::notification::Notification;
 use granite::process;
 use granite::sys::{perm, rights};
 use pbr_interfaces::pbr_net::{self as net, NetError, NetInfo};
-use pbr_netdev::{AREA_SIZE, Driver, to_service};
+use pbr_netdev::{Driver, MAX_AREA, MIN_AREA, to_service};
 
 /// Whether the cable is connected, and how fast.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -157,8 +158,8 @@ impl<C: Card> Net<C> {
         }
         let (area, _) = dev.buffers.remove(0);
         match area.size() {
-            Ok(s) if s >= AREA_SIZE as u64 => {}
-            _ => return Err("the packet area is too small"),
+            Ok(s) if (MIN_AREA as u64..=MAX_AREA as u64).contains(&s) => {}
+            _ => return Err("the packet area is too small or too big"),
         }
         let mapping = area.map(perm::READ_WRITE).map_err(|_| "can't map the packet area")?;
         let copy =

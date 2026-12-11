@@ -4,13 +4,11 @@
 /// A network card (docs/design/0037-network-devices.md). Served by network drivers; its only
 /// client is the network service (note 0038), or the self-test before that exists.
 ///
-/// Frames move through the **packet area**, a memory object both sides map (section 1): four
-/// rings made with `granite::ring`, then the slots that hold frames. `lib/netdev` is both
-/// sides of it; nothing else should touch the area directly.
+/// Frames move through the **packet area**, a memory object both sides map (section 1): a
+/// header saying how it is laid out, four rings made with `granite::ring`, then the slots that
+/// hold frames. Its size, and so how many slots it has, is the driver's choice. `lib/netdev` is
+/// both sides of it; nothing else should touch the area directly.
 interface pbr.net version 1;
-
-/// The packet area's size in bytes.
-const AREA_SIZE: u32 = 2097152;
 
 /// Doorbell bits the service sets on `to_driver`.
 const RING_SEND: u32 = 1;

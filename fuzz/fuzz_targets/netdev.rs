@@ -2,10 +2,11 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! A network card's packet area (`lib/netdev`, note 0037): the memory a network driver and the
-//! network service share, holding four rings and the slots frames travel in. Each side must
+//! network service share, holding a header saying how it is laid out, four rings and the slots
+//! frames travel in. The input chooses the area's size, so every layout is reached. Each side must
 //! survive anything the other writes there, so each is fuzzed against a hostile other side
-//! that the input drives: it pushes entries of its choosing into the rings, rewrites ring
-//! headers and entries at random, and drains what it's given or not.
+//! that the input drives: it pushes entries of its choosing into the rings, rewrites the area's
+//! header, ring headers and entries at random, and drains what it's given or not.
 //!
 //! The promises: no panic and no access outside the area, whatever happens; a side that has
 //! said the area is broken is not used again (as the real programs do); and the honest side's
@@ -15,41 +16,47 @@
 
 use granite::ring::{Consumer, Producer};
 use libfuzzer_sys::fuzz_target;
-use pbr_netdev::{AREA_SIZE, Client, Driver, Error, MAX_FRAME, RING_SPACE, SLOT_COUNT};
+use pbr_netdev::{Client, Driver, Error, Layout, MAX_SLOT_SIZE, MIN_AREA, Ring, SLOT_SIZE};
 
-/// Ring indexes in the area (`send`, `sent`, `empty`, `received`).
-const SEND: usize = 0;
-const SENT: usize = 1;
-const EMPTY: usize = 2;
-const RECEIVED: usize = 3;
-/// The bytes each ring uses (its header, then 1024 entries of 16 bytes).
-const RING_BYTES: usize = 256 + 1024 * 16;
+/// The largest area tried: big enough for a few thousand slots, small enough to be quick.
+const MAX_TRIED: usize = 4 << 20;
+/// The longest frame any layout's slots hold, for buffers.
+const MAX_FRAME: usize = MAX_SLOT_SIZE;
 
-/// A packet area in page-aligned memory.
-struct Mem(Vec<u8>);
+/// A packet area in page-aligned memory, its size, and how a driver lays it out.
+struct Mem {
+    bytes: Vec<u8>,
+    len: usize,
+    layout: Layout,
+}
 
 impl Mem {
-    fn new() -> Mem {
-        Mem(vec![0; AREA_SIZE + 4096])
+    /// An area of `len` bytes (made a whole number of pages, and at least the smallest).
+    fn new(len: usize) -> Option<Mem> {
+        let len = len.clamp(MIN_AREA, MAX_TRIED) & !4095;
+        let layout = Layout::plan(len, SLOT_SIZE).ok()?;
+        Some(Mem { bytes: vec![0; len + 4096], len, layout })
     }
     fn base(&mut self) -> *mut u8 {
-        let p = self.0.as_mut_ptr();
+        let p = self.bytes.as_mut_ptr();
         // SAFETY: the vector has 4096 bytes to spare.
         unsafe { p.add(p.align_offset(4096)) }
     }
     // Every raw end below uses this test memory: page-aligned, the area's size, alive for the
     // whole run.
-    fn producer(&mut self, ring: usize) -> Option<Producer> {
-        // SAFETY: as above.
-        unsafe { Producer::new(self.base().add(ring * RING_SPACE), RING_BYTES) }.ok()
+    fn producer(&mut self, ring: Ring) -> Option<Producer> {
+        let (at, n) = (self.layout.ring_offset(ring), self.layout.ring_bytes());
+        // SAFETY: as above; the ring is inside the area, where the layout puts it.
+        unsafe { Producer::new(self.base().add(at), n) }.ok()
     }
-    fn consumer(&mut self, ring: usize) -> Option<Consumer> {
+    fn consumer(&mut self, ring: Ring) -> Option<Consumer> {
+        let (at, n) = (self.layout.ring_offset(ring), self.layout.ring_bytes());
         // SAFETY: as above.
-        unsafe { Consumer::new(self.base().add(ring * RING_SPACE), RING_BYTES) }.ok()
+        unsafe { Consumer::new(self.base().add(at), n) }.ok()
     }
-    /// Writes a byte anywhere in the rings' part of the area, as a hostile side may.
+    /// Writes a byte anywhere in the header's and rings' part of the area, as a hostile side may.
     fn poke(&mut self, at: usize, v: u8) {
-        let at = at % (4 * RING_SPACE);
+        let at = at % self.layout.slot_offset(0);
         let b = self.base();
         // SAFETY: `at` is inside the area.
         unsafe { b.add(at).write_volatile(v) };
@@ -78,40 +85,52 @@ impl Input<'_> {
 }
 
 /// An entry from the input, with its slot number made mostly small.
-fn hostile_entry(input: &mut Input) -> [u8; 16] {
+fn hostile_entry(input: &mut Input, count: usize) -> [u8; 16] {
     let mut e = input.entry();
-    let s = slot(u16::from_le_bytes([e[0], e[1]]));
+    let s = slot(u16::from_le_bytes([e[0], e[1]]), count);
     e[..2].copy_from_slice(&s.to_le_bytes());
     e
 }
 
 /// Small slot numbers mostly, so the honest side's own slots are hit often.
-fn slot(raw: u16) -> u16 {
-    if raw & 0x8000 != 0 { raw } else { raw % (SLOT_COUNT as u16 + 8) }
+fn slot(raw: u16, count: usize) -> u16 {
+    if raw & 0x8000 != 0 { raw } else { raw % (count as u16 + 8) }
 }
 
 fuzz_target!(|data: &[u8]| {
     let mut input = Input(data);
     let Some(which) = input.u8() else { return };
-    if which & 1 == 0 { hostile_driver(input) } else { hostile_service(input) }
+    let Some(m) = Mem::new(usize::from(input.u16()) << 6) else { return };
+    if which & 1 == 0 { hostile_driver(m, input) } else { hostile_service(m, input) }
 });
 
 /// The service's side against a driver that writes what it likes.
-fn hostile_driver(mut input: Input) {
-    let mut m = Mem::new();
-    let base = m.base();
+fn hostile_driver(mut m: Mem, mut input: Input) {
+    let (base, len, count) = (m.base(), m.len, m.layout.slot_count());
     // The rings are set up honestly to start with; a hostile driver could set them up wrongly
     // too, which the pokes below reach.
     // SAFETY: test memory, as in `Mem`.
-    let Ok(_honest) = (unsafe { Driver::create(base, AREA_SIZE) }) else { return };
-    let (Some(mut sent), Some(mut received)) = (m.producer(SENT), m.producer(RECEIVED)) else {
+    let Ok(_honest) = (unsafe { Driver::create(base, len) }) else { return };
+    let (Some(mut sent), Some(mut received)) = (m.producer(Ring::Sent), m.producer(Ring::Received))
+    else {
         return;
     };
-    let (Some(mut send), Some(mut empty)) = (m.consumer(SEND), m.consumer(EMPTY)) else {
+    let (Some(mut send), Some(mut empty)) = (m.consumer(Ring::Send), m.consumer(Ring::Empty))
+    else {
         return;
     };
+    // A hostile driver may also write a header of its own before the service reads it.
+    let header_pokes = input.u8().unwrap_or(0) % 4;
+    for _ in 0..header_pokes {
+        let at = usize::from(input.u8().unwrap_or(0)) % 64;
+        m.poke(at, input.u8().unwrap_or(0));
+    }
     // SAFETY: as above.
-    let Ok(mut c) = (unsafe { Client::attach(base, AREA_SIZE) }) else { return };
+    let Ok(mut c) = (unsafe { Client::attach(base, len) }) else { return };
+    // Whatever the header said, the service accepted only what fits.
+    assert!(
+        c.layout().slot_offset(c.layout().slot_count() as u16 - 1) + c.layout().slot_size() <= len
+    );
     let mut out = vec![0u8; MAX_FRAME];
     let mut scratch = [0u8; 16];
     for _ in 0..512 {
@@ -132,12 +151,12 @@ fn hostile_driver(mut input: Input) {
             }),
             3 => c.fill(),
             4 => {
-                let e = hostile_entry(&mut input);
+                let e = hostile_entry(&mut input, count);
                 let _ = sent.push(&e);
                 Ok(())
             }
             5 => {
-                let e = hostile_entry(&mut input);
+                let e = hostile_entry(&mut input, count);
                 let _ = received.push(&e);
                 Ok(())
             }
@@ -153,7 +172,7 @@ fn hostile_driver(mut input: Input) {
                 Ok(())
             }
         };
-        assert!(c.free_slots() <= SLOT_COUNT);
+        assert!(c.free_slots() <= c.layout().slot_count());
         if r.is_err() {
             // Broken: the service stops using the area (and would open the card again).
             break;
@@ -162,15 +181,17 @@ fn hostile_driver(mut input: Input) {
 }
 
 /// The driver's side against a service that writes what it likes.
-fn hostile_service(mut input: Input) {
-    let mut m = Mem::new();
-    let base = m.base();
+fn hostile_service(mut m: Mem, mut input: Input) {
+    let (base, len, count) = (m.base(), m.len, m.layout.slot_count());
     // SAFETY: test memory, as in `Mem`.
-    let Ok(mut d) = (unsafe { Driver::create(base, AREA_SIZE) }) else { return };
-    let (Some(mut send), Some(mut empty)) = (m.producer(SEND), m.producer(EMPTY)) else {
+    let Ok(mut d) = (unsafe { Driver::create(base, len) }) else { return };
+    assert_eq!(*d.layout(), m.layout);
+    let (Some(mut send), Some(mut empty)) = (m.producer(Ring::Send), m.producer(Ring::Empty))
+    else {
         return;
     };
-    let (Some(mut sent), Some(mut received)) = (m.consumer(SENT), m.consumer(RECEIVED)) else {
+    let (Some(mut sent), Some(mut received)) = (m.consumer(Ring::Sent), m.consumer(Ring::Received))
+    else {
         return;
     };
     // What the driver holds, so the honest driver gives back only its own.
@@ -181,18 +202,18 @@ fn hostile_service(mut input: Input) {
         let Some(op) = input.u8() else { break };
         let r = match op % 8 {
             0 => {
-                let e = hostile_entry(&mut input);
+                let e = hostile_entry(&mut input, count);
                 let _ = send.push(&e);
                 Ok(())
             }
             1 => {
-                let e = hostile_entry(&mut input);
+                let e = hostile_entry(&mut input, count);
                 let _ = empty.push(&e);
                 Ok(())
             }
             2 => d.next_send().map(|s| {
                 if let Some(s) = s {
-                    assert!((usize::from(s.slot)) < SLOT_COUNT);
+                    assert!((usize::from(s.slot)) < count);
                     assert!(usize::from(s.len) <= MAX_FRAME);
                     d.read_frame(&s, &mut frame[..usize::from(s.len)]).unwrap();
                     sending.push(s.slot);
@@ -200,7 +221,7 @@ fn hostile_service(mut input: Input) {
             }),
             3 => d.next_empty().map(|s| {
                 if let Some(s) = s {
-                    assert!(usize::from(s) < SLOT_COUNT);
+                    assert!(usize::from(s) < count);
                     filling.push(s);
                 }
             }),

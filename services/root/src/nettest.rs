@@ -29,7 +29,7 @@ use granite::time;
 use pbr_interfaces::pbr_devices::{DeviceClass, DeviceInfo};
 use pbr_interfaces::pbr_driver_debug::CrashKind;
 use pbr_interfaces::pbr_net::{self as net, NetInfo};
-use pbr_netdev::{AREA_SIZE, Client, MAX_FRAME, RING_SPACE, SLOT_COUNT};
+use pbr_netdev::{Client, HEADROOM, MAX_AREA, MAX_SLOT_SIZE, MIN_AREA, Ring};
 
 /// QEMU's user-mode network (slirp): the router's address and the one it gives the guest.
 const ROUTER: [u8; 4] = [10, 0, 2, 2];
@@ -84,6 +84,15 @@ pub fn run(d: &Devmgr) -> Result<String, String> {
     }
 
     let mut o = open(&ep)?;
+    // The card's largest frame fits in the slots the driver laid out.
+    if about.max_frame as usize > o.client.layout().max_frame() {
+        return Err(format!(
+            "the card sends frames of {} bytes, but its slots hold {}",
+            about.max_frame,
+            o.client.layout().max_frame()
+        ));
+    }
+    let slots = o.client.layout().slot_count() as u16;
     arp(&mut o, &about)?;
     let counts = card(&ep)?.counters().map_err(|e| format!("counters: {e}"))?;
     if counts.sent == 0 || counts.received == 0 {
@@ -93,7 +102,7 @@ pub fn run(d: &Devmgr) -> Result<String, String> {
     // A hostile service: each bad entry breaks the area for the driver, which must carry on
     // answering and serve whoever opens it next.
     for (what, slot, len) in [
-        ("a slot that doesn't exist", SLOT_COUNT as u16, 60u16),
+        ("a slot that doesn't exist", slots, 60u16),
         ("a slot far out of range", u16::MAX, 60),
         ("a frame longer than a slot", 0, u16::MAX),
         ("a frame too short", 0, 2),
@@ -151,7 +160,7 @@ fn check_info(i: &NetInfo) -> Result<(), String> {
     if i.address[0] & 1 != 0 || i.address == [0; 6] {
         return Err(format!("the card's address {:02x?} isn't one card's", i.address));
     }
-    if !(1514..=MAX_FRAME as u32).contains(&i.max_frame) || i.help != 0 {
+    if !(1514..=(MAX_SLOT_SIZE - HEADROOM) as u32).contains(&i.max_frame) || i.help != 0 {
         return Err(format!("the card says {i:?}"));
     }
     Ok(())
@@ -161,7 +170,7 @@ fn open(ep: &Endpoint) -> Result<Open, String> {
     let r = card(ep)?.open().map_err(|e| format!("opening: {e}"))?;
     let (area, to_service, to_driver) = (r.area, r.to_service, r.to_driver);
     let size = area.size().map_err(|e| format!("the area's size: {e}"))?;
-    if size < AREA_SIZE as u64 {
+    if !(MIN_AREA as u64..=MAX_AREA as u64).contains(&size) {
         return Err(format!("the packet area is {size} bytes"));
     }
     let mapping = area.map(perm::READ_WRITE).map_err(|e| format!("mapping the area: {e}"))?;
@@ -177,10 +186,14 @@ fn open(ep: &Endpoint) -> Result<Open, String> {
 
 /// Puts one entry in the send ring as a hostile service would, past `pbr-netdev`'s checks.
 fn hostile_send(o: &Open, slot: u16, len: u16) -> Result<(), String> {
-    // The send ring is the area's first (note 0037, section 1); its entries are 16 bytes.
-    // SAFETY: the ring lies at the start of the mapped area, inside it.
-    let mut p = unsafe { Producer::new(o.mapping.as_mut_ptr(), RING_SPACE) }
-        .map_err(|e| format!("the send ring: {e:?}"))?;
+    // The send ring is where the area's header says (note 0037, section 1); its entries are 16
+    // bytes.
+    let l = o.client.layout();
+    // SAFETY: the ring lies inside the mapped area, as the checked layout says.
+    let mut p = unsafe {
+        Producer::new(o.mapping.as_mut_ptr().add(l.ring_offset(Ring::Send)), l.ring_bytes())
+    }
+    .map_err(|e| format!("the send ring: {e:?}"))?;
     let mut e = [0u8; 16];
     e[0..2].copy_from_slice(&slot.to_le_bytes());
     e[2..4].copy_from_slice(&len.to_le_bytes());
@@ -218,7 +231,7 @@ fn is_answer(f: &[u8], me: [u8; 6]) -> bool {
 fn arp(o: &mut Open, about: &NetInfo) -> Result<(), String> {
     let me = about.address;
     let question = arp_request(me);
-    let mut buf = alloc::vec![0u8; MAX_FRAME];
+    let mut buf = alloc::vec![0u8; o.client.layout().max_frame()];
     let end = time::after_ms(ANSWER_MS);
     let mut next_ask = 0;
     let mut seen = 0;

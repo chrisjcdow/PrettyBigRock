@@ -6,7 +6,9 @@
 //! slots back.
 
 use crate::area::{self, Area, u16_at, u32_at};
-use crate::{ENTRY_SIZE, Error, MAX_FRAME, MIN_FRAME, Ring, SLOT_COUNT, to_service};
+use crate::{ENTRY_SIZE, Error, Layout, MIN_FRAME, Ring, SLOT_SIZE, to_service};
+use alloc::vec;
+use alloc::vec::Vec;
 use granite::ring::{Consumer, Producer};
 
 /// Where a slot is, as the driver sees it.
@@ -24,9 +26,9 @@ enum Held {
 /// fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Send {
-    /// The slot; the frame starts at [`frame_offset`](crate::frame_offset) of it.
+    /// The slot; the frame starts at [`Layout::frame_offset`] of it.
     pub slot: u16,
-    /// The frame's length, from [`MIN_FRAME`] to [`MAX_FRAME`].
+    /// The frame's length, from [`MIN_FRAME`] to the card's largest.
     pub len: u16,
     /// Help asked of the card (`pbr.net`'s `HELP_*`); only bits `set_help` allowed.
     pub flags: u32,
@@ -39,37 +41,40 @@ pub struct Driver {
     sent: Producer,
     empty: Consumer,
     received: Producer,
-    /// Where each slot is.
-    held: [Held; SLOT_COUNT],
+    /// Where each slot is, by number.
+    held: Vec<Held>,
     /// The send flags the service may use (help turned on with `set_help`).
     allowed_flags: u32,
-    /// The longest frame the card sends: [`MAX_FRAME`] unless the card says less.
+    /// The longest frame the card sends: what a slot holds, unless the card says less.
     max_send: usize,
     /// Doorbell bits to ring on the service's notification.
     bell: u64,
 }
 
 impl Driver {
-    /// Sets up fresh, empty rings in the area at `base` and takes the driver's side of them:
-    /// every slot is the service's. Done at each `open`, after the card has been stopped from
-    /// using any slot it was given before.
+    /// Lays out the area at `base` (as many slots of [`SLOT_SIZE`] as fit in `len` bytes, the
+    /// header saying so), sets up fresh, empty rings, and takes the driver's side of them: every
+    /// slot is the service's. Done at each `open`, after the card has been stopped from using
+    /// any slot it was given before.
     ///
     /// # Safety
     /// `base` must point at `len` bytes, mapped readable and writable for as long as the result
     /// lives, that nothing but this area uses.
     pub unsafe fn create(base: *mut u8, len: usize) -> Result<Driver, Error> {
         // SAFETY: as the caller promises.
-        let area = unsafe { Area::new(base, len) }?;
+        let area = unsafe { Area::lay_out(base, len, SLOT_SIZE) }?;
         area.init_rings()?;
+        let count = area.layout().slot_count();
+        let max_send = area.layout().max_frame();
         let mut d = Driver {
             send: area.consumer(Ring::Send)?,
             sent: area.producer(Ring::Sent)?,
             empty: area.consumer(Ring::Empty)?,
             received: area.producer(Ring::Received)?,
             area,
-            held: [Held::No; SLOT_COUNT],
+            held: vec![Held::No; count],
             allowed_flags: 0,
-            max_send: MAX_FRAME,
+            max_send,
             bell: 0,
         };
         // Look at the two rings the service fills, finding them empty: that asks to be told
@@ -86,10 +91,15 @@ impl Driver {
         self.allowed_flags = flags;
     }
 
+    /// The area's layout: where each slot is, for pointing the card at it.
+    pub fn layout(&self) -> &Layout {
+        self.area.layout()
+    }
+
     /// Refuses frames to send longer than `max` bytes (the card's own largest frame, which
     /// `pbr.net`'s `info` tells the service), as it refuses any other impossible frame.
     pub fn limit_send(&mut self, max: usize) {
-        self.max_send = max.clamp(MIN_FRAME, MAX_FRAME);
+        self.max_send = max.clamp(MIN_FRAME, self.area.layout().max_frame());
     }
 
     /// Takes the doorbell bits gathered since last asked (`to_service::*`).
@@ -160,10 +170,10 @@ impl Driver {
 
     /// Gives back a slot taken with [`next_empty`](Driver::next_empty), now holding a frame of
     /// `len` bytes that the driver saw at `time` (nanoseconds since start). A length outside
-    /// [`MIN_FRAME`]..=[`MAX_FRAME`] is [`Error::BadFrame`] and the slot stays the driver's,
+    /// [`MIN_FRAME`] to [`Layout::max_frame`] is [`Error::BadFrame`] and the slot stays the driver's,
     /// to be given to the card again.
     pub fn received(&mut self, slot: u16, len: usize, flags: u32, time: u64) -> Result<(), Error> {
-        if !(MIN_FRAME..=MAX_FRAME).contains(&len) {
+        if !self.area.layout().frame_fits(len) {
             return Err(Error::BadFrame);
         }
         self.give(slot, Held::Filling)?;
@@ -196,7 +206,7 @@ impl Driver {
         if self.held.get(usize::from(slot)) != Some(&Held::Filling) {
             return Err(Error::NotHeld);
         }
-        if frame.len() > MAX_FRAME {
+        if frame.len() > self.area.layout().max_frame() {
             return Err(Error::BadFrame);
         }
         self.area.write_frame(slot, frame);

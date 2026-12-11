@@ -5,7 +5,8 @@
 //! getting their slots back, and receiving.
 
 use crate::area::{self, Area, u16_at, u32_at};
-use crate::{ENTRY_SIZE, Error, MAX_FRAME, MIN_FRAME, RECEIVE_SLOTS, Ring, SLOT_COUNT, to_driver};
+use crate::{ENTRY_SIZE, Error, Layout, Ring, to_driver};
+use alloc::vec;
 use alloc::vec::Vec;
 use granite::ring::{Consumer, Producer};
 
@@ -38,8 +39,8 @@ pub struct Client {
     sent: Consumer,
     empty: Producer,
     received: Consumer,
-    /// Where each slot is.
-    lent: [Lent; SLOT_COUNT],
+    /// Where each slot is, by number.
+    lent: Vec<Lent>,
     /// Slots that are ours and idle, to send with or lend for receiving.
     free: Vec<u16>,
     /// How many slots are lent through the empty ring.
@@ -49,27 +50,35 @@ pub struct Client {
 }
 
 impl Client {
-    /// The service's side of the area at `base`, which the driver has just set up (`open`).
-    /// Every slot is ours; [`fill`](Client::fill) lends some for receiving.
+    /// The service's side of the area at `base`, which the driver has just set up (`open`): its
+    /// header is read and checked, and every slot is ours; [`fill`](Client::fill) lends some
+    /// for receiving.
     ///
     /// # Safety
     /// `base` must point at `len` bytes, mapped readable and writable for as long as the result
     /// lives. What they hold may be anything.
     pub unsafe fn attach(base: *mut u8, len: usize) -> Result<Client, Error> {
         // SAFETY: as the caller promises.
-        let area = unsafe { Area::new(base, len) }?;
+        let area = unsafe { Area::read(base, len) }?;
+        let count = area.layout().slot_count();
         Ok(Client {
             send: area.producer(Ring::Send)?,
             sent: area.consumer(Ring::Sent)?,
             empty: area.producer(Ring::Empty)?,
             received: area.consumer(Ring::Received)?,
             area,
-            lent: [Lent::No; SLOT_COUNT],
-            // Popped from the end, so slot 0 is used first.
-            free: (0..SLOT_COUNT as u16).rev().collect(),
+            lent: vec![Lent::No; count],
+            // Popped from the end, so slot 0 is used first. (`count` fits 16 bits: the
+            // layout's checks saw to that.)
+            free: (0..count as u16).rev().collect(),
             filling: 0,
             bell: 0,
         })
+    }
+
+    /// The area's layout, as the driver wrote it and this side checked it.
+    pub fn layout(&self) -> &Layout {
+        self.area.layout()
     }
 
     /// Slots that are ours and idle.
@@ -87,7 +96,7 @@ impl Client {
     /// into a free slot and lends that to the driver. [`Error::NoSlot`] while every slot is
     /// lent: collect sent ones first.
     pub fn send(&mut self, frame: &[u8]) -> Result<(), Error> {
-        if !(MIN_FRAME..=MAX_FRAME).contains(&frame.len()) {
+        if !self.layout().frame_fits(frame.len()) {
             return Err(Error::BadFrame);
         }
         let Some(slot) = self.free.pop() else { return Err(Error::NoSlot) };
@@ -123,10 +132,11 @@ impl Client {
         Ok((sent, refused))
     }
 
-    /// Lends free slots to the driver for receiving, until [`RECEIVE_SLOTS`] are lent. Done
-    /// after attaching, and by [`receive`](Client::receive) as it takes each frame.
+    /// Lends free slots to the driver for receiving, until [`Layout::receive_slots`] are
+    /// lent. Done after attaching, and by [`receive`](Client::receive) as it takes each frame.
     pub fn fill(&mut self) -> Result<(), Error> {
-        while self.filling < RECEIVE_SLOTS {
+        let want = self.layout().receive_slots();
+        while self.filling < want {
             let Some(slot) = self.free.pop() else { break };
             let mut e = [0u8; ENTRY_SIZE];
             e[0..2].copy_from_slice(&slot.to_le_bytes());
@@ -139,11 +149,11 @@ impl Client {
         Ok(())
     }
 
-    /// Takes one received frame, copied into `out` (at least [`MAX_FRAME`] bytes), and lends
+    /// Takes one received frame, copied into `out` (at least [`Layout::max_frame`] bytes), and lends
     /// its slot out again. `None` if none is waiting. The copy is the one copy a received frame
     /// costs (decision 3): the stack never looks at memory the other side can still change.
     pub fn receive(&mut self, out: &mut [u8]) -> Result<Option<Frame>, Error> {
-        if out.len() < MAX_FRAME {
+        if out.len() < self.layout().max_frame() {
             return Err(Error::BadFrame);
         }
         let Some(e) = area::pop(&mut self.received)? else { return Ok(None) };
@@ -155,7 +165,7 @@ impl Client {
             Some(_) => return Err(Error::Broken("the driver filled a slot not lent to fill")),
             None => return Err(Error::Broken("the driver named a slot that doesn't exist")),
         }
-        if !(MIN_FRAME..=MAX_FRAME).contains(&len) {
+        if !self.layout().frame_fits(len) {
             return Err(Error::Broken("the driver gave a frame of an impossible length"));
         }
         self.area.read_frame(slot, &mut out[..len]);
