@@ -18,7 +18,8 @@ networking (addresses, connections, names) is built from frames by the network s
   `RTL_GIGA_MAC_VER_33`), the first real network card, whose link Linux's own driver often
   failed to bring up at start.
 
-Frames arrive whenever someone sends them, at up to about 80,000 a second on a gigabit link,
+Frames arrive whenever someone sends them, at up to about 80,000 full-size frames a second on a
+gigabit link (1.49 million of the smallest),
 and their contents come from anyone. The interface has to move them quickly, and neither side
 may be able to hurt the other through the memory they share.
 
@@ -59,24 +60,41 @@ may be able to hurt the other through the memory they share.
 
 ### 1. The packet area
 
-The packet area is 2 MiB of DMA memory, the driver's one display-style **buffer** (the manifest's
-`buffers 1 2M`, note 0020, section 4): a piece of DMA memory of its own that the driver may pass
-on, which the device manager zeroes but doesn't take back when the driver ends, so a service
-still mapping it is never left touching freed memory:
+The packet area is DMA memory, the driver's one display-style **buffer** (the manifest's
+`buffers 1 SIZE`, note 0020, section 4): a piece of DMA memory of its own that the driver may
+pass on, which the device manager zeroes but doesn't take back when the driver ends, so a service
+still mapping it is never left touching freed memory.
+
+**Its size is the driver's choice** (64 KiB to 16 MiB), as other systems size a card's buffers to
+its speed: 2 MiB for a gigabit card now, more for faster cards and jumbo frames later. Everything
+else follows from the size and the slot size, and the area **describes itself** in a header the
+driver writes at each `open`:
 
 | Offset | Size | What |
 |--------|------|------|
-| 0 | 4 × 64 KiB | the four rings (note 0008's layout; 16-byte entries) |
-| 256 KiB | 896 × 2 KiB | **slots**: buffers of 2048 bytes, numbered from 0 |
+| 0 | 4 KiB | the **header** (64 bytes used) |
+| 4 KiB | 4 × `ring_space` | the four rings (note 0008's layout; 16-byte entries), each with the smallest power of two of entries greater than the slot count, in whole pages |
+| `slots_at` | `slot_count` × `slot_size` | **slots**, numbered from 0: as many as fit |
+
+The header, little-endian: `"PBRN"`, version (u16, 1), 0 (u16), then u32s: slot size, slot count,
+headroom, ring entries, where the rings start, each ring's space, where the slots start; the rest
+of its 64 bytes 0. The service reads it once at `open` and accepts it only if every field is
+exactly what a driver works out from the slot size, slot count and headroom, and the whole fits
+in the memory it mapped; anything else is a broken area (decision 4). Slots are 2 KiB now; a
+power of two up to 16 KiB is allowed, for jumbo frames later. A 2 MiB area has 982 slots, with
+rings of 1024 entries.
 
 The packet area is the one memory object the driver gives the service; the descriptors the card
 reads stay in the driver's own DMA memory (the manifest's `dma`), which the service never sees,
-so the service can't point the card at anything. The service keeps 512 slots lent for receiving
-and the rest for sending.
+so the service can't point the card at anything. The service keeps five slots in eight lent for
+receiving, since frames arrive unasked and in bursts, and the rest for sending. How many frames
+a card can hold at once is set by its own descriptor ring (256 on both cards now), so a larger
+area only helps with a larger descriptor ring too.
 
 **A slot** holds one frame, which starts **64 bytes in** (the headroom), so a driver can put its
 card's own header in front without moving the frame (virtio-net's 12-byte header, section 5),
-and can be at most **1984 bytes** after it. Ethernet's usual largest frame is 1514 bytes (1518
+and can be at most the slot's size less the headroom (**1984 bytes** in a 2 KiB slot) after it;
+a card may say less (`max_frame`), and the driver refuses anything longer. Ethernet's usual largest frame is 1514 bytes (1518
 with a VLAN tag); larger "jumbo" frames are an open question.
 
 **Who owns a slot.** Every slot belongs to exactly one side at a time. At `open` the service owns
@@ -96,8 +114,8 @@ Four rings, each a fixed-size ring of 16-byte entries, little-endian:
 | `empty` | service | `slot` u16, 14 bytes reserved |
 | `received` | driver | `slot` u16, `length` u16, `flags` u32 (what the card checked, section 4), `time` u64 (nanoseconds since start, when the driver saw it) |
 
-Each ring has 1024 entries (more than the slots, so a ring is never full while its side holds a
-slot it could put in it). Doorbells are one notification each way, with bits: from the service,
+Each ring has more entries than there are slots, so a ring is never full while its side holds a
+slot it could put in it. Doorbells are one notification each way, with bits: from the service,
 `SEND` (bit 0) and `EMPTY` (bit 1); from the driver, `SENT` (bit 0), `RECEIVED` (bit 1) and
 `LINK` (bit 2). Each side waits only when its rings are empty, and asks for a doorbell
 (`consumer_waiting`) only then, so under load nobody is woken for every frame.
@@ -265,6 +283,15 @@ release images carry it is decided on Roxy (the open question below).
 - Several queues and cores for one card, at speeds beyond a gigabit (M14).
 
 ## Changes
+
+- 11 December 2026: Chris accepted stage 6's changes below (open taking over on my
+  recommendation, and the patch's bounded loops, the PHY settings and multicast), and asked
+  whether 896 slots were enough. They are for a gigabit card (each card holds only 256 at once in
+  its descriptor ring), but a fixed layout would have had to change for faster cards and jumbo
+  frames once the network service relied on it, so the area now **describes itself**: its size
+  is the driver's choice in its manifest, and a checked header says how it is laid out
+  (section 1). 2 MiB gives 982 slots. The opening line's 80,000 frames a second was for
+  full-size frames only.
 
 - 10 December 2026 (stage 6, built): the PHY patch may loop (Realtek's `rtl8168e-2.fw` polls a
   register up to 20 times with a jump back), so loops aren't refused; each run is bounded to
