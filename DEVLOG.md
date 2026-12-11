@@ -1946,3 +1946,12 @@ when given no interrupt at all, and the Roxy-like configuration's card has no MS
 path is booted. Roxy's visit 1 (`docs/roxy/m8-visit-1.md`) shows the link with the patch and
 without; counting received frames moves to visit 2, since until the network service exists
 nothing lends the card buffers.
+
+After stage 6, Chris accepted note 0037's changes (open taking over on my recommendation) and
+asked whether 896 slots were enough and what other systems do. Enough for a gigabit card: each
+card holds only 256 frames at once in its own descriptor ring, and other systems' gigabit rings
+are 256 to 512 by default. But the fixed layout would have had to change for faster cards and
+jumbo frames once the network service relied on it, so the packet area now describes itself:
+the driver's manifest chooses its size, the driver lays it out (982 slots in 2 MiB, the rings
+now only as big as they need) and writes a header, and the service accepts only exactly what a
+driver would have worked out. The fuzzer now chooses the area's size and rewrites the header.
