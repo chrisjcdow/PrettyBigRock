@@ -29,11 +29,11 @@ needs a way out, which a travel router of Roxy's own can give later.
 ## Steps
 
 1. Write `roxy-m8-1-patch.img` with Rufus (Cancel if Windows offers to format).
-2. Start Roxy from it **ten times**: five through **UEFI** (boot menu, **F7**, the second entry)
+2. Start Roxy from it **ten times**: five through **UEFI** (boot menu, **F7**, the stick's UEFI entry)
    and five through the **BIOS** entry, letting the desktop appear each time, then Start → Shut
    down. Ten, because the stick keeps the logs of its ten newest starts (`System/logs/`).
-3. Once, through UEFI, photograph the screen early with `logscreen` if convenient; otherwise the
-   logs are enough.
+3. Nothing needs photographing: the logs on the stick hold every line. If a start looks wrong
+   on screen, a photo of it helps.
 4. Bring the stick back to Impala: I copy `System/logs/` off it (`tools/rockfs.py`).
 5. Write `roxy-m8-1-nopatch.img` to the stick and repeat 2 and 4.
 6. If a start shows no link at all (the network light on Roxy's socket stays dark), unplug and
