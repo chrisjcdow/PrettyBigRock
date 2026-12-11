@@ -10,9 +10,10 @@ patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test'
 test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
 two release sticks with `log=debug`, with and without the PHY patch), then stage 7 (the stack,
 note 0038). Chris accepted note 0037's changes (11 December); the packet area now describes
-itself (its size the driver's choice, a checked header; 982 slots in 2 MiB). Open for Chris:
-whether the self-tests' 5 ms reconnect loop (`crashtest::reconnect`) should wait on the device
-manager's `watch` instead.
+itself (its size the driver's choice, a checked header; 982 slots in 2 MiB). The self-tests
+now wait on the device manager's `watch` (a client with a badge of its own,
+`blocktest::Devmgr::changed`) instead of asking every few milliseconds (Chris left it to my
+judgement).
 Earlier, 9 December 2026: **M8 stage 4 (pictures, note 0040) is built**, waiting on CI.
 Earlier, 8 December 2026 (session after the release): **M8 has started on branch `m8`.**
 `docs/m8-plan.md` is agreed by Chris: notes 0036 (kernel 1.6, random numbers), 0037 (`pbr.net`,

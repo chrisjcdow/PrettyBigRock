@@ -1955,3 +1955,8 @@ jumbo frames once the network service relied on it, so the packet area now descr
 the driver's manifest chooses its size, the driver lays it out (982 slots in 2 MiB, the rings
 now only as big as they need) and writes a header, and the service accepts only exactly what a
 driver would have worked out. The fuzzer now chooses the area's size and rewrites the header.
+Chris left the self-tests' waiting to my judgement: they now wait for the device manager to say
+the list changed, through a client with a badge of its own (the device manager keeps one watch
+per badge, and unbadged ones pile up until the oldest is dropped, which would have pushed out
+the USB test's own watch), instead of asking every 2 to 50 ms. The crash test's load threads
+still pace themselves on purpose.

@@ -46,19 +46,21 @@ fn info_of(d: &Devmgr, id: u32) -> Result<DeviceInfo, String> {
     list.into_iter().find(|x| x.id == id).ok_or_else(|| format!("device {id} isn't listed"))
 }
 
-/// Opens the device's driver, trying again while it is starting, for at most `limit_ms`.
+/// Opens the device's driver, waiting while it is starting, for at most `limit_ms`. The device
+/// manager tells of each change in a driver's state, so this waits for that rather than asking
+/// again and again.
 pub fn reconnect(d: &Devmgr, id: u32, limit_ms: u64) -> Result<Handle, String> {
-    let t0 = time::now();
+    let deadline = time::after_ms(limit_ms);
     loop {
         match d.client.open(id) {
             Ok(h) => return Ok(h),
             Err(CallError::Service(DevicesError::NotReady)) => {}
             Err(e) => return Err(format!("reconnecting: {e}")),
         }
-        if ms_since(t0) > limit_ms {
+        if time::now() >= deadline {
             return Err(format!("the driver wasn't back after {limit_ms} ms"));
         }
-        time::sleep_ms(5);
+        d.changed(deadline);
     }
 }
 
@@ -85,8 +87,9 @@ fn is_gone<T>(r: &Result<T, CallError<block::BlockError>>) -> bool {
     matches!(r, Err(CallError::Call(Error::PeerGone)))
 }
 
-/// Waits for calls on `old` to fail the way a call to an ended driver does.
-fn wait_gone(old: &block::Client) -> Result<(), String> {
+/// Waits for calls on `old` to fail the way a call to an ended driver does. The device manager
+/// tells when it has seen the driver end, which is when to ask again.
+fn wait_gone(d: &Devmgr, old: &block::Client) -> Result<(), String> {
     let t0 = time::now();
     loop {
         let r = old.info();
@@ -101,7 +104,7 @@ fn wait_gone(old: &block::Client) -> Result<(), String> {
         if ms_since(t0) > 2000 {
             return Err("a call to the ended driver still worked after two seconds".into());
         }
-        time::sleep_ms(2);
+        d.changed(t0 + 2_000_000_000);
     }
 }
 
@@ -140,7 +143,7 @@ fn cycle(d: &Devmgr, id: u32, how: How, answers: &[u8]) -> Result<u64, String> {
     let old = client(&h)?;
     let t0 = time::now();
     end_driver(d, id, &h, how)?;
-    wait_gone(&old)?;
+    wait_gone(d, &old)?;
     let gone = ms_since(t0);
     // A client that is handed the old endpoint in the instant before the device manager
     // notices the crash sees PEER_GONE and asks again; that is what clients are told to do.
@@ -150,7 +153,10 @@ fn cycle(d: &Devmgr, id: u32, how: How, answers: &[u8]) -> Result<u64, String> {
         let c = client(&h)?;
         match c.info() {
             Ok(_) => break h,
-            Err(CallError::Call(Error::PeerGone)) if ms_since(t0) < RESTART_LIMIT_MS * 2 => {}
+            // The device manager hasn't noticed the crash yet; when it does, the list changes.
+            Err(CallError::Call(Error::PeerGone)) if ms_since(t0) < RESTART_LIMIT_MS * 2 => {
+                d.changed(t0 + RESTART_LIMIT_MS * 2 * 1_000_000);
+            }
             Err(e) => return Err(format!("asking the new driver: {e}")),
         }
     };
@@ -385,7 +391,7 @@ fn storm(d: &Devmgr, id: u32) -> Result<(), String> {
         if ms_since(t0) > 3000 {
             return Err("the driver wasn't given up on".into());
         }
-        time::sleep_ms(10);
+        d.changed(t0 + 3_000_000_000);
     }
     match d.client.open(id) {
         Err(CallError::Service(DevicesError::Disabled)) => {}

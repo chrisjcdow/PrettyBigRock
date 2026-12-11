@@ -13,7 +13,9 @@ use alloc::vec::Vec;
 use granite::Handle;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
+use granite::notification::Notification;
 use granite::process::Process;
+use granite::sys::rights;
 use granite::time;
 use pbr_interfaces::pbr_block::{self as block, BlockError};
 use pbr_interfaces::pbr_devices::{self as devices, DeviceClass, DeviceState};
@@ -44,6 +46,24 @@ pub struct Devmgr {
     pub client: devices::Client,
     /// `pbr.devices.debug`, served in self-test runs.
     pub debug: devices_debug::Client,
+    /// Signalled (bit 0) whenever the device list changes: a device added or gone, or a driver
+    /// starting, restarting or running again. Tests wait on it instead of asking again and
+    /// again ([`changed`](Devmgr::changed)).
+    changes: Notification,
+}
+
+/// The badge of the capability the list is watched through. The device manager keeps one watch
+/// per badge, so this one is the self-test's own and never replaces another test's watch (the
+/// USB test watches through `client`). It is far above any device number.
+const WATCH_BADGE: u64 = 1 << 48;
+
+impl Devmgr {
+    /// Waits until the device list changes, or `deadline` passes (on the kernel's clock). A
+    /// change since the last wait returns at once, so none is missed between asking and
+    /// waiting.
+    pub fn changed(&self, deadline: u64) {
+        let _ = self.changes.wait(deadline);
+    }
 }
 
 /// The device manager the supervisor is running, with clients for it. (After the device manager
@@ -52,7 +72,12 @@ pub fn connect(sup: &Supervisor) -> Result<Devmgr, String> {
     let process = sup.process(Kind::Devmgr).ok_or("the device manager isn't running")?;
     let client = devices::Client::new(sup.client(Kind::Devmgr, 0, 30)?);
     let debug = devices_debug::Client::new(sup.client(Kind::Devmgr, 0, 30)?);
-    Ok(Devmgr { process, client, debug })
+    let watcher = devices::Client::new(sup.client(Kind::Devmgr, WATCH_BADGE, 30)?);
+    let changes = Notification::create().map_err(|e| format!("making a notification: {e}"))?;
+    let copy =
+        changes.0.duplicate(rights::SIGNAL | rights::TRANSFER).map_err(|e| format!("{e}"))?;
+    watcher.watch(Notification(copy), 1).map_err(|e| format!("watching the devices: {e}"))?;
+    Ok(Devmgr { process, client, debug, changes })
 }
 
 fn call<T>(what: &str, r: Result<T, CallError<BlockError>>) -> Result<T, String> {

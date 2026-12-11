@@ -45,7 +45,7 @@ fn wait_for(
         if time::now() > end {
             return Err(format!("{what} after {limit_ms} ms; the list is {l:?}"));
         }
-        time::sleep_ms(50);
+        d.changed(end);
     }
 }
 

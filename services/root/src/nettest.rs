@@ -145,10 +145,11 @@ fn reopen(d: &Devmgr, id: u32) -> Result<Endpoint, String> {
         let ep = Endpoint(reconnect(d, id, RESTART_LIMIT_MS * 2)?);
         match card(&ep)?.info() {
             Ok(_) => return Ok(ep),
+            // The device manager hasn't noticed the crash yet; when it does, the list changes.
             Err(CallError::Call(Error::PeerGone))
                 if time::now() - t0 < RESTART_LIMIT_MS * 2 * 1_000_000 =>
             {
-                time::sleep_ms(5);
+                d.changed(t0 + RESTART_LIMIT_MS * 2 * 1_000_000);
             }
             Err(e) => return Err(format!("asking the restarted driver: {e}")),
         }
