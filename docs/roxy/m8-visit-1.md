@@ -12,10 +12,19 @@ it?).
   start-up archive holds `firmware/rtl_nic/rtl8168e-2.fw`;
 - `roxy-m8-1-nopatch.img`: built with `PBR_CMDLINE="log=debug"` only.
 
-**Roxy's network**: the cable to the guest network or Roxy's own travel router (section 4), not
-Chris's main network. Nothing in stage 6 sends or receives a frame on Roxy: there is no network
-service yet to open the card and lend it buffers, so this visit is about the link alone.
-Counting received frames (note 0037's Testing) moves to visit 2, when the service exists.
+**Built** (11 December 2026, release builds of `813469f` with Intel's microcode, in
+`build/release/roxy-m8-visit1.zip` on Impala, with `roxy-m8-1.sha256`):
+`roxy-m8-1-patch.img` (SHA-256 `7b79d51c…7864a1`) and `roxy-m8-1-nopatch.img` (`4f363f45…803795`).
+
+**Roxy's network**: this visit needs no network at all, only something at the other end of the
+cable to agree a speed with: a cable straight to Impala's Ethernet port (or any other computer),
+or a switch with nothing else on it. Nothing in stage 6 sends or receives a frame on Roxy:
+there is no network service yet to open the card and lend it buffers, so this visit is about
+the link alone. Counting received frames (note 0037's Testing) moves to visit 2, when the
+service exists. For visit 2 a cable straight to Impala works too, with Impala running
+`tools/testnet.py` (stage 7) as Roxy's whole network: its own DHCP, DNS and NTP, and no way
+out to the internet or the home network (note 0043, section 2). Only visit 3 (real websites)
+needs a way out, which a travel router of Roxy's own can give later.
 
 ## Steps
 

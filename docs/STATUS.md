@@ -8,7 +8,8 @@ Updated 10 December 2026: **M8 stage 6 (network devices, note 0037) is built**: 
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
 patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test's network card
 test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
-two release sticks with `log=debug`, with and without the PHY patch), then stage 7 (the stack,
+two release sticks with `log=debug`, with and without the PHY patch, built 11 December in
+`build/release/roxy-m8-visit1.zip`; a cable to Impala is enough, no network needed), then stage 7 (the stack,
 note 0038). Chris accepted note 0037's changes (11 December); the packet area now describes
 itself (its size the driver's choice, a checked header; 982 slots in 2 MiB). The self-tests
 now wait on the device manager's `watch` (a client with a badge of its own,
