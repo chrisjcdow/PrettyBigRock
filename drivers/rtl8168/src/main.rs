@@ -102,10 +102,6 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
     let dma_bus = dma.bus();
     let area_bus = pbr_driver::net::area_bus(&dev)?;
     let regs = dev.bars[REGISTERS_BAR].take().ok_or("the register BAR wasn't given")?;
-    let xid = pbr_rtl8168::xid(&regs);
-    if !pbr_rtl8168::supported(xid) {
-        decline(host_ep, &alloc::format!("XID {xid:#x} isn't an RTL8168E, the only one tested"));
-    }
 
     // The interrupt: a message (MSI) if the device manager gave one, which it does for any chip
     // that has MSI (Roxy's does); otherwise the chip's wired line (the record's address 0),
@@ -122,6 +118,17 @@ fn run(mut dev: Device) -> Result<core::convert::Infallible, &'static str> {
         return Err("the capability list is damaged");
     }
     no_power_saving(&mut cfg, &caps);
+
+    // Only now, with memory accesses on, do the chip's registers answer: the device manager
+    // leaves every device switched off until its driver starts it. (Reading the version before
+    // this read all ones, XID 0xfcf, on Roxy's first visit.)
+    let xid = match pbr_rtl8168::xid(&regs) {
+        Ok(x) => x,
+        Err(_) => return Err("the chip's registers read as all ones: it isn't answering"),
+    };
+    if !pbr_rtl8168::supported(xid) {
+        decline(host_ep, &alloc::format!("XID {xid:#x} isn't an RTL8168E, the only one tested"));
+    }
     if msi_given {
         let info = msi::info(&mut cfg, &caps).ok_or("an MSI was given, but the chip has none")?;
         msi::enable(&mut cfg, &info, dev.irqs[0].message)

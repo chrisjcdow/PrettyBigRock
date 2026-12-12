@@ -230,9 +230,15 @@ pub fn supported(xid: u16) -> bool {
     (0x2c0..=0x2c7).contains(&xid)
 }
 
-/// Reads the chip's version from its transmit configuration register.
-pub fn xid(regs: &impl Registers) -> u16 {
-    ((regs.read32(reg::TX_CONFIG) >> 20) & 0xfcf) as u16
+/// Reads the chip's version from its transmit configuration register. A register reading as all
+/// ones isn't a version: the chip isn't answering (its memory decoding is off, as the device
+/// manager leaves it until the driver turns it on, or it has gone), which is
+/// [`Error::NotAnswering`], never a chip to decline.
+pub fn xid(regs: &impl Registers) -> Result<u16, Error> {
+    match regs.read32(reg::TX_CONFIG) {
+        u32::MAX => Err(Error::NotAnswering),
+        v => Ok(((v >> 20) & 0xfcf) as u16),
+    }
 }
 
 /// What the chip's logic needs from the program around it: a clock, a way to wait, and the log.
@@ -252,6 +258,8 @@ pub trait Host {
 pub enum Error {
     /// Not an RTL8168E: its XID.
     Unsupported(u16),
+    /// The chip's registers read as all ones: its memory decoding is off, or it isn't there.
+    NotAnswering,
     /// The DMA memory or register block is too small, or the memory isn't aligned.
     Memory,
     /// The chip didn't finish resetting.
@@ -344,7 +352,7 @@ impl<R: Registers, M: Registers> Chip<R, M> {
         if regs.len() < reg::SIZE || dma.len() < DMA_NEEDED || !dma_bus.is_multiple_of(4096) {
             return Err(Error::Memory);
         }
-        let xid = xid(&regs);
+        let xid = xid(&regs)?;
         if !supported(xid) {
             return Err(Error::Unsupported(xid));
         }

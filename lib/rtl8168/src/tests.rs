@@ -110,6 +110,20 @@ fn only_the_rtl8168e_is_driven() {
     }
 }
 
+/// A chip whose registers read as all ones (memory decoding off, as the device manager leaves
+/// every device until its driver turns it on; found on Roxy) isn't answering. It is never read
+/// as a version to decline: all ones would read as XID 0xfcf.
+#[test]
+fn a_chip_not_answering_is_not_an_unknown_chip() {
+    let mut area = Area::new();
+    let (fake, dma) = fake_with_area(RTL8168E, &mut area);
+    fake.borrow_mut().gone = true;
+    assert_eq!(xid(&Regs(fake.clone())), Err(Error::NotAnswering));
+    let mut host = FakeHost { chip: fake.clone(), log: Vec::new() };
+    let r = Chip::start(Regs(fake), model::Dma(dma), DMA_BUS, AREA_BUS, None, &mut host);
+    assert_eq!(r.err(), Some(Error::NotAnswering));
+}
+
 #[test]
 fn starting_reads_the_address_and_negotiates() {
     let mut r = rig();
