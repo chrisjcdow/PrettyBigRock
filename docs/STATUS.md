@@ -8,8 +8,9 @@ Updated 10 December 2026: **M8 stage 6 (network devices, note 0037) is built**: 
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
 patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test's network card
 test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
-two release sticks with `log=debug`, with and without the PHY patch, built 11 December in
-`build/release/roxy-m8-visit1.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed), then stage 7, whose
+two release sticks with `log=debug`, with and without the PHY patch; visit 1a (12 December)
+found the driver reading the chip before switching it on (XID 0xfcf, fixed in `ec05b67`), so
+visit 1b uses `build/release/roxy-m8-visit1b.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed), then stage 7, whose
 `testnet.py` needs a raw Ethernet mode so that PItato can be Roxy's whole network on that cable
 (Chris doesn't want PrettyBigRock on the home network yet) (the stack,
 note 0038). Chris accepted note 0037's changes (11 December); the packet area now describes

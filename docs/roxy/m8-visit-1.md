@@ -16,6 +16,17 @@ it?).
 `build/release/roxy-m8-visit1.zip` on Impala, with `roxy-m8-1.sha256`):
 `roxy-m8-1-patch.img` (SHA-256 `7b79d51c…7864a1`) and `roxy-m8-1-nopatch.img` (`4f363f45…803795`).
 
+**Visit 1a** (11 and 12 December, the patched stick, five starts through the BIOS and five
+through UEFI): every start declined the card as **XID `0xfcf`**, which is what a register
+reading all ones gives. The device manager leaves every device switched off until its driver
+starts it, and the driver read the chip's version before switching memory accesses on (fixed in
+`ec05b67`; a chip reading all ones is now "not answering", never a chip to decline). Nothing
+else went wrong in those starts. The time zone, extra clocks and photo wallpaper looked right.
+
+**Visit 1b**, the same steps with sticks built from `ec05b67`: `build/release/roxy-m8-visit1b.zip`
+on Impala, `roxy-m8-1b-patch.img` (SHA-256 `e34a3c1a…52d1df52`) and `roxy-m8-1b-nopatch.img`
+(`1a900d19…f18c422`).
+
 **Roxy's network**: this visit needs no network at all, only something at the other end of the
 cable to agree a speed with: a cable straight to **PItato**'s Ethernet port (Chris's Raspberry
 Pi 5, gigabit, otherwise on the home network only by Wi-Fi, so the cable joins nothing to it).

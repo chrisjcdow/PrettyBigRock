@@ -1960,3 +1960,12 @@ the list changed, through a client with a badge of its own (the device manager k
 per badge, and unbadged ones pile up until the oldest is dropped, which would have pushed out
 the USB test's own watch), instead of asking every 2 to 50 ms. The crash test's load threads
 still pace themselves on purpose.
+
+Roxy, M8 visit 1a (Chris, 11 and 12 December): ten starts of the patched stick, five through the
+BIOS and five through UEFI, with a cable to PItato. Every one declined the network card as XID
+0xfcf: all ones. The device manager leaves each device's memory decoding off until its driver
+turns it on, and `drivers/rtl8168` read the version register before doing so. QEMU has no
+RTL8168 and the simulated chip had no switched-off state, so only real hardware could show it.
+Fixed in `ec05b67` (memory on first; a register reading all ones is `NotAnswering`, never an
+unknown chip). The rest of the starts were clean; the time zone, Mars clocks and the photo
+wallpaper looked right on Roxy. Sticks for visit 1b are built.
