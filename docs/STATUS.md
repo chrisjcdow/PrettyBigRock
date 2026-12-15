@@ -10,10 +10,13 @@ patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test'
 test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
 two release sticks with `log=debug`, with and without the PHY patch; visit 1a (12 December)
 found the driver reading the chip before switching it on (XID 0xfcf, fixed in `ec05b67`), so
-visit 1b uses `build/release/roxy-m8-visit1b.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed), then stage 7, whose
-`testnet.py` needs a raw Ethernet mode so that PItato can be Roxy's whole network on that cable
-(Chris doesn't want PrettyBigRock on the home network yet) (the stack,
-note 0038). Chris accepted note 0037's changes (11 December); the packet area now describes
+visit 1b uses `build/release/roxy-m8-visit1b.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed; its first start, 14 December,
+had the link at 1000 Mbit/s on the first try), then stage 7 (the stack, note 0038).
+`tools/testnet.py` is written ahead of it (`a9502b2`): the test network's router, from QEMU's
+`-netdev stream` or a real port (`--raw eth0` on PItato, so that it is Roxy's whole network;
+Chris doesn't want PrettyBigRock on the home network yet), with `tools/test_testnet.py`, whose
+check against Linux's clients runs only where `sudo -n` works (CI, not Impala). Hostile mode
+comes with the stack. Chris accepted note 0037's changes (11 December); the packet area now describes
 itself (its size the driver's choice, a checked header; 982 slots in 2 MiB). The self-tests
 now wait on the device manager's `watch` (a client with a badge of its own,
 `blocktest::Devmgr::changed`) instead of asking every few milliseconds (Chris left it to my

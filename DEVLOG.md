@@ -1969,3 +1969,20 @@ RTL8168 and the simulated chip had no switched-off state, so only real hardware 
 Fixed in `ec05b67` (memory on first; a register reading all ones is `NotAnswering`, never an
 unknown chip). The rest of the starts were clean; the time zone, Mars clocks and the photo
 wallpaper looked right on Roxy. Sticks for visit 1b are built.
+
+Visit 1b's first start (14 December, patched stick, BIOS): the card came up as it should, XID
+0x2c2, the PHY patch run (980 instructions, about a second), MSI, and the link at 1000 Mbit/s full
+duplex on the first try, 3.8 s after the driver started. The firmware had left ASPM off. The other
+nineteen starts are to come.
+
+While Roxy's visit waits, `tools/testnet.py` (note 0043, section 2), which note 0043 lets go ahead
+of stage 7: a stand-in home router in Python's standard library, written from the RFCs, with
+DHCP, router advertisements with RDNSS, DNS for `test.pbr` over UDP and TCP, NTP, ping and a small
+TCP server for HTTP, DNS and echo. It reads frames from QEMU's `-netdev stream` or, as root, from
+a real port (PItato's, for visit 2: the docstring says how to keep Linux itself off that port).
+The router does no I/O of its own, so 19 tests drive it with their own clock from packets built
+byte by byte, through loss and zero windows. Writing them found two of its bugs: TCP's checksum
+written at UDP's offset, on top of the sequence number (a ones'-complement checksum adds up
+wherever it sits, so the test now checks its field too), and DHCP's `ACK` (5) overwritten by
+TCP's `ACK` flag (0x10). The check against Linux's own clients in a network namespace needs root,
+which Impala's AppArmor and `sudo` don't give a session, so it runs first on GitHub's runners.
