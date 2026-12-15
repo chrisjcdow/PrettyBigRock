@@ -9,13 +9,14 @@ answers the same way.
 
 The second part, where the machine allows it (root through `sudo -n`, and `ip`, busybox,
 `dig` and `curl`), joins testnet to Linux's own network stack in a network namespace of its
-own and checks it against Linux's clients: busybox's DHCP and NTP clients, `dig`, `curl`,
-`ping`, and the kernel's own SLAAC. GitHub's runners allow it; Impala doesn't, and says so.
+own and checks it against Linux's clients: busybox's DHCP client, `dig`, `curl`,
+`ping`, and the kernel's own SLAAC; NTPsec's `ntpdig` for NTP. GitHub's runners allow it; Impala doesn't, and says so.
 
 Usage: test_testnet.py            (both parts)
        test_testnet.py --linux    (the second part's inside; run as root by the first)
 """
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -810,7 +811,8 @@ def linux_part():
         run("ip", "link", "set", NS_IF, "up")
         log = open(os.path.join(work, "testnet.log"), "w")
         router = subprocess.Popen([sys.executable, "-I", os.path.join(here, "testnet.py"),
-                                   "--raw", HOST_IF, "--ra-interval", "3"],
+                                   "--raw", HOST_IF, "--ra-interval", "3",
+                                   "--ntp-offset", "3600"],
                                   stdout=log, stderr=subprocess.STDOUT)
         time.sleep(0.5)
 
@@ -863,13 +865,11 @@ def linux_part():
                                                     "http://[fd77::1]/hello.txt")
         print("  Linux: SLAAC, ping and HTTP over IPv6")
 
-        # busybox's NTP client, asking once and changing nothing (-w).
-        out = subprocess.run(["ip", "netns", "exec", NS, "timeout", "10", "busybox", "ntpd",
-                              "-n", "-q", "-w", "-d", "-p", "192.168.77.1"],
-                             capture_output=True, text=True)
-        said = out.stdout + out.stderr
-        assert "reply from 192.168.77.1" in said, said
-        print("  Linux: busybox ntpd had its answer")
+        # NTPsec's SNTP client, which only reports the clock's offset unless told to set it.
+        # The router's clock is an hour ahead.
+        said = json.loads(run("ntpdig", "-j", "-t", "5", "192.168.77.1"))
+        assert said["stratum"] == 1 and abs(said["offset"] - 3600) < 5, said
+        print("  Linux: ntpdig found the router's clock %+.1f s ahead" % said["offset"])
     except BaseException:
         if router:
             router.terminate()
@@ -886,7 +886,7 @@ def linux_part():
 
 
 def linux_check():
-    needs = ["ip", "busybox", "dig", "curl", "ping", "ethtool", "sudo"]
+    needs = ["ip", "busybox", "dig", "curl", "ping", "ethtool", "ntpdig", "sudo"]
     missing = [n for n in needs if shutil.which(n) is None]
     if missing:
         print("testnet against Linux: skipped (no %s)" % ", ".join(missing))
