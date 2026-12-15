@@ -1167,6 +1167,9 @@ fn test(root: &Path) -> Result {
     // which limits its memory and time; the Python tests go through it too.
     status(&mut cmd)?;
     status(limited(root).args(["python3", "tools/test_rockfs.py"]))?;
+    // The test network's router (note 0043): on its own, and against Linux's clients where
+    // `sudo -n` works (GitHub's runners), in a network namespace.
+    status(limited(root).args(["python3", "tools/test_testnet.py"]))?;
     rockfs_cross(root, None)?;
     println!("test: all passed");
     Ok(())
