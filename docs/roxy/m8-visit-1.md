@@ -27,6 +27,14 @@ else went wrong in those starts. The time zone, extra clocks and photo wallpaper
 on Impala, `roxy-m8-1b-patch.img` (SHA-256 `e34a3c1a…52d1df52`) and `roxy-m8-1b-nopatch.img`
 (`1a900d19…f18c422`).
 
+Results so far (the patched stick):
+
+| Start | Way in | XID | Patch | Interrupts | Link | Tries | Driver start → link |
+|---|---|---|---|---|---|---|---|
+| 1 (14 Dec) | BIOS | 0x2c2 | ran, 980 instructions, 964 steps, about 1 s | MSI | 1000 Mbit/s, full duplex | 1 | 3.8 s |
+
+No ASPM line, so the firmware had left PCI Express power saving off.
+
 **Roxy's network**: this visit needs no network at all, only something at the other end of the
 cable to agree a speed with: a cable straight to **PItato**'s Ethernet port (Chris's Raspberry
 Pi 5, gigabit, otherwise on the home network only by Wi-Fi, so the cable joins nothing to it).
