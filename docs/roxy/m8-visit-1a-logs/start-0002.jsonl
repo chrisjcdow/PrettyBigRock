@@ -1,0 +1,491 @@
+{"format":"pbr-log","version":1,"start":2,"kernel":"2.0.0-alpha.2","time":"2026-12-11T16:53:52.000Z"}
+{"seq":0,"up":0.061934,"time":"2026-12-11T16:53:52.061Z","level":"info","from":"kernel","process":0,"text":"Hello from PrettyBigRock!"}
+{"seq":1,"up":0.062141,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"PrettyBigRock 2 kernel 0.0.0 (milestone M3) on x86-64, started by BIOS."}
+{"seq":2,"up":0.062144,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":""}
+{"seq":3,"up":0.062368,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"Processor:     GenuineIntel, xAPIC, clock: TSC (calibrated by the HPET), XSAVE"}
+{"seq":4,"up":0.062470,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"Microcode:     0x28, updated to 0x2f"}
+{"seq":5,"up":0.062591,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"Meltdown:      separate page tables (KPTI)"}
+{"seq":6,"up":0.062720,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"MDS:           buffers cleared on return (VERW)"}
+{"seq":7,"up":0.062839,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"L1TF:          not-present entries are empty"}
+{"seq":8,"up":0.062927,"time":"2026-12-11T16:53:52.062Z","level":"info","from":"kernel","process":0,"text":"Cores:         4 found, 4 running"}
+{"seq":9,"up":0.063045,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Memory:        16289 MiB free of 16305 MiB"}
+{"seq":10,"up":0.063145,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Kernel:        744 KiB at 0x10dd000"}
+{"seq":11,"up":0.063247,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Screens:       1 (1920x1080, 32-bit)"}
+{"seq":12,"up":0.063395,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Hardware info: ACPI yes, device tree no, SMBIOS yes"}
+{"seq":13,"up":0.063473,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Command line:  \"log=debug\""}
+{"seq":14,"up":0.063655,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Started from:  partition e5dfe1d0-d579-49c4-8658-531297275d0a"}
+{"seq":15,"up":0.063711,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Random:        jitter"}
+{"seq":16,"up":0.063816,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":"Time:          2026-12-11 16:53:52 UTC"}
+{"seq":17,"up":0.063816,"time":"2026-12-11T16:53:52.063Z","level":"info","from":"kernel","process":0,"text":""}
+{"seq":18,"up":0.184791,"time":"2026-12-11T16:53:52.184Z","level":"info","from":"kernel","process":0,"text":"Start-up report complete. The root program \"root\" (process 1) is running."}
+{"seq":19,"up":0.293550,"time":"2026-12-11T16:53:52.293Z","level":"info","from":"root","process":1,"text":"The root program is running, with 70 files in the start-up archive."}
+{"seq":20,"up":0.299756,"time":"2026-12-11T16:53:52.299Z","level":"info","from":"acpi","process":2,"text":"acpi: switched into ACPI mode."}
+{"seq":21,"up":0.303034,"time":"2026-12-11T16:53:52.303Z","level":"info","from":"acpi","process":2,"text":"acpi: 4 tables, 1820 objects, 126 of 133 devices present (33 with IDs), the power button watched."}
+{"seq":22,"up":0.303138,"time":"2026-12-11T16:53:52.303Z","level":"info","from":"display","process":6,"text":"display: running."}
+{"seq":23,"up":0.404440,"time":"2026-12-11T16:53:52.404Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 14 drivers known."}
+{"seq":24,"up":0.404684,"time":"2026-12-11T16:53:52.404Z","level":"info","from":"devmgr","process":3,"text":"devmgr: machine: ACPI root 0xf0490, 24 interrupts, 1 framebuffers."}
+{"seq":25,"up":0.405644,"time":"2026-12-11T16:53:52.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:02.0: BadBar(4)"}
+{"seq":26,"up":0.405781,"time":"2026-12-11T16:53:52.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(0)"}
+{"seq":27,"up":0.405918,"time":"2026-12-11T16:53:52.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(1)"}
+{"seq":28,"up":0.406040,"time":"2026-12-11T16:53:52.406Z","level":"info","from":"input","process":5,"text":"input: layouts: gb, us, us-intl."}
+{"seq":29,"up":0.406182,"time":"2026-12-11T16:53:52.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(2)"}
+{"seq":30,"up":0.406315,"time":"2026-12-11T16:53:52.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(3)"}
+{"seq":31,"up":0.406446,"time":"2026-12-11T16:53:52.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(4)"}
+{"seq":32,"up":0.406578,"time":"2026-12-11T16:53:52.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.3: BadBar(4)"}
+{"seq":33,"up":0.406791,"time":"2026-12-11T16:53:52.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:02.0 8086:0102 (class 0300): no driver."}
+{"seq":34,"up":0.406997,"time":"2026-12-11T16:53:52.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:16.0 8086:1c3a (class 0780): no driver."}
+{"seq":35,"up":0.407174,"time":"2026-12-11T16:53:52.407Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1a.0 8086:1c2d (class 0c03): ehci."}
+{"seq":36,"up":0.413185,"time":"2026-12-11T16:53:52.413Z","level":"info","from":"storage","process":4,"text":"storage: the machine started from partition E5DFE1D0-D579-49C4-8658-531297275D0A."}
+{"seq":37,"up":0.417074,"time":"2026-12-11T16:53:52.417Z","level":"info","from":"users","process":8,"text":"users: looking for the system volume."}
+{"seq":38,"up":0.422930,"time":"2026-12-11T16:53:52.422Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1a.0 8086:1c2d (class 0c03): taken from the firmware."}
+{"seq":39,"up":0.423139,"time":"2026-12-11T16:53:52.423Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1b.0 8086:1c20 (class 0403): no driver."}
+{"seq":40,"up":0.423305,"time":"2026-12-11T16:53:52.423Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1d.0 8086:1c26 (class 0c03): ehci."}
+{"seq":41,"up":0.438926,"time":"2026-12-11T16:53:52.438Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1d.0 8086:1c26 (class 0c03): taken from the firmware."}
+{"seq":42,"up":0.439098,"time":"2026-12-11T16:53:52.439Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1f.2 8086:1c02 (class 0106): ahci."}
+{"seq":43,"up":0.439309,"time":"2026-12-11T16:53:52.439Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.3 8086:1c22 (class 0c05): no driver."}
+{"seq":44,"up":0.439484,"time":"2026-12-11T16:53:52.439Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 02:00.0 10ec:8168 (class 0200): rtl8168."}
+{"seq":45,"up":0.439856,"time":"2026-12-11T16:53:52.439Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 4 devices switched off; what an earlier device manager left is released."}
+{"seq":46,"up":0.446097,"time":"2026-12-11T16:53:52.446Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1a.0: INTA is line 16 (level, active low)."}
+{"seq":47,"up":0.452081,"time":"2026-12-11T16:53:52.452Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1d.0: INTA is line 23 (level, active low)."}
+{"seq":48,"up":0.459365,"time":"2026-12-11T16:53:52.459Z","level":"info","from":"ahci@00:1f.2","process":11,"text":"ahci: 0 disks, interrupts."}
+{"seq":49,"up":0.465195,"time":"2026-12-11T16:53:52.465Z","level":"info","from":"devmgr","process":3,"text":"devmgr: uar2 (\\_SB.PCI0.LPCB.UAR2, PNP0501): serial16550."}
+{"seq":50,"up":0.471402,"time":"2026-12-11T16:53:52.471Z","level":"warning","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: declining the card: XID 0xfcf isn't an RTL8168E, the only one tested"}
+{"seq":51,"up":0.477432,"time":"2026-12-11T16:53:52.477Z","level":"info","from":"devmgr","process":3,"text":"devmgr: framebuffer (1920x1080): framebuffer."}
+{"seq":52,"up":0.483465,"time":"2026-12-11T16:53:52.483Z","level":"info","from":"ehci@00:1a.0","process":9,"text":"ehci: 2 ports, a wired line."}
+{"seq":53,"up":0.489631,"time":"2026-12-11T16:53:52.489Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ahci is running (24 ms after it started)."}
+{"seq":54,"up":0.495803,"time":"2026-12-11T16:53:52.495Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: 2 ports, a wired line."}
+{"seq":55,"up":0.502169,"time":"2026-12-11T16:53:52.502Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: serial16550 is running (24 ms after it started)."}
+{"seq":56,"up":0.508780,"time":"2026-12-11T16:53:52.508Z","level":"info","from":"framebuffer@fb0","process":14,"text":"framebuffer: 1920x1080, 4 bytes a pixel, 7680 bytes a row."}
+{"seq":57,"up":0.515643,"time":"2026-12-11T16:53:52.515Z","level":"warning","from":"devmgr","process":3,"text":"devmgr: rtl8168 declined pci 0000:02:00.0: XID 0xfcf isn't an RTL8168E, the only one tested"}
+{"seq":58,"up":0.522180,"time":"2026-12-11T16:53:52.522Z","level":"info","from":"devmgr","process":3,"text":"devmgr: ready."}
+{"seq":59,"up":0.528928,"time":"2026-12-11T16:53:52.528Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ehci is running (63 ms after it started)."}
+{"seq":60,"up":0.535558,"time":"2026-12-11T16:53:52.535Z","level":"info","from":"display","process":6,"text":"display: the seat is ours."}
+{"seq":61,"up":0.542324,"time":"2026-12-11T16:53:52.542Z","level":"warning","from":"devmgr","process":3,"text":"devmgr: rtl8168 ended: Exited(0)."}
+{"seq":62,"up":0.548980,"time":"2026-12-11T16:53:52.548Z","level":"info","from":"storage","process":4,"text":"storage: serving 0 volumes."}
+{"seq":63,"up":0.555931,"time":"2026-12-11T16:53:52.555Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ehci is running (82 ms after it started)."}
+{"seq":64,"up":0.562875,"time":"2026-12-11T16:53:52.562Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: framebuffer is running (78 ms after it started)."}
+{"seq":65,"up":0.569614,"time":"2026-12-11T16:53:52.569Z","level":"info","from":"devmgr","process":3,"text":"devmgr: rtl8168 made safe in 27 ms."}
+{"seq":66,"up":0.576376,"time":"2026-12-11T16:53:52.576Z","level":"info","from":"users","process":8,"text":"users: waiting for the disk the machine started from."}
+{"seq":67,"up":0.986355,"time":"2026-12-11T16:53:52.986Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.3:0: 3151:3020 class 03:01:01 \"Wireless Device\" (Full, serial b120300001)."}
+{"seq":68,"up":0.993301,"time":"2026-12-11T16:53:52.993Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.3:1: 3151:3020 class 03:01:02 \"Wireless Device\" (Full, serial b120300001)."}
+{"seq":69,"up":1.000294,"time":"2026-12-11T16:53:53.000Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.3:0 (usb 3151:3020): usb-hid."}
+{"seq":70,"up":1.007296,"time":"2026-12-11T16:53:53.007Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.3:1 (usb 3151:3020): usb-hid."}
+{"seq":71,"up":1.025500,"time":"2026-12-11T16:53:53.025Z","level":"info","from":"usb-hid@3151:3020","process":15,"text":"usb-hid: Keyboard \"Wireless Device\""}
+{"seq":72,"up":1.032732,"time":"2026-12-11T16:53:53.032Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.4:0: 058f:6387 class 08:06:50 \"Mass Storage\" (High, serial 2FFA6D3C)."}
+{"seq":73,"up":1.039980,"time":"2026-12-11T16:53:53.039Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-hid is running (25 ms after it started)."}
+{"seq":74,"up":1.047271,"time":"2026-12-11T16:53:53.047Z","level":"info","from":"usb-hid@3151:3020","process":16,"text":"usb-hid: Mouse \"Wireless Device\""}
+{"seq":75,"up":1.054453,"time":"2026-12-11T16:53:53.054Z","level":"info","from":"input","process":5,"text":"input: using Wireless Device."}
+{"seq":76,"up":1.062095,"time":"2026-12-11T16:53:53.062Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.4:0 (usb 058f:6387): usb-storage."}
+{"seq":77,"up":1.069797,"time":"2026-12-11T16:53:53.069Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-hid is running (40 ms after it started)."}
+{"seq":78,"up":1.077650,"time":"2026-12-11T16:53:53.077Z","level":"info","from":"input","process":5,"text":"input: using Wireless Device."}
+{"seq":79,"up":1.289539,"time":"2026-12-11T16:53:53.289Z","level":"info","from":"usb-storage@058f:6387","process":17,"text":"usb-storage: \"Generic Flash Disk\", 8257536 sectors, removable, read-write"}
+{"seq":80,"up":1.297746,"time":"2026-12-11T16:53:53.297Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-storage is running (219 ms after it started)."}
+{"seq":81,"up":1.537144,"time":"2026-12-11T16:53:53.537Z","level":"info","from":"display","process":6,"text":"display: using display 6."}
+{"seq":82,"up":5.869440,"time":"2026-12-11T16:53:57.869Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 is the one the machine started from."}
+{"seq":83,"up":5.869446,"time":"2026-12-11T16:53:57.869Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 (usb-storage, 4032 MiB, Gpt, Writable): 4 volumes."}
+{"seq":84,"up":5.869455,"time":"2026-12-11T16:53:57.869Z","level":"info","from":"storage","process":4,"text":"storage: volume 1: disk 65538 partition 1, 65536 KiB, Other \"\"."}
+{"seq":85,"up":5.869461,"time":"2026-12-11T16:53:57.869Z","level":"info","from":"storage","process":4,"text":"storage: volume 2: disk 65538 partition 2, 98304 KiB, Fat32 \"PBR BOOT\"."}
+{"seq":86,"up":5.869466,"time":"2026-12-11T16:53:57.869Z","level":"info","from":"storage","process":4,"text":"storage: volume 3: disk 65538 partition 3, 262144 KiB, RockFs \"Files\"."}
+{"seq":87,"up":5.869472,"time":"2026-12-11T16:53:57.869Z","level":"info","from":"storage","process":4,"text":"storage: volume 4: disk 65538 partition 4, 65536 KiB, Fat32 \"PBR LOGS\"."}
+{"seq":88,"up":5.894368,"time":"2026-12-11T16:53:57.894Z","level":"info","from":"storage","process":4,"text":"storage: volume 2 is ready: Fat32 \"PBR BOOT\"."}
+{"seq":89,"up":5.905923,"time":"2026-12-11T16:53:57.905Z","level":"info","from":"storage","process":4,"text":"storage: volume 4 is ready: Fat32 \"PBR LOGS\"."}
+{"seq":90,"up":5.905944,"time":"2026-12-11T16:53:57.905Z","level":"info","from":"storage","process":4,"text":"storage: volume 3 is ready: RockFs \"Files\"."}
+{"seq":91,"up":5.925843,"time":"2026-12-11T16:53:57.925Z","level":"info","from":"users","process":8,"text":"users: the system volume is \"Files\", with 2 users, on the disk the machine started from."}
+{"seq":92,"up":5.925858,"time":"2026-12-11T16:53:57.925Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 holds the system volume (Writable)."}
+{"seq":93,"up":6.092155,"time":"2026-12-11T16:53:58.092Z","level":"info","from":"users","process":8,"text":"users: owner, replaced and unused, has been removed."}
+{"seq":94,"up":6.129235,"time":"2026-12-11T16:53:58.129Z","level":"info","from":"users","process":8,"text":"users: keeping this start's log in System/logs/start-0002.jsonl."}
+{"seq":95,"up":6.136086,"time":"2026-12-11T16:53:58.136Z","level":"info","from":"users","process":8,"text":"users: copying this start's log to PBR LOGS as well."}
+{"seq":96,"up":6.136227,"time":"2026-12-11T16:53:58.136Z","level":"info","from":"users","process":8,"text":"users: /Volumes has PBR BOOT, Files, PBR LOGS."}
+{"seq":97,"up":6.136297,"time":"2026-12-11T16:53:58.136Z","level":"info","from":"users","process":8,"text":"users: the power button turns the computer off."}
+{"seq":98,"up":6.138441,"time":"2026-12-11T16:53:58.138Z","level":"info","from":"users","process":8,"text":"users: chris (administrator) is logged in, with 3 entries and the display."}
+{"seq":99,"up":6.247171,"time":"2026-12-11T16:53:58.247Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): the session holds 3 entries and the display."}
+{"seq":100,"up":6.285255,"time":"2026-12-11T16:53:58.285Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started desktop as app 1, holding 1 entries and windows."}
+{"seq":101,"up":6.301886,"time":"2026-12-11T16:53:58.301Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started picker as app 2 (trusted), holding 3 entries and windows."}
+{"seq":102,"up":6.302060,"time":"2026-12-11T16:53:58.302Z","level":"info","from":"desktop","process":22,"text":"desktop: screen 1 is \"Firmware\"."}
+{"seq":103,"up":6.302755,"time":"2026-12-11T16:53:58.302Z","level":"info","from":"picker","process":23,"text":"picker: ready."}
+{"seq":104,"up":6.310287,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon about \"About PrettyBigRock\" about at 58,54"}
+{"seq":105,"up":6.310295,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon calculator \"Calculator\" calculator at 58,136"}
+{"seq":106,"up":6.310301,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon files \"Files\" files at 58,218"}
+{"seq":107,"up":6.310306,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon notepad \"Notepad\" notepad at 58,300"}
+{"seq":108,"up":6.310311,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon paint \"Rock Art\" paint at 58,382"}
+{"seq":109,"up":6.310317,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon permissions \"Permissions\" about at 58,464"}
+{"seq":110,"up":6.310322,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon snake \"Boomslang\" snake at 58,546"}
+{"seq":111,"up":6.310328,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon terminal \"Terminal\" terminal at 58,628"}
+{"seq":112,"up":6.310333,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: icon welcome \"Welcome\" about at 58,710"}
+{"seq":113,"up":6.310346,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 16:53 11 Dec 2026 UTC"}
+{"seq":114,"up":6.310418,"time":"2026-12-11T16:53:58.310Z","level":"info","from":"desktop","process":22,"text":"desktop: ready, 9 apps, 1 screens."}
+{"seq":115,"up":8.310606,"time":"2026-12-11T16:54:00.310Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 16:54 11 Dec 2026 UTC"}
+{"seq":116,"up":10.556198,"time":"2026-12-11T16:54:02.556Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper menu open."}
+{"seq":117,"up":12.178004,"time":"2026-12-11T16:54:04.178Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper menu closed."}
+{"seq":118,"up":12.226829,"time":"2026-12-11T16:54:04.226Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper window open"}
+{"seq":119,"up":12.226903,"time":"2026-12-11T16:54:04.226Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 1"}
+{"seq":120,"up":12.226909,"time":"2026-12-11T16:54:04.226Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper window 0 is 4"}
+{"seq":121,"up":12.226914,"time":"2026-12-11T16:54:04.226Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-from-bloubergstrand chosen cursor"}
+{"seq":122,"up":12.226919,"time":"2026-12-11T16:54:04.226Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-at-dusk"}
+{"seq":123,"up":12.226924,"time":"2026-12-11T16:54:04.226Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 1 done"}
+{"seq":124,"up":12.227287,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Wallpaper\" at 228,1061 focused"}
+{"seq":125,"up":12.227673,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 2"}
+{"seq":126,"up":12.227679,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper window 0 is 4"}
+{"seq":127,"up":12.227684,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 scroll \"\" at 12,12 size 396x221 value \"0,0\""}
+{"seq":128,"up":12.227691,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 gallery \"Wallpapers\" at 12,12 size 396x212 id gallery focused value \"Table Mountain from Bloubergstrand\""}
+{"seq":129,"up":12.227698,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 label \"\" at 12,241 size 0x11 id status"}
+{"seq":130,"up":12.227703,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 button \"Close\" at 328,260 size 80x24 id close"}
+{"seq":131,"up":12.227709,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-from-bloubergstrand chosen cursor"}
+{"seq":132,"up":12.227714,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-at-dusk"}
+{"seq":133,"up":12.227719,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 2 done"}
+{"seq":134,"up":12.227844,"time":"2026-12-11T16:54:04.227Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Wallpaper\" at 228,1061 focused"}
+{"seq":135,"up":12.228362,"time":"2026-12-11T16:54:04.228Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Wallpaper\" at 228,1061 focused"}
+{"seq":136,"up":17.429720,"time":"2026-12-11T16:54:09.429Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper set table-mountain-at-dusk"}
+{"seq":137,"up":17.486156,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 3"}
+{"seq":138,"up":17.486164,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper window 0 is 4"}
+{"seq":139,"up":17.486168,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 scroll \"\" at 12,12 size 396x221 value \"0,0\""}
+{"seq":140,"up":17.486175,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 gallery \"Wallpapers\" at 12,12 size 396x212 id gallery focused value \"Table Mountain at dusk\""}
+{"seq":141,"up":17.486182,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 label \"The wallpaper is now Table Mountain at dusk.\" at 12,241 size 264x11 id status"}
+{"seq":142,"up":17.486188,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 button \"Close\" at 328,260 size 80x24 id close"}
+{"seq":143,"up":17.486193,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-from-bloubergstrand"}
+{"seq":144,"up":17.486198,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-at-dusk chosen cursor"}
+{"seq":145,"up":17.486203,"time":"2026-12-11T16:54:09.486Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 3 done"}
+{"seq":146,"up":21.890824,"time":"2026-12-11T16:54:13.890Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper set table-mountain-from-bloubergstrand"}
+{"seq":147,"up":21.894122,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 4"}
+{"seq":148,"up":21.894130,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper window 0 is 4"}
+{"seq":149,"up":21.894135,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 scroll \"\" at 12,12 size 396x221 value \"0,0\""}
+{"seq":150,"up":21.894142,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 gallery \"Wallpapers\" at 12,12 size 396x212 id gallery focused value \"Table Mountain from Bloubergstrand\""}
+{"seq":151,"up":21.894148,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 label \"The wallpaper is now Table Mountain from Bloubergstrand.\" at 12,241 size 336x11 id status"}
+{"seq":152,"up":21.894154,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper widget 0 button \"Close\" at 328,260 size 80x24 id close"}
+{"seq":153,"up":21.894160,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-from-bloubergstrand chosen cursor"}
+{"seq":154,"up":21.894164,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper table-mountain-at-dusk"}
+{"seq":155,"up":21.894169,"time":"2026-12-11T16:54:13.894Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper view 4 done"}
+{"seq":156,"up":24.890530,"time":"2026-12-11T16:54:16.890Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper closed"}
+{"seq":157,"up":24.890615,"time":"2026-12-11T16:54:16.890Z","level":"info","from":"desktop","process":22,"text":"desktop: wallpaper window closed"}
+{"seq":158,"up":26.232400,"time":"2026-12-11T16:54:18.232Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's menu open."}
+{"seq":159,"up":27.086324,"time":"2026-12-11T16:54:19.086Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's popup closed."}
+{"seq":160,"up":27.510226,"time":"2026-12-11T16:54:19.510Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's menu open."}
+{"seq":161,"up":28.456108,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's popup closed."}
+{"seq":162,"up":28.456704,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window open"}
+{"seq":163,"up":28.456774,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 1"}
+{"seq":164,"up":28.456779,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":165,"up":28.456784,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current UTC"}
+{"seq":166,"up":28.456787,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra []"}
+{"seq":167,"up":28.456792,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region UTC"}
+{"seq":168,"up":28.456796,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":169,"up":28.456801,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 1"}
+{"seq":170,"up":28.456806,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected UTC"}
+{"seq":171,"up":28.456811,"time":"2026-12-11T16:54:20.456Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 1 done"}
+{"seq":172,"up":28.457134,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Time zone\" at 228,1061 focused"}
+{"seq":173,"up":28.457441,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 2"}
+{"seq":174,"up":28.457447,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":175,"up":28.457453,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"UTC\""}
+{"seq":176,"up":28.457459,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search focused"}
+{"seq":177,"up":28.457466,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places value \"UTC|Coordinated Universal Time\""}
+{"seq":178,"up":28.457472,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":179,"up":28.457478,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":180,"up":28.457484,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":181,"up":28.457490,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"Picked UTC.\" at 12,261 size 66x11 id status"}
+{"seq":182,"up":28.457495,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":183,"up":28.457501,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":184,"up":28.457506,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current UTC"}
+{"seq":185,"up":28.457510,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra []"}
+{"seq":186,"up":28.457515,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region UTC"}
+{"seq":187,"up":28.457519,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":188,"up":28.457524,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 1"}
+{"seq":189,"up":28.457529,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected UTC"}
+{"seq":190,"up":28.457533,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 2 done"}
+{"seq":191,"up":28.457659,"time":"2026-12-11T16:54:20.457Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Time zone\" at 228,1061 focused"}
+{"seq":192,"up":28.458113,"time":"2026-12-11T16:54:20.458Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Time zone\" at 228,1061 focused"}
+{"seq":193,"up":33.568981,"time":"2026-12-11T16:54:25.568Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 3"}
+{"seq":194,"up":33.568987,"time":"2026-12-11T16:54:25.568Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":195,"up":33.568994,"time":"2026-12-11T16:54:25.568Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions focused value \"Mars\""}
+{"seq":196,"up":33.569000,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":197,"up":33.569004,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places"}
+{"seq":198,"up":33.569009,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":199,"up":33.569014,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add disabled"}
+{"seq":200,"up":33.569018,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":201,"up":33.569024,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"The time zone is UTC.\" at 12,261 size 126x11 id status"}
+{"seq":202,"up":33.569030,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use disabled"}
+{"seq":203,"up":33.569036,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":204,"up":33.569041,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current UTC"}
+{"seq":205,"up":33.569045,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra []"}
+{"seq":206,"up":33.569050,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Mars"}
+{"seq":207,"up":33.569055,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":208,"up":33.569059,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 3"}
+{"seq":209,"up":33.569064,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected none"}
+{"seq":210,"up":33.569069,"time":"2026-12-11T16:54:25.569Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 3 done"}
+{"seq":211,"up":43.429739,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 4"}
+{"seq":212,"up":43.429746,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":213,"up":43.429752,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Mars\""}
+{"seq":214,"up":43.429758,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":215,"up":43.429765,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Coordinated|Mars Coordinated Time, at the prime meridian\""}
+{"seq":216,"up":43.429772,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":217,"up":43.429777,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":218,"up":43.429783,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":219,"up":43.429790,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"Picked Mars/Coordinated.\" at 12,261 size 144x11 id status"}
+{"seq":220,"up":43.429795,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":221,"up":43.429801,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":222,"up":43.429805,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current UTC"}
+{"seq":223,"up":43.429810,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra []"}
+{"seq":224,"up":43.429815,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Mars"}
+{"seq":225,"up":43.429820,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":226,"up":43.429824,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 3"}
+{"seq":227,"up":43.429829,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Mars/Coordinated"}
+{"seq":228,"up":43.429834,"time":"2026-12-11T16:54:35.429Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 4 done"}
+{"seq":229,"up":43.617540,"time":"2026-12-11T16:54:35.617Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone set Mars/Coordinated"}
+{"seq":230,"up":43.617552,"time":"2026-12-11T16:54:35.617Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 12:23 Sol 54369 MTC"}
+{"seq":231,"up":43.618153,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 5"}
+{"seq":232,"up":43.618158,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":233,"up":43.618164,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Mars\""}
+{"seq":234,"up":43.618170,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":235,"up":43.618177,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Coordinated|Mars Coordinated Time, at the prime meridian\""}
+{"seq":236,"up":43.618183,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":237,"up":43.618188,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":238,"up":43.618194,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":239,"up":43.618200,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"The time zone is now Mars/Coordinated.\" at 12,261 size 228x11 id status"}
+{"seq":240,"up":43.618205,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":241,"up":43.618211,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":242,"up":43.618216,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Mars/Coordinated"}
+{"seq":243,"up":43.618220,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra []"}
+{"seq":244,"up":43.618224,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Mars"}
+{"seq":245,"up":43.618229,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":246,"up":43.618233,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 3"}
+{"seq":247,"up":43.618238,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Mars/Coordinated"}
+{"seq":248,"up":43.618242,"time":"2026-12-11T16:54:35.618Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 5 done"}
+{"seq":249,"up":45.647175,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: clocks set Mars/Coordinated"}
+{"seq":250,"up":45.647190,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 12:23 Sol 54369 MTC"}
+{"seq":251,"up":45.647196,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:23 MTC"}
+{"seq":252,"up":45.647436,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 6"}
+{"seq":253,"up":45.647441,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":254,"up":45.647447,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Mars\""}
+{"seq":255,"up":45.647453,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":256,"up":45.647461,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Coordinated|Mars Coordinated Time, at the prime meridian\""}
+{"seq":257,"up":45.647466,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":258,"up":45.647472,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":259,"up":45.647478,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":260,"up":45.647484,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"Also showing Mars/Coordinated.\" at 12,261 size 180x11 id status"}
+{"seq":261,"up":45.647489,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":262,"up":45.647495,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":263,"up":45.647500,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Mars/Coordinated"}
+{"seq":264,"up":45.647504,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated]"}
+{"seq":265,"up":45.647508,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Mars"}
+{"seq":266,"up":45.647513,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":267,"up":45.647517,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 3"}
+{"seq":268,"up":45.647522,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Mars/Coordinated"}
+{"seq":269,"up":45.647526,"time":"2026-12-11T16:54:37.647Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 6 done"}
+{"seq":270,"up":49.206981,"time":"2026-12-11T16:54:41.206Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 7"}
+{"seq":271,"up":49.206987,"time":"2026-12-11T16:54:41.206Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":272,"up":49.206993,"time":"2026-12-11T16:54:41.206Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Mars\""}
+{"seq":273,"up":49.206999,"time":"2026-12-11T16:54:41.206Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":274,"up":49.207007,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Jezero|Jezero crater, where Perseverance landed\""}
+{"seq":275,"up":49.207013,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":276,"up":49.207018,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":277,"up":49.207025,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":278,"up":49.207030,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"Picked Mars/Jezero.\" at 12,261 size 114x11 id status"}
+{"seq":279,"up":49.207037,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":280,"up":49.207042,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":281,"up":49.207047,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Mars/Coordinated"}
+{"seq":282,"up":49.207053,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated]"}
+{"seq":283,"up":49.207058,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Mars"}
+{"seq":284,"up":49.207062,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":285,"up":49.207067,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 3"}
+{"seq":286,"up":49.207072,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Mars/Jezero"}
+{"seq":287,"up":49.207077,"time":"2026-12-11T16:54:41.207Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 7 done"}
+{"seq":288,"up":50.266012,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: clocks set Mars/Coordinated Mars/Jezero"}
+{"seq":289,"up":50.266028,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 12:23 Sol 54369 MTC"}
+{"seq":290,"up":50.266033,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:23 MTC"}
+{"seq":291,"up":50.266038,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:33 LMST"}
+{"seq":292,"up":50.266562,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 8"}
+{"seq":293,"up":50.266568,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":294,"up":50.266574,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Mars\""}
+{"seq":295,"up":50.266579,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":296,"up":50.266587,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Jezero|Jezero crater, where Perseverance landed\""}
+{"seq":297,"up":50.266592,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":298,"up":50.266598,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":299,"up":50.266603,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":300,"up":50.266610,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"Also showing Mars/Coordinated, Mars/Jezero.\" at 12,261 size 258x11 id status"}
+{"seq":301,"up":50.266615,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":302,"up":50.266621,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":303,"up":50.266626,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Mars/Coordinated"}
+{"seq":304,"up":50.266631,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated|Mars/Jezero]"}
+{"seq":305,"up":50.266635,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Mars"}
+{"seq":306,"up":50.266640,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":307,"up":50.266644,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 3"}
+{"seq":308,"up":50.266649,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Mars/Jezero"}
+{"seq":309,"up":50.266653,"time":"2026-12-11T16:54:42.266Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 8 done"}
+{"seq":310,"up":53.068651,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 9"}
+{"seq":311,"up":53.068657,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":312,"up":53.068663,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions focused value \"Africa\""}
+{"seq":313,"up":53.068669,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":314,"up":53.068675,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places"}
+{"seq":315,"up":53.068681,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":316,"up":53.068687,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add disabled"}
+{"seq":317,"up":53.068693,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":318,"up":53.068699,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"The time zone is Mars/Coordinated.\" at 12,261 size 204x11 id status"}
+{"seq":319,"up":53.068706,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use disabled"}
+{"seq":320,"up":53.068711,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":321,"up":53.068716,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Mars/Coordinated"}
+{"seq":322,"up":53.068722,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated|Mars/Jezero]"}
+{"seq":323,"up":53.068727,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Africa"}
+{"seq":324,"up":53.068731,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":325,"up":53.068736,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 19"}
+{"seq":326,"up":53.068741,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected none"}
+{"seq":327,"up":53.068746,"time":"2026-12-11T16:54:45.068Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 9 done"}
+{"seq":328,"up":55.232348,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 10"}
+{"seq":329,"up":55.232355,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":330,"up":55.232361,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Africa\""}
+{"seq":331,"up":55.232367,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":332,"up":55.232374,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Johannesburg|\""}
+{"seq":333,"up":55.232379,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":334,"up":55.232385,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":335,"up":55.232391,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":336,"up":55.232398,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"Picked Africa/Johannesburg.\" at 12,261 size 162x11 id status"}
+{"seq":337,"up":55.232404,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":338,"up":55.232409,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":339,"up":55.232414,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Mars/Coordinated"}
+{"seq":340,"up":55.232420,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated|Mars/Jezero]"}
+{"seq":341,"up":55.232425,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Africa"}
+{"seq":342,"up":55.232429,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":343,"up":55.232434,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 19"}
+{"seq":344,"up":55.232439,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Africa/Johannesburg"}
+{"seq":345,"up":55.232444,"time":"2026-12-11T16:54:47.232Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 10 done"}
+{"seq":346,"up":55.355667,"time":"2026-12-11T16:54:47.355Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone set Africa/Johannesburg"}
+{"seq":347,"up":55.355686,"time":"2026-12-11T16:54:47.355Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:54 11 Dec 2026 SAST"}
+{"seq":348,"up":55.355691,"time":"2026-12-11T16:54:47.355Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:23 MTC"}
+{"seq":349,"up":55.355697,"time":"2026-12-11T16:54:47.355Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:33 LMST"}
+{"seq":350,"up":55.356265,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 11"}
+{"seq":351,"up":55.356269,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":352,"up":55.356275,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Africa\""}
+{"seq":353,"up":55.356281,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":354,"up":55.356288,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Johannesburg|\""}
+{"seq":355,"up":55.356293,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":356,"up":55.356299,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":357,"up":55.356310,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":358,"up":55.356321,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"The time zone is now Africa/Johannesburg.\" at 12,261 size 246x11 id status"}
+{"seq":359,"up":55.356327,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":360,"up":55.356333,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":361,"up":55.356338,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Africa/Johannesburg"}
+{"seq":362,"up":55.356343,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated|Mars/Jezero]"}
+{"seq":363,"up":55.356347,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Africa"}
+{"seq":364,"up":55.356352,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":365,"up":55.356370,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 19"}
+{"seq":366,"up":55.356375,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Africa/Johannesburg"}
+{"seq":367,"up":55.356380,"time":"2026-12-11T16:54:47.356Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 11 done"}
+{"seq":368,"up":58.580635,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 12"}
+{"seq":369,"up":58.580641,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window 0 is 7"}
+{"seq":370,"up":58.580647,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Region\" at 12,12 size 96x241 id regions value \"Africa\""}
+{"seq":371,"up":58.580653,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 text field \"Search for a place\" at 116,12 size 230x24 id search"}
+{"seq":372,"up":58.580660,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Place|Comment\" at 116,42 size 230x211 id places focused value \"Johannesburg|\""}
+{"seq":373,"up":58.580666,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 list \"Also show\" at 354,12 size 146x211 id clocks"}
+{"seq":374,"up":58.580671,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Add\" at 354,229 size 68x24 id add"}
+{"seq":375,"up":58.580677,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Remove\" at 428,229 size 68x24 id remove disabled"}
+{"seq":376,"up":58.580684,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 label \"The time zone is already Africa/Johannesburg.\" at 12,261 size 270x11 id status"}
+{"seq":377,"up":58.580690,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Use\" at 332,280 size 80x24 id use"}
+{"seq":378,"up":58.580695,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone widget 0 button \"Close\" at 420,280 size 80x24 id close"}
+{"seq":379,"up":58.580701,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone current Africa/Johannesburg"}
+{"seq":380,"up":58.580706,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone extra [Mars/Coordinated|Mars/Jezero]"}
+{"seq":381,"up":58.580711,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone region Africa"}
+{"seq":382,"up":58.580716,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone query []"}
+{"seq":383,"up":58.580720,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone shown 19"}
+{"seq":384,"up":58.580725,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone selected Africa/Johannesburg"}
+{"seq":385,"up":58.580730,"time":"2026-12-11T16:54:50.580Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone view 12 done"}
+{"seq":386,"up":61.418249,"time":"2026-12-11T16:54:53.418Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone closed"}
+{"seq":387,"up":61.418333,"time":"2026-12-11T16:54:53.418Z","level":"info","from":"desktop","process":22,"text":"desktop: timezone window closed"}
+{"seq":388,"up":64.359179,"time":"2026-12-11T16:54:56.359Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:54 11 Dec 2026 SAST"}
+{"seq":389,"up":64.359189,"time":"2026-12-11T16:54:56.359Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:24 MTC"}
+{"seq":390,"up":64.359205,"time":"2026-12-11T16:54:56.359Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:33 LMST"}
+{"seq":391,"up":64.403910,"time":"2026-12-11T16:54:56.403Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover open, 3 lines."}
+{"seq":392,"up":64.403917,"time":"2026-12-11T16:54:56.403Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: Johannesburg: Friday 11 December 2026, 18:54 SAST"}
+{"seq":393,"up":64.403922,"time":"2026-12-11T16:54:56.403Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: MTC: Sol 54369, 12:24 MTC"}
+{"seq":394,"up":64.403928,"time":"2026-12-11T16:54:56.403Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: Jezero: Sol 54369, 17:33 LMST"}
+{"seq":395,"up":68.360041,"time":"2026-12-11T16:55:00.360Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:55 11 Dec 2026 SAST"}
+{"seq":396,"up":68.360051,"time":"2026-12-11T16:55:00.360Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:24 MTC"}
+{"seq":397,"up":68.360059,"time":"2026-12-11T16:55:00.360Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:33 LMST"}
+{"seq":398,"up":71.145242,"time":"2026-12-11T16:55:03.145Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's popup closed."}
+{"seq":399,"up":74.336757,"time":"2026-12-11T16:55:06.336Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover open, 3 lines."}
+{"seq":400,"up":74.336764,"time":"2026-12-11T16:55:06.336Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: Johannesburg: Friday 11 December 2026, 18:55 SAST"}
+{"seq":401,"up":74.336770,"time":"2026-12-11T16:55:06.336Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: MTC: Sol 54369, 12:24 MTC"}
+{"seq":402,"up":74.336775,"time":"2026-12-11T16:55:06.336Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: Jezero: Sol 54369, 17:33 LMST"}
+{"seq":403,"up":75.360749,"time":"2026-12-11T16:55:07.360Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's popup closed."}
+{"seq":404,"up":76.118560,"time":"2026-12-11T16:55:08.118Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover open, 3 lines."}
+{"seq":405,"up":76.118568,"time":"2026-12-11T16:55:08.118Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: Johannesburg: Friday 11 December 2026, 18:55 SAST"}
+{"seq":406,"up":76.118573,"time":"2026-12-11T16:55:08.118Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: MTC: Sol 54369, 12:24 MTC"}
+{"seq":407,"up":76.118578,"time":"2026-12-11T16:55:08.118Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's hover: Jezero: Sol 54369, 17:33 LMST"}
+{"seq":408,"up":77.361163,"time":"2026-12-11T16:55:09.361Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:55 11 Dec 2026 SAST"}
+{"seq":409,"up":77.361174,"time":"2026-12-11T16:55:09.361Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:24 MTC"}
+{"seq":410,"up":77.361182,"time":"2026-12-11T16:55:09.361Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:34 LMST"}
+{"seq":411,"up":79.798217,"time":"2026-12-11T16:55:11.798Z","level":"info","from":"desktop","process":22,"text":"desktop: the clock's popup closed."}
+{"seq":412,"up":81.805888,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu open, 9 apps."}
+{"seq":413,"up":81.805909,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu about at 161,711"}
+{"seq":414,"up":81.805920,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu calculator at 161,741"}
+{"seq":415,"up":81.805931,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu files at 161,771"}
+{"seq":416,"up":81.805941,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu notepad at 161,801"}
+{"seq":417,"up":81.805952,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu paint at 161,831"}
+{"seq":418,"up":81.805963,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu permissions at 161,861"}
+{"seq":419,"up":81.805974,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu snake at 161,891"}
+{"seq":420,"up":81.805983,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu terminal at 161,921"}
+{"seq":421,"up":81.805994,"time":"2026-12-11T16:55:13.805Z","level":"info","from":"desktop","process":22,"text":"desktop: menu welcome at 161,951"}
+{"seq":422,"up":81.806006,"time":"2026-12-11T16:55:13.806Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Restart at 161,991"}
+{"seq":423,"up":81.806017,"time":"2026-12-11T16:55:13.806Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Shut down at 161,1021"}
+{"seq":424,"up":85.835446,"time":"2026-12-11T16:55:17.835Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu closed."}
+{"seq":425,"up":85.835543,"time":"2026-12-11T16:55:17.835Z","level":"info","from":"desktop","process":22,"text":"desktop: launching terminal."}
+{"seq":426,"up":85.867787,"time":"2026-12-11T16:55:17.867Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started terminal as app 3 (trusted), holding 3 entries and windows."}
+{"seq":427,"up":85.867808,"time":"2026-12-11T16:55:17.867Z","level":"info","from":"desktop","process":22,"text":"desktop: launched terminal as app 3."}
+{"seq":428,"up":85.879449,"time":"2026-12-11T16:55:17.879Z","level":"info","from":"terminal","process":24,"text":"terminal: open."}
+{"seq":429,"up":85.879675,"time":"2026-12-11T16:55:17.879Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 228,1061 focused"}
+{"seq":430,"up":85.879845,"time":"2026-12-11T16:55:17.879Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 228,1061 focused"}
+{"seq":431,"up":105.357145,"time":"2026-12-11T16:55:37.357Z","level":"info","from":"terminal","process":24,"text":"terminal: closing"}
+{"seq":432,"up":105.357372,"time":"2026-12-11T16:55:37.357Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): terminal ended: Ok(Exited(0))."}
+{"seq":433,"up":108.128826,"time":"2026-12-11T16:55:40.128Z","level":"info","from":"desktop","process":22,"text":"desktop: launching files."}
+{"seq":434,"up":108.130825,"time":"2026-12-11T16:55:40.130Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started files as app 4 (trusted), holding 3 entries and windows."}
+{"seq":435,"up":108.130844,"time":"2026-12-11T16:55:40.130Z","level":"info","from":"desktop","process":22,"text":"desktop: launched files as app 4."}
+{"seq":436,"up":108.134623,"time":"2026-12-11T16:55:40.134Z","level":"info","from":"files","process":25,"text":"files: open."}
+{"seq":437,"up":108.134629,"time":"2026-12-11T16:55:40.134Z","level":"info","from":"files","process":25,"text":"files: folder /Home (6 items)"}
+{"seq":438,"up":108.134919,"time":"2026-12-11T16:55:40.134Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home\" at 228,1061 focused"}
+{"seq":439,"up":108.135056,"time":"2026-12-11T16:55:40.135Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home\" at 228,1061 focused"}
+{"seq":440,"up":109.898867,"time":"2026-12-11T16:55:41.898Z","level":"info","from":"files","process":25,"text":"files: folder /Volumes/PBR LOGS (2 items)"}
+{"seq":441,"up":109.899057,"time":"2026-12-11T16:55:41.899Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061 focused"}
+{"seq":442,"up":113.351638,"time":"2026-12-11T16:55:45.351Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started notepad as app 5, holding 2 entries and windows."}
+{"seq":443,"up":113.351742,"time":"2026-12-11T16:55:45.351Z","level":"info","from":"files","process":25,"text":"files: opening /Volumes/PBR LOGS/start-0001.jsonl with notepad"}
+{"seq":444,"up":113.351750,"time":"2026-12-11T16:55:45.351Z","level":"info","from":"files","process":25,"text":"files: opened /Volumes/PBR LOGS/start-0001.jsonl with notepad as app 5"}
+{"seq":445,"up":113.351812,"time":"2026-12-11T16:55:45.351Z","level":"info","from":"notepad","process":26,"text":"notepad: open."}
+{"seq":446,"up":113.352122,"time":"2026-12-11T16:55:45.352Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061"}
+{"seq":447,"up":113.352129,"time":"2026-12-11T16:55:45.352Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Notepad — Untitled\" at 394,1061 focused"}
+{"seq":448,"up":113.352326,"time":"2026-12-11T16:55:45.352Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061"}
+{"seq":449,"up":113.352333,"time":"2026-12-11T16:55:45.352Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Notepad — Untitled\" at 394,1061 focused"}
+{"seq":450,"up":113.355314,"time":"2026-12-11T16:55:45.355Z","level":"info","from":"notepad","process":26,"text":"notepad: opened /Volumes/PBR LOGS/start-0001.jsonl (20746 bytes, crc aadb9ed2)"}
+{"seq":451,"up":113.355477,"time":"2026-12-11T16:55:45.355Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061"}
+{"seq":452,"up":113.355484,"time":"2026-12-11T16:55:45.355Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Notepad — start-0001.jsonl\" at 394,1061 focused"}
+{"seq":453,"up":126.361721,"time":"2026-12-11T16:55:58.361Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:55 11 Dec 2026 SAST"}
+{"seq":454,"up":126.361738,"time":"2026-12-11T16:55:58.361Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:25 MTC"}
+{"seq":455,"up":126.361743,"time":"2026-12-11T16:55:58.361Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:34 LMST"}
+{"seq":456,"up":128.362641,"time":"2026-12-11T16:56:00.362Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:56 11 Dec 2026 SAST"}
+{"seq":457,"up":128.362651,"time":"2026-12-11T16:56:00.362Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:25 MTC"}
+{"seq":458,"up":128.362660,"time":"2026-12-11T16:56:00.362Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:34 LMST"}
+{"seq":459,"up":138.219282,"time":"2026-12-11T16:56:10.219Z","level":"info","from":"notepad","process":26,"text":"notepad: closing"}
+{"seq":460,"up":138.219497,"time":"2026-12-11T16:56:10.219Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): notepad ended: Ok(Exited(0))."}
+{"seq":461,"up":138.219986,"time":"2026-12-11T16:56:10.219Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 18:56 11 Dec 2026 SAST"}
+{"seq":462,"up":138.219992,"time":"2026-12-11T16:56:10.219Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 12:25 MTC"}
+{"seq":463,"up":138.219997,"time":"2026-12-11T16:56:10.219Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 17:35 LMST"}
+{"seq":464,"up":138.220121,"time":"2026-12-11T16:56:10.220Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061 focused"}
+{"seq":465,"up":138.220262,"time":"2026-12-11T16:56:10.220Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061 focused"}
+{"seq":466,"up":138.220399,"time":"2026-12-11T16:56:10.220Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,1061 focused"}
+{"seq":467,"up":141.342920,"time":"2026-12-11T16:56:13.342Z","level":"info","from":"files","process":25,"text":"files: closing"}
+{"seq":468,"up":141.343096,"time":"2026-12-11T16:56:13.343Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): files ended: Ok(Exited(0))."}
+{"seq":469,"up":143.032755,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu open, 9 apps."}
+{"seq":470,"up":143.032774,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu about at 161,711"}
+{"seq":471,"up":143.032785,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu calculator at 161,741"}
+{"seq":472,"up":143.032796,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu files at 161,771"}
+{"seq":473,"up":143.032807,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu notepad at 161,801"}
+{"seq":474,"up":143.032818,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu paint at 161,831"}
+{"seq":475,"up":143.032829,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu permissions at 161,861"}
+{"seq":476,"up":143.032839,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu snake at 161,891"}
+{"seq":477,"up":143.032848,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu terminal at 161,921"}
+{"seq":478,"up":143.032859,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu welcome at 161,951"}
+{"seq":479,"up":143.032872,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Restart at 161,991"}
+{"seq":480,"up":143.032883,"time":"2026-12-11T16:56:15.032Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Shut down at 161,1021"}
+{"seq":481,"up":143.734702,"time":"2026-12-11T16:56:15.734Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu closed."}
+{"seq":482,"up":143.734909,"time":"2026-12-11T16:56:15.734Z","level":"info","from":"desktop","process":22,"text":"desktop: asking: Shut down?"}
+{"seq":483,"up":143.735172,"time":"2026-12-11T16:56:15.735Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,1061 focused"}
+{"seq":484,"up":143.735308,"time":"2026-12-11T16:56:15.735Z","level":"info","from":"desktop","process":22,"text":"desktop: question button at 328,117"}
+{"seq":485,"up":143.735447,"time":"2026-12-11T16:56:15.735Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,1061 focused"}
+{"seq":486,"up":143.735709,"time":"2026-12-11T16:56:15.735Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,1061 focused"}
+{"seq":487,"up":145.058483,"time":"2026-12-11T16:56:17.058Z","level":"info","from":"desktop","process":22,"text":"desktop: shut down confirmed"}
+{"seq":488,"up":145.058543,"time":"2026-12-11T16:56:17.058Z","level":"info","from":"desktop","process":22,"text":"desktop: shutting down."}
+{"seq":489,"up":145.058562,"time":"2026-12-11T16:56:17.058Z","level":"info","from":"users","process":8,"text":"users: chris asked to turn the computer off; saving every volume."}

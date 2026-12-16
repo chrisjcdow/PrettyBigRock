@@ -1,0 +1,292 @@
+{"format":"pbr-log","version":1,"start":10,"kernel":"2.0.0-alpha.2","time":"2026-12-12T09:48:43.000Z"}
+{"seq":0,"up":0.061935,"time":"2026-12-12T09:48:43.061Z","level":"info","from":"kernel","process":0,"text":"Hello from PrettyBigRock!"}
+{"seq":1,"up":0.062140,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"PrettyBigRock 2 kernel 0.0.0 (milestone M3) on x86-64, started by UEFI."}
+{"seq":2,"up":0.062143,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":""}
+{"seq":3,"up":0.062365,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"Processor:     GenuineIntel, xAPIC, clock: TSC (calibrated by the HPET), XSAVE"}
+{"seq":4,"up":0.062466,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"Microcode:     0x28, updated to 0x2f"}
+{"seq":5,"up":0.062585,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"Meltdown:      separate page tables (KPTI)"}
+{"seq":6,"up":0.062713,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"MDS:           buffers cleared on return (VERW)"}
+{"seq":7,"up":0.062831,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"L1TF:          not-present entries are empty"}
+{"seq":8,"up":0.062918,"time":"2026-12-12T09:48:43.062Z","level":"info","from":"kernel","process":0,"text":"Cores:         4 found, 4 running"}
+{"seq":9,"up":0.063034,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Memory:        16289 MiB free of 16305 MiB"}
+{"seq":10,"up":0.063136,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Kernel:        744 KiB at 0xcbb23000"}
+{"seq":11,"up":0.063233,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Screens:       1 (1024x768, 32-bit)"}
+{"seq":12,"up":0.063380,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Hardware info: ACPI yes, device tree no, SMBIOS yes"}
+{"seq":13,"up":0.063455,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Command line:  \"log=debug\""}
+{"seq":14,"up":0.063635,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Started from:  partition 54ad47a7-3278-449d-b865-ebc4d9112ce1"}
+{"seq":15,"up":0.063691,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Random:        jitter"}
+{"seq":16,"up":0.063795,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":"Time:          2026-12-12 09:48:43 UTC"}
+{"seq":17,"up":0.063795,"time":"2026-12-12T09:48:43.063Z","level":"info","from":"kernel","process":0,"text":""}
+{"seq":18,"up":0.184360,"time":"2026-12-12T09:48:43.184Z","level":"info","from":"kernel","process":0,"text":"Start-up report complete. The root program \"root\" (process 1) is running."}
+{"seq":19,"up":0.293114,"time":"2026-12-12T09:48:43.293Z","level":"info","from":"root","process":1,"text":"The root program is running, with 70 files in the start-up archive."}
+{"seq":20,"up":0.298719,"time":"2026-12-12T09:48:43.298Z","level":"info","from":"acpi","process":2,"text":"acpi: switched into ACPI mode."}
+{"seq":21,"up":0.301974,"time":"2026-12-12T09:48:43.301Z","level":"info","from":"acpi","process":2,"text":"acpi: 4 tables, 1820 objects, 126 of 133 devices present (33 with IDs), the power button watched."}
+{"seq":22,"up":0.302710,"time":"2026-12-12T09:48:43.302Z","level":"info","from":"display","process":6,"text":"display: running."}
+{"seq":23,"up":0.404253,"time":"2026-12-12T09:48:43.404Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 14 drivers known."}
+{"seq":24,"up":0.404500,"time":"2026-12-12T09:48:43.404Z","level":"info","from":"devmgr","process":3,"text":"devmgr: machine: ACPI root 0xdbfbf000, 24 interrupts, 1 framebuffers."}
+{"seq":25,"up":0.405404,"time":"2026-12-12T09:48:43.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:02.0: BadBar(4)"}
+{"seq":26,"up":0.405538,"time":"2026-12-12T09:48:43.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(0)"}
+{"seq":27,"up":0.405672,"time":"2026-12-12T09:48:43.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(1)"}
+{"seq":28,"up":0.405808,"time":"2026-12-12T09:48:43.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(2)"}
+{"seq":29,"up":0.405926,"time":"2026-12-12T09:48:43.405Z","level":"info","from":"input","process":5,"text":"input: layouts: gb, us, us-intl."}
+{"seq":30,"up":0.406062,"time":"2026-12-12T09:48:43.406Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(3)"}
+{"seq":31,"up":0.409947,"time":"2026-12-12T09:48:43.409Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(4)"}
+{"seq":32,"up":0.417801,"time":"2026-12-12T09:48:43.417Z","level":"info","from":"storage","process":4,"text":"storage: the machine started from partition 54AD47A7-3278-449D-B865-EBC4D9112CE1."}
+{"seq":33,"up":0.421604,"time":"2026-12-12T09:48:43.421Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.3: BadBar(4)"}
+{"seq":34,"up":0.425365,"time":"2026-12-12T09:48:43.425Z","level":"info","from":"users","process":8,"text":"users: looking for the system volume."}
+{"seq":35,"up":0.429314,"time":"2026-12-12T09:48:43.429Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:02.0 8086:0102 (class 0300): no driver."}
+{"seq":36,"up":0.433179,"time":"2026-12-12T09:48:43.433Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:16.0 8086:1c3a (class 0780): no driver."}
+{"seq":37,"up":0.437022,"time":"2026-12-12T09:48:43.437Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1a.0 8086:1c2d (class 0c03): ehci."}
+{"seq":38,"up":0.455612,"time":"2026-12-12T09:48:43.455Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1a.0 8086:1c2d (class 0c03): taken from the firmware."}
+{"seq":39,"up":0.459558,"time":"2026-12-12T09:48:43.459Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1b.0 8086:1c20 (class 0403): no driver."}
+{"seq":40,"up":0.463491,"time":"2026-12-12T09:48:43.463Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1d.0 8086:1c26 (class 0c03): ehci."}
+{"seq":41,"up":0.482706,"time":"2026-12-12T09:48:43.482Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1d.0 8086:1c26 (class 0c03): taken from the firmware."}
+{"seq":42,"up":0.486570,"time":"2026-12-12T09:48:43.486Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1f.2 8086:1c02 (class 0106): ahci."}
+{"seq":43,"up":0.490527,"time":"2026-12-12T09:48:43.490Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.3 8086:1c22 (class 0c05): no driver."}
+{"seq":44,"up":0.494408,"time":"2026-12-12T09:48:43.494Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 02:00.0 10ec:8168 (class 0200): rtl8168."}
+{"seq":45,"up":0.502319,"time":"2026-12-12T09:48:43.502Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 4 devices switched off; what an earlier device manager left is released."}
+{"seq":46,"up":0.506744,"time":"2026-12-12T09:48:43.506Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1a.0: INTA is line 16 (level, active low)."}
+{"seq":47,"up":0.510933,"time":"2026-12-12T09:48:43.510Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1d.0: INTA is line 23 (level, active low)."}
+{"seq":48,"up":0.516330,"time":"2026-12-12T09:48:43.516Z","level":"info","from":"ahci@00:1f.2","process":11,"text":"ahci: 0 disks, interrupts."}
+{"seq":49,"up":0.520336,"time":"2026-12-12T09:48:43.520Z","level":"info","from":"devmgr","process":3,"text":"devmgr: uar2 (\\_SB.PCI0.LPCB.UAR2, PNP0501): serial16550."}
+{"seq":50,"up":0.528281,"time":"2026-12-12T09:48:43.528Z","level":"warning","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: declining the card: XID 0xfcf isn't an RTL8168E, the only one tested"}
+{"seq":51,"up":0.532340,"time":"2026-12-12T09:48:43.532Z","level":"info","from":"devmgr","process":3,"text":"devmgr: framebuffer (1024x768): framebuffer."}
+{"seq":52,"up":0.536412,"time":"2026-12-12T09:48:43.536Z","level":"info","from":"ehci@00:1a.0","process":9,"text":"ehci: 2 ports, a wired line."}
+{"seq":53,"up":0.540362,"time":"2026-12-12T09:48:43.540Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: 2 ports, a wired line."}
+{"seq":54,"up":0.544379,"time":"2026-12-12T09:48:43.544Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ahci is running (20 ms after it started)."}
+{"seq":55,"up":0.548303,"time":"2026-12-12T09:48:43.548Z","level":"info","from":"devmgr","process":3,"text":"devmgr: ready."}
+{"seq":56,"up":0.552665,"time":"2026-12-12T09:48:43.552Z","level":"info","from":"framebuffer@fb0","process":14,"text":"framebuffer: 1024x768, 4 bytes a pixel, 4096 bytes a row."}
+{"seq":57,"up":0.557180,"time":"2026-12-12T09:48:43.557Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: serial16550 is running (24 ms after it started)."}
+{"seq":58,"up":0.566342,"time":"2026-12-12T09:48:43.566Z","level":"warning","from":"devmgr","process":3,"text":"devmgr: rtl8168 declined pci 0000:02:00.0: XID 0xfcf isn't an RTL8168E, the only one tested"}
+{"seq":59,"up":0.571008,"time":"2026-12-12T09:48:43.571Z","level":"info","from":"storage","process":4,"text":"storage: serving 0 volumes."}
+{"seq":60,"up":0.575458,"time":"2026-12-12T09:48:43.575Z","level":"info","from":"display","process":6,"text":"display: the seat is ours."}
+{"seq":61,"up":0.580053,"time":"2026-12-12T09:48:43.580Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ehci is running (55 ms after it started)."}
+{"seq":62,"up":0.584722,"time":"2026-12-12T09:48:43.584Z","level":"warning","from":"devmgr","process":3,"text":"devmgr: rtl8168 ended: Exited(0)."}
+{"seq":63,"up":0.589373,"time":"2026-12-12T09:48:43.589Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ehci is running (69 ms after it started)."}
+{"seq":64,"up":0.594034,"time":"2026-12-12T09:48:43.594Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: framebuffer is running (57 ms after it started)."}
+{"seq":65,"up":0.598712,"time":"2026-12-12T09:48:43.598Z","level":"info","from":"devmgr","process":3,"text":"devmgr: rtl8168 made safe in 14 ms."}
+{"seq":66,"up":0.603416,"time":"2026-12-12T09:48:43.603Z","level":"info","from":"users","process":8,"text":"users: waiting for the disk the machine started from."}
+{"seq":67,"up":1.016979,"time":"2026-12-12T09:48:44.016Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.3:0: 3151:3020 class 03:01:01 \"Wireless Device\" (Full, serial b120300001)."}
+{"seq":68,"up":1.027054,"time":"2026-12-12T09:48:44.027Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.3:1: 3151:3020 class 03:01:02 \"Wireless Device\" (Full, serial b120300001)."}
+{"seq":69,"up":1.032468,"time":"2026-12-12T09:48:44.032Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.3:0 (usb 3151:3020): usb-hid."}
+{"seq":70,"up":1.037914,"time":"2026-12-12T09:48:44.037Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.3:1 (usb 3151:3020): usb-hid."}
+{"seq":71,"up":1.054550,"time":"2026-12-12T09:48:44.054Z","level":"info","from":"usb-hid@3151:3020","process":15,"text":"usb-hid: Keyboard \"Wireless Device\""}
+{"seq":72,"up":1.059707,"time":"2026-12-12T09:48:44.059Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-hid is running (22 ms after it started)."}
+{"seq":73,"up":1.070016,"time":"2026-12-12T09:48:44.070Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.4:0: 058f:6387 class 08:06:50 \"Mass Storage\" (High, serial 2FFA6D3C)."}
+{"seq":74,"up":1.075155,"time":"2026-12-12T09:48:44.075Z","level":"info","from":"input","process":5,"text":"input: using Wireless Device."}
+{"seq":75,"up":1.080568,"time":"2026-12-12T09:48:44.080Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.4:0 (usb 058f:6387): usb-storage."}
+{"seq":76,"up":1.085827,"time":"2026-12-12T09:48:44.085Z","level":"info","from":"usb-hid@3151:3020","process":16,"text":"usb-hid: Mouse \"Wireless Device\""}
+{"seq":77,"up":1.091155,"time":"2026-12-12T09:48:44.091Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-hid is running (47 ms after it started)."}
+{"seq":78,"up":1.096472,"time":"2026-12-12T09:48:44.096Z","level":"info","from":"input","process":5,"text":"input: using Wireless Device."}
+{"seq":79,"up":1.300475,"time":"2026-12-12T09:48:44.300Z","level":"info","from":"usb-storage@058f:6387","process":17,"text":"usb-storage: \"Generic Flash Disk\", 8257536 sectors, removable, read-write"}
+{"seq":80,"up":1.306046,"time":"2026-12-12T09:48:44.306Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-storage is running (220 ms after it started)."}
+{"seq":81,"up":1.576412,"time":"2026-12-12T09:48:44.576Z","level":"info","from":"display","process":6,"text":"display: using display 6."}
+{"seq":82,"up":5.981625,"time":"2026-12-12T09:48:48.981Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 is the one the machine started from."}
+{"seq":83,"up":5.981632,"time":"2026-12-12T09:48:48.981Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 (usb-storage, 4032 MiB, Gpt, Writable): 4 volumes."}
+{"seq":84,"up":5.981640,"time":"2026-12-12T09:48:48.981Z","level":"info","from":"storage","process":4,"text":"storage: volume 1: disk 65538 partition 1, 65536 KiB, Other \"\"."}
+{"seq":85,"up":5.981646,"time":"2026-12-12T09:48:48.981Z","level":"info","from":"storage","process":4,"text":"storage: volume 2: disk 65538 partition 2, 98304 KiB, Fat32 \"PBR BOOT\"."}
+{"seq":86,"up":5.981651,"time":"2026-12-12T09:48:48.981Z","level":"info","from":"storage","process":4,"text":"storage: volume 3: disk 65538 partition 3, 262144 KiB, RockFs \"Files\"."}
+{"seq":87,"up":5.981657,"time":"2026-12-12T09:48:48.981Z","level":"info","from":"storage","process":4,"text":"storage: volume 4: disk 65538 partition 4, 65536 KiB, Fat32 \"PBR LOGS\"."}
+{"seq":88,"up":6.007665,"time":"2026-12-12T09:48:49.007Z","level":"info","from":"storage","process":4,"text":"storage: volume 2 is ready: Fat32 \"PBR BOOT\"."}
+{"seq":89,"up":6.019222,"time":"2026-12-12T09:48:49.019Z","level":"info","from":"storage","process":4,"text":"storage: volume 4 is ready: Fat32 \"PBR LOGS\"."}
+{"seq":90,"up":6.019242,"time":"2026-12-12T09:48:49.019Z","level":"info","from":"storage","process":4,"text":"storage: volume 3 is ready: RockFs \"Files\"."}
+{"seq":91,"up":6.037145,"time":"2026-12-12T09:48:49.037Z","level":"info","from":"users","process":8,"text":"users: the system volume is \"Files\", with 1 users, on the disk the machine started from."}
+{"seq":92,"up":6.037159,"time":"2026-12-12T09:48:49.037Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 holds the system volume (Writable)."}
+{"seq":93,"up":6.064069,"time":"2026-12-12T09:48:49.064Z","level":"info","from":"users","process":8,"text":"users: keeping this start's log in System/logs/start-0010.jsonl."}
+{"seq":94,"up":6.081665,"time":"2026-12-12T09:48:49.081Z","level":"info","from":"users","process":8,"text":"users: copying this start's log to PBR LOGS as well."}
+{"seq":95,"up":6.081804,"time":"2026-12-12T09:48:49.081Z","level":"info","from":"users","process":8,"text":"users: /Volumes has PBR BOOT, Files, PBR LOGS."}
+{"seq":96,"up":6.081868,"time":"2026-12-12T09:48:49.081Z","level":"info","from":"users","process":8,"text":"users: the power button turns the computer off."}
+{"seq":97,"up":6.085787,"time":"2026-12-12T09:48:49.085Z","level":"info","from":"users","process":8,"text":"users: chris (administrator) is logged in, with 3 entries and the display."}
+{"seq":98,"up":6.194522,"time":"2026-12-12T09:48:49.194Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): the session holds 3 entries and the display."}
+{"seq":99,"up":6.203602,"time":"2026-12-12T09:48:49.203Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started desktop as app 1, holding 1 entries and windows."}
+{"seq":100,"up":6.209684,"time":"2026-12-12T09:48:49.209Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started picker as app 2 (trusted), holding 3 entries and windows."}
+{"seq":101,"up":6.209856,"time":"2026-12-12T09:48:49.209Z","level":"info","from":"desktop","process":22,"text":"desktop: screen 1 is \"Firmware\"."}
+{"seq":102,"up":6.210586,"time":"2026-12-12T09:48:49.210Z","level":"info","from":"picker","process":23,"text":"picker: ready."}
+{"seq":103,"up":6.213326,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon about \"About PrettyBigRock\" about at 58,54"}
+{"seq":104,"up":6.213333,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon calculator \"Calculator\" calculator at 58,136"}
+{"seq":105,"up":6.213338,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon files \"Files\" files at 58,218"}
+{"seq":106,"up":6.213343,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon notepad \"Notepad\" notepad at 58,300"}
+{"seq":107,"up":6.213349,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon paint \"Rock Art\" paint at 58,382"}
+{"seq":108,"up":6.213354,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon permissions \"Permissions\" about at 58,464"}
+{"seq":109,"up":6.213360,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon snake \"Boomslang\" snake at 58,546"}
+{"seq":110,"up":6.213366,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon terminal \"Terminal\" terminal at 58,628"}
+{"seq":111,"up":6.213371,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: icon welcome \"Welcome\" about at 148,54"}
+{"seq":112,"up":6.213393,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:48 12 Dec 2026 SAST"}
+{"seq":113,"up":6.213399,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:50 MTC"}
+{"seq":114,"up":6.213403,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:00 LMST"}
+{"seq":115,"up":6.213458,"time":"2026-12-12T09:48:49.213Z","level":"info","from":"desktop","process":22,"text":"desktop: ready, 9 apps, 1 screens."}
+{"seq":116,"up":8.264754,"time":"2026-12-12T09:48:51.264Z","level":"info","from":"desktop","process":22,"text":"desktop: launching screenshot."}
+{"seq":117,"up":8.266336,"time":"2026-12-12T09:48:51.266Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started screenshot as app 3, holding 1 entries and windows."}
+{"seq":118,"up":8.266358,"time":"2026-12-12T09:48:51.266Z","level":"info","from":"desktop","process":22,"text":"desktop: launched screenshot as app 3."}
+{"seq":119,"up":8.270003,"time":"2026-12-12T09:48:51.270Z","level":"info","from":"display","process":6,"text":"display: captured 1024x768 for client 3"}
+{"seq":120,"up":9.672032,"time":"2026-12-12T09:48:52.672Z","level":"info","from":"screenshot","process":24,"text":"screenshot: saved /Home/Pictures/Screenshot 2026-12-12 11.48.51.png (1024x768, 560161 bytes)"}
+{"seq":121,"up":9.672580,"time":"2026-12-12T09:48:52.672Z","level":"info","from":"screenshot","process":24,"text":"screenshot: note Screenshot saved to Pictures"}
+{"seq":122,"up":9.672877,"time":"2026-12-12T09:48:52.672Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Screenshot\" at 228,749 focused"}
+{"seq":123,"up":9.673008,"time":"2026-12-12T09:48:52.673Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Screenshot\" at 228,749 focused"}
+{"seq":124,"up":12.122352,"time":"2026-12-12T09:48:55.122Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started paint as app 4, holding 2 entries and windows."}
+{"seq":125,"up":12.122381,"time":"2026-12-12T09:48:55.122Z","level":"info","from":"screenshot","process":24,"text":"screenshot: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png with paint"}
+{"seq":126,"up":12.122393,"time":"2026-12-12T09:48:55.122Z","level":"info","from":"screenshot","process":24,"text":"screenshot: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png"}
+{"seq":127,"up":12.122544,"time":"2026-12-12T09:48:55.122Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): screenshot ended: Ok(Exited(0))."}
+{"seq":128,"up":12.122925,"time":"2026-12-12T09:48:55.122Z","level":"info","from":"paint","process":25,"text":"paint: open."}
+{"seq":129,"up":12.123419,"time":"2026-12-12T09:48:55.123Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 228,749 focused"}
+{"seq":130,"up":12.123583,"time":"2026-12-12T09:48:55.123Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 228,749 focused"}
+{"seq":131,"up":12.123733,"time":"2026-12-12T09:48:55.123Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 228,749 focused"}
+{"seq":132,"up":12.166588,"time":"2026-12-12T09:48:55.166Z","level":"info","from":"paint","process":25,"text":"paint: colour 0 size 1"}
+{"seq":133,"up":12.166597,"time":"2026-12-12T09:48:55.166Z","level":"info","from":"paint","process":25,"text":"paint: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png"}
+{"seq":134,"up":12.166752,"time":"2026-12-12T09:48:55.166Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 228,749 focused"}
+{"seq":135,"up":17.214192,"time":"2026-12-12T09:49:00.214Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:49 12 Dec 2026 SAST"}
+{"seq":136,"up":17.214210,"time":"2026-12-12T09:49:00.214Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:50 MTC"}
+{"seq":137,"up":17.214215,"time":"2026-12-12T09:49:00.214Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:00 LMST"}
+{"seq":138,"up":18.282900,"time":"2026-12-12T09:49:01.282Z","level":"info","from":"paint","process":25,"text":"paint: closing"}
+{"seq":139,"up":18.283203,"time":"2026-12-12T09:49:01.283Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): paint ended: Ok(Exited(0))."}
+{"seq":140,"up":21.180550,"time":"2026-12-12T09:49:04.180Z","level":"info","from":"desktop","process":22,"text":"desktop: launching files."}
+{"seq":141,"up":21.182540,"time":"2026-12-12T09:49:04.182Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started files as app 5 (trusted), holding 3 entries and windows."}
+{"seq":142,"up":21.182562,"time":"2026-12-12T09:49:04.182Z","level":"info","from":"desktop","process":22,"text":"desktop: launched files as app 5."}
+{"seq":143,"up":21.186405,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"files","process":26,"text":"files: open."}
+{"seq":144,"up":21.186411,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"files","process":26,"text":"files: folder /Home (6 items)"}
+{"seq":145,"up":21.186510,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:49 12 Dec 2026 SAST"}
+{"seq":146,"up":21.186517,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:51 MTC"}
+{"seq":147,"up":21.186521,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:00 LMST"}
+{"seq":148,"up":21.186727,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home\" at 228,749 focused"}
+{"seq":149,"up":21.186845,"time":"2026-12-12T09:49:04.186Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home\" at 228,749 focused"}
+{"seq":150,"up":22.744995,"time":"2026-12-12T09:49:05.744Z","level":"info","from":"files","process":26,"text":"files: folder /Volumes/PBR LOGS (10 items)"}
+{"seq":151,"up":22.745145,"time":"2026-12-12T09:49:05.745Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,749 focused"}
+{"seq":152,"up":23.383358,"time":"2026-12-12T09:49:06.383Z","level":"info","from":"files","process":26,"text":"files: folder /Volumes/Files (2 items)"}
+{"seq":153,"up":23.383500,"time":"2026-12-12T09:49:06.383Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/Files\" at 228,749 focused"}
+{"seq":154,"up":24.900638,"time":"2026-12-12T09:49:07.900Z","level":"info","from":"files","process":26,"text":"files: folder /Volumes/PBR LOGS (10 items)"}
+{"seq":155,"up":24.900780,"time":"2026-12-12T09:49:07.900Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,749 focused"}
+{"seq":156,"up":27.077354,"time":"2026-12-12T09:49:10.077Z","level":"info","from":"files","process":26,"text":"files: folder /Home/Pictures (1 items)"}
+{"seq":157,"up":27.077501,"time":"2026-12-12T09:49:10.077Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":158,"up":29.977152,"time":"2026-12-12T09:49:12.977Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":159,"up":34.214629,"time":"2026-12-12T09:49:17.214Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:49 12 Dec 2026 SAST"}
+{"seq":160,"up":34.214639,"time":"2026-12-12T09:49:17.214Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:51 MTC"}
+{"seq":161,"up":34.214655,"time":"2026-12-12T09:49:17.214Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:01 LMST"}
+{"seq":162,"up":35.368633,"time":"2026-12-12T09:49:18.368Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":163,"up":35.368801,"time":"2026-12-12T09:49:18.368Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":164,"up":36.506505,"time":"2026-12-12T09:49:19.506Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":165,"up":42.442322,"time":"2026-12-12T09:49:25.442Z","level":"info","from":"desktop","process":22,"text":"desktop: launching terminal."}
+{"seq":166,"up":42.445020,"time":"2026-12-12T09:49:25.445Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started terminal as app 6 (trusted), holding 3 entries and windows."}
+{"seq":167,"up":42.445043,"time":"2026-12-12T09:49:25.445Z","level":"info","from":"desktop","process":22,"text":"desktop: launched terminal as app 6."}
+{"seq":168,"up":42.447575,"time":"2026-12-12T09:49:25.447Z","level":"info","from":"terminal","process":27,"text":"terminal: open."}
+{"seq":169,"up":42.448009,"time":"2026-12-12T09:49:25.448Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":170,"up":42.448016,"time":"2026-12-12T09:49:25.448Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749 focused"}
+{"seq":171,"up":42.448186,"time":"2026-12-12T09:49:25.448Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":172,"up":42.448192,"time":"2026-12-12T09:49:25.448Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749 focused"}
+{"seq":173,"up":66.310273,"time":"2026-12-12T09:49:49.310Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":174,"up":66.310282,"time":"2026-12-12T09:49:49.310Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal — scrolled back: Page Down returns\" at 394,749 focused"}
+{"seq":175,"up":76.106296,"time":"2026-12-12T09:49:59.106Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":176,"up":76.106303,"time":"2026-12-12T09:49:59.106Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749 focused"}
+{"seq":177,"up":77.214874,"time":"2026-12-12T09:50:00.214Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:50 12 Dec 2026 SAST"}
+{"seq":178,"up":77.214890,"time":"2026-12-12T09:50:00.214Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:51 MTC"}
+{"seq":179,"up":77.214895,"time":"2026-12-12T09:50:00.214Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:01 LMST"}
+{"seq":180,"up":83.215900,"time":"2026-12-12T09:50:06.215Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:50 12 Dec 2026 SAST"}
+{"seq":181,"up":83.215917,"time":"2026-12-12T09:50:06.215Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:52 MTC"}
+{"seq":182,"up":83.215922,"time":"2026-12-12T09:50:06.215Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:01 LMST"}
+{"seq":183,"up":87.209810,"time":"2026-12-12T09:50:10.209Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":184,"up":87.209817,"time":"2026-12-12T09:50:10.209Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":185,"up":89.002345,"time":"2026-12-12T09:50:12.002Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started paint as app 7, holding 2 entries and windows."}
+{"seq":186,"up":89.002433,"time":"2026-12-12T09:50:12.002Z","level":"info","from":"files","process":26,"text":"files: opening /Home/Pictures/Screenshot 2026-12-12 11.48.51.png with paint"}
+{"seq":187,"up":89.002440,"time":"2026-12-12T09:50:12.002Z","level":"info","from":"files","process":26,"text":"files: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png with paint as app 7"}
+{"seq":188,"up":89.002850,"time":"2026-12-12T09:50:12.002Z","level":"info","from":"paint","process":28,"text":"paint: open."}
+{"seq":189,"up":89.003226,"time":"2026-12-12T09:50:12.003Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":190,"up":89.003233,"time":"2026-12-12T09:50:12.003Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":191,"up":89.003239,"time":"2026-12-12T09:50:12.003Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 560,749 focused"}
+{"seq":192,"up":89.003403,"time":"2026-12-12T09:50:12.003Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":193,"up":89.003410,"time":"2026-12-12T09:50:12.003Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":194,"up":89.003416,"time":"2026-12-12T09:50:12.003Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 560,749 focused"}
+{"seq":195,"up":89.047502,"time":"2026-12-12T09:50:12.047Z","level":"info","from":"paint","process":28,"text":"paint: colour 0 size 1"}
+{"seq":196,"up":89.047509,"time":"2026-12-12T09:50:12.047Z","level":"info","from":"paint","process":28,"text":"paint: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png"}
+{"seq":197,"up":89.047684,"time":"2026-12-12T09:50:12.047Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":198,"up":89.047692,"time":"2026-12-12T09:50:12.047Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":199,"up":89.047699,"time":"2026-12-12T09:50:12.047Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 560,749 focused"}
+{"seq":200,"up":89.094963,"time":"2026-12-12T09:50:12.094Z","level":"info","from":"paint","process":28,"text":"paint: colour 5 size 1"}
+{"seq":201,"up":91.277264,"time":"2026-12-12T09:50:14.277Z","level":"info","from":"paint","process":28,"text":"paint: closing"}
+{"seq":202,"up":91.277515,"time":"2026-12-12T09:50:14.277Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): paint ended: Ok(Exited(0))."}
+{"seq":203,"up":91.277960,"time":"2026-12-12T09:50:14.277Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":204,"up":91.277967,"time":"2026-12-12T09:50:14.277Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":205,"up":91.278113,"time":"2026-12-12T09:50:14.278Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":206,"up":91.278119,"time":"2026-12-12T09:50:14.278Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":207,"up":91.278252,"time":"2026-12-12T09:50:14.278Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":208,"up":91.278259,"time":"2026-12-12T09:50:14.278Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":209,"up":92.609580,"time":"2026-12-12T09:50:15.609Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): started paint as app 8, holding 2 entries and windows."}
+{"seq":210,"up":92.609659,"time":"2026-12-12T09:50:15.609Z","level":"info","from":"files","process":26,"text":"files: opening /Home/Pictures/Screenshot 2026-12-12 11.48.51.png with paint"}
+{"seq":211,"up":92.609666,"time":"2026-12-12T09:50:15.609Z","level":"info","from":"files","process":26,"text":"files: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png with paint as app 8"}
+{"seq":212,"up":92.610815,"time":"2026-12-12T09:50:15.610Z","level":"info","from":"paint","process":29,"text":"paint: open."}
+{"seq":213,"up":92.611209,"time":"2026-12-12T09:50:15.611Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":214,"up":92.611216,"time":"2026-12-12T09:50:15.611Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":215,"up":92.611222,"time":"2026-12-12T09:50:15.611Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 560,749 focused"}
+{"seq":216,"up":92.611447,"time":"2026-12-12T09:50:15.611Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":217,"up":92.611455,"time":"2026-12-12T09:50:15.611Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":218,"up":92.611461,"time":"2026-12-12T09:50:15.611Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Untitled\" at 560,749 focused"}
+{"seq":219,"up":92.655525,"time":"2026-12-12T09:50:15.655Z","level":"info","from":"paint","process":29,"text":"paint: colour 5 size 1"}
+{"seq":220,"up":92.655533,"time":"2026-12-12T09:50:15.655Z","level":"info","from":"paint","process":29,"text":"paint: opened /Home/Pictures/Screenshot 2026-12-12 11.48.51.png"}
+{"seq":221,"up":92.655708,"time":"2026-12-12T09:50:15.655Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":222,"up":92.655715,"time":"2026-12-12T09:50:15.655Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":223,"up":92.655721,"time":"2026-12-12T09:50:15.655Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 560,749 focused"}
+{"seq":224,"up":94.219727,"time":"2026-12-12T09:50:17.219Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":225,"up":94.219734,"time":"2026-12-12T09:50:17.219Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":226,"up":94.219741,"time":"2026-12-12T09:50:17.219Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 560,749 focused"}
+{"seq":227,"up":95.051040,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 11:50 12 Dec 2026 SAST"}
+{"seq":228,"up":95.051046,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock MTC 04:52 MTC"}
+{"seq":229,"up":95.051051,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"desktop","process":22,"text":"desktop: extra clock Jezero 10:02 LMST"}
+{"seq":230,"up":95.051055,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"picker","process":23,"text":"picker: app 8 asks to save."}
+{"seq":231,"up":95.051174,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":232,"up":95.051180,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":233,"up":95.051186,"time":"2026-12-12T09:50:18.051Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 560,749 focused"}
+{"seq":234,"up":95.054545,"time":"2026-12-12T09:50:18.054Z","level":"info","from":"picker","process":23,"text":"picker: open for app 8 (paint), times in Africa/Johannesburg."}
+{"seq":235,"up":95.054861,"time":"2026-12-12T09:50:18.054Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 219,749"}
+{"seq":236,"up":95.054868,"time":"2026-12-12T09:50:18.054Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 367,749"}
+{"seq":237,"up":95.054874,"time":"2026-12-12T09:50:18.054Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 515,749"}
+{"seq":238,"up":95.054881,"time":"2026-12-12T09:50:18.054Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"File picker — Rock Art wants to save the picture\" at 663,749 focused"}
+{"seq":239,"up":95.055051,"time":"2026-12-12T09:50:18.055Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 219,749"}
+{"seq":240,"up":95.055057,"time":"2026-12-12T09:50:18.055Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 367,749"}
+{"seq":241,"up":95.055064,"time":"2026-12-12T09:50:18.055Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 515,749"}
+{"seq":242,"up":95.055071,"time":"2026-12-12T09:50:18.055Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"File picker — Rock Art wants to save the picture\" at 663,749 focused"}
+{"seq":243,"up":98.985019,"time":"2026-12-12T09:50:21.985Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":244,"up":98.985026,"time":"2026-12-12T09:50:21.985Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":245,"up":98.985032,"time":"2026-12-12T09:50:21.985Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 560,749 focused"}
+{"seq":246,"up":98.985237,"time":"2026-12-12T09:50:21.985Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749"}
+{"seq":247,"up":98.985243,"time":"2026-12-12T09:50:21.985Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":248,"up":98.985250,"time":"2026-12-12T09:50:21.985Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Rock Art — Screenshot 2026-12-12 11.48.51.png\" at 560,749 focused"}
+{"seq":249,"up":99.002818,"time":"2026-12-12T09:50:22.002Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): paint was given /Volumes/PBR LOGS/Screenshot 2026-12-12 11.48.51.png (read and write), chosen in the picker."}
+{"seq":250,"up":99.002845,"time":"2026-12-12T09:50:22.002Z","level":"info","from":"picker","process":23,"text":"picker: app 8 (paint) was given /Volumes/PBR LOGS/Screenshot 2026-12-12 11.48.51.png."}
+{"seq":251,"up":99.609276,"time":"2026-12-12T09:50:22.609Z","level":"info","from":"paint","process":29,"text":"paint: saved /Volumes/PBR LOGS/Screenshot 2026-12-12 11.48.51.png (560161 bytes)"}
+{"seq":252,"up":100.848254,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"paint","process":29,"text":"paint: closing"}
+{"seq":253,"up":100.848557,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): paint ended: Ok(Exited(0))."}
+{"seq":254,"up":100.848718,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":255,"up":100.848725,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":256,"up":100.848860,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":257,"up":100.848866,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":258,"up":100.848995,"time":"2026-12-12T09:50:23.848Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Home/Pictures\" at 228,749 focused"}
+{"seq":259,"up":100.849002,"time":"2026-12-12T09:50:23.849Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":260,"up":102.339154,"time":"2026-12-12T09:50:25.339Z","level":"info","from":"files","process":26,"text":"files: folder /Volumes/PBR LOGS (11 items)"}
+{"seq":261,"up":102.339345,"time":"2026-12-12T09:50:25.339Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Files — /Volumes/PBR LOGS\" at 228,749 focused"}
+{"seq":262,"up":102.339352,"time":"2026-12-12T09:50:25.339Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 394,749"}
+{"seq":263,"up":104.409883,"time":"2026-12-12T09:50:27.409Z","level":"info","from":"files","process":26,"text":"files: closing"}
+{"seq":264,"up":104.410048,"time":"2026-12-12T09:50:27.410Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): files ended: Ok(Exited(0))."}
+{"seq":265,"up":104.410259,"time":"2026-12-12T09:50:27.410Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 228,749 focused"}
+{"seq":266,"up":104.410378,"time":"2026-12-12T09:50:27.410Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 228,749 focused"}
+{"seq":267,"up":104.410496,"time":"2026-12-12T09:50:27.410Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Terminal\" at 228,749 focused"}
+{"seq":268,"up":106.891593,"time":"2026-12-12T09:50:29.891Z","level":"info","from":"terminal","process":27,"text":"terminal: closing"}
+{"seq":269,"up":106.891835,"time":"2026-12-12T09:50:29.891Z","level":"info","from":"sandbox","process":21,"text":"sandbox (chris): terminal ended: Ok(Exited(0))."}
+{"seq":270,"up":108.321455,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu open, 9 apps."}
+{"seq":271,"up":108.321475,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu about at 161,399"}
+{"seq":272,"up":108.321487,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu calculator at 161,429"}
+{"seq":273,"up":108.321497,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu files at 161,459"}
+{"seq":274,"up":108.321508,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu notepad at 161,489"}
+{"seq":275,"up":108.321519,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu paint at 161,519"}
+{"seq":276,"up":108.321528,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu permissions at 161,549"}
+{"seq":277,"up":108.321539,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu snake at 161,579"}
+{"seq":278,"up":108.321550,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu terminal at 161,609"}
+{"seq":279,"up":108.321561,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu welcome at 161,639"}
+{"seq":280,"up":108.321573,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Restart at 161,679"}
+{"seq":281,"up":108.321584,"time":"2026-12-12T09:50:31.321Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Shut down at 161,709"}
+{"seq":282,"up":109.025419,"time":"2026-12-12T09:50:32.025Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu closed."}
+{"seq":283,"up":109.025583,"time":"2026-12-12T09:50:32.025Z","level":"info","from":"desktop","process":22,"text":"desktop: asking: Shut down?"}
+{"seq":284,"up":109.025818,"time":"2026-12-12T09:50:32.025Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,749 focused"}
+{"seq":285,"up":109.025956,"time":"2026-12-12T09:50:32.025Z","level":"info","from":"desktop","process":22,"text":"desktop: question button at 328,117"}
+{"seq":286,"up":109.026075,"time":"2026-12-12T09:50:32.026Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,749 focused"}
+{"seq":287,"up":109.026320,"time":"2026-12-12T09:50:32.026Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,749 focused"}
+{"seq":288,"up":110.369233,"time":"2026-12-12T09:50:33.369Z","level":"info","from":"desktop","process":22,"text":"desktop: shut down confirmed"}
+{"seq":289,"up":110.369293,"time":"2026-12-12T09:50:33.369Z","level":"info","from":"desktop","process":22,"text":"desktop: shutting down."}
+{"seq":290,"up":110.369309,"time":"2026-12-12T09:50:33.369Z","level":"info","from":"users","process":8,"text":"users: chris asked to turn the computer off; saving every volume."}

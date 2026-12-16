@@ -1,0 +1,140 @@
+{"format":"pbr-log","version":1,"start":6,"kernel":"2.0.0-alpha.2","time":"2026-12-16T06:23:19.000Z"}
+{"seq":0,"up":0.061935,"time":"2026-12-16T06:23:19.061Z","level":"info","from":"kernel","process":0,"text":"Hello from PrettyBigRock!"}
+{"seq":1,"up":0.062141,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"PrettyBigRock 2 kernel 0.0.0 (milestone M3) on x86-64, started by UEFI."}
+{"seq":2,"up":0.062143,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":""}
+{"seq":3,"up":0.062366,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"Processor:     GenuineIntel, xAPIC, clock: TSC (calibrated by the HPET), XSAVE"}
+{"seq":4,"up":0.062468,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"Microcode:     0x28, updated to 0x2f"}
+{"seq":5,"up":0.062587,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"Meltdown:      separate page tables (KPTI)"}
+{"seq":6,"up":0.062715,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"MDS:           buffers cleared on return (VERW)"}
+{"seq":7,"up":0.062832,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"L1TF:          not-present entries are empty"}
+{"seq":8,"up":0.062919,"time":"2026-12-16T06:23:19.062Z","level":"info","from":"kernel","process":0,"text":"Cores:         4 found, 4 running"}
+{"seq":9,"up":0.063036,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Memory:        16289 MiB free of 16305 MiB"}
+{"seq":10,"up":0.063137,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Kernel:        744 KiB at 0xcc209000"}
+{"seq":11,"up":0.063234,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Screens:       1 (1024x768, 32-bit)"}
+{"seq":12,"up":0.063381,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Hardware info: ACPI yes, device tree no, SMBIOS yes"}
+{"seq":13,"up":0.063457,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Command line:  \"log=debug\""}
+{"seq":14,"up":0.063636,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Started from:  partition 54ad47a7-3278-449d-b865-ebc4d9112ce1"}
+{"seq":15,"up":0.063692,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Random:        jitter"}
+{"seq":16,"up":0.063796,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":"Time:          2026-12-16 06:23:19 UTC"}
+{"seq":17,"up":0.063797,"time":"2026-12-16T06:23:19.063Z","level":"info","from":"kernel","process":0,"text":""}
+{"seq":18,"up":0.184390,"time":"2026-12-16T06:23:19.184Z","level":"info","from":"kernel","process":0,"text":"Start-up report complete. The root program \"root\" (process 1) is running."}
+{"seq":19,"up":0.293154,"time":"2026-12-16T06:23:19.293Z","level":"info","from":"root","process":1,"text":"The root program is running, with 70 files in the start-up archive."}
+{"seq":20,"up":0.296344,"time":"2026-12-16T06:23:19.296Z","level":"info","from":"display","process":6,"text":"display: running."}
+{"seq":21,"up":0.299071,"time":"2026-12-16T06:23:19.299Z","level":"info","from":"acpi","process":2,"text":"acpi: switched into ACPI mode."}
+{"seq":22,"up":0.302338,"time":"2026-12-16T06:23:19.302Z","level":"info","from":"acpi","process":2,"text":"acpi: 4 tables, 1820 objects, 126 of 133 devices present (33 with IDs), the power button watched."}
+{"seq":23,"up":0.403945,"time":"2026-12-16T06:23:19.403Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 14 drivers known."}
+{"seq":24,"up":0.404196,"time":"2026-12-16T06:23:19.404Z","level":"info","from":"devmgr","process":3,"text":"devmgr: machine: ACPI root 0xdbfbf000, 24 interrupts, 1 framebuffers."}
+{"seq":25,"up":0.405068,"time":"2026-12-16T06:23:19.405Z","level":"info","from":"input","process":5,"text":"input: layouts: gb, us, us-intl."}
+{"seq":26,"up":0.405194,"time":"2026-12-16T06:23:19.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:02.0: BadBar(4)"}
+{"seq":27,"up":0.405324,"time":"2026-12-16T06:23:19.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(0)"}
+{"seq":28,"up":0.405453,"time":"2026-12-16T06:23:19.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(1)"}
+{"seq":29,"up":0.405581,"time":"2026-12-16T06:23:19.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(2)"}
+{"seq":30,"up":0.405713,"time":"2026-12-16T06:23:19.405Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(3)"}
+{"seq":31,"up":0.409578,"time":"2026-12-16T06:23:19.409Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.2: BadBar(4)"}
+{"seq":32,"up":0.417219,"time":"2026-12-16T06:23:19.417Z","level":"info","from":"storage","process":4,"text":"storage: the machine started from partition 54AD47A7-3278-449D-B865-EBC4D9112CE1."}
+{"seq":33,"up":0.420987,"time":"2026-12-16T06:23:19.420Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.3: BadBar(4)"}
+{"seq":34,"up":0.424705,"time":"2026-12-16T06:23:19.424Z","level":"info","from":"users","process":8,"text":"users: looking for the system volume."}
+{"seq":35,"up":0.428623,"time":"2026-12-16T06:23:19.428Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:02.0 8086:0102 (class 0300): no driver."}
+{"seq":36,"up":0.432457,"time":"2026-12-16T06:23:19.432Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:16.0 8086:1c3a (class 0780): no driver."}
+{"seq":37,"up":0.436271,"time":"2026-12-16T06:23:19.436Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1a.0 8086:1c2d (class 0c03): ehci."}
+{"seq":38,"up":0.454917,"time":"2026-12-16T06:23:19.454Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1a.0 8086:1c2d (class 0c03): taken from the firmware."}
+{"seq":39,"up":0.458835,"time":"2026-12-16T06:23:19.458Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1b.0 8086:1c20 (class 0403): no driver."}
+{"seq":40,"up":0.462738,"time":"2026-12-16T06:23:19.462Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1d.0 8086:1c26 (class 0c03): ehci."}
+{"seq":41,"up":0.482017,"time":"2026-12-16T06:23:19.482Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1d.0 8086:1c26 (class 0c03): taken from the firmware."}
+{"seq":42,"up":0.485846,"time":"2026-12-16T06:23:19.485Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 00:1f.2 8086:1c02 (class 0106): ahci."}
+{"seq":43,"up":0.489772,"time":"2026-12-16T06:23:19.489Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1f.3 8086:1c22 (class 0c05): no driver."}
+{"seq":44,"up":0.493618,"time":"2026-12-16T06:23:19.493Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 02:00.0 10ec:8168 (class 0200): rtl8168."}
+{"seq":45,"up":0.501462,"time":"2026-12-16T06:23:19.501Z","level":"info","from":"devmgr","process":3,"text":"devmgr: 4 devices switched off; what an earlier device manager left is released."}
+{"seq":46,"up":0.505856,"time":"2026-12-16T06:23:19.505Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1a.0: INTA is line 16 (level, active low)."}
+{"seq":47,"up":0.510009,"time":"2026-12-16T06:23:19.510Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: 00:1d.0: INTA is line 23 (level, active low)."}
+{"seq":48,"up":0.515472,"time":"2026-12-16T06:23:19.515Z","level":"info","from":"ahci@00:1f.2","process":11,"text":"ahci: 0 disks, interrupts."}
+{"seq":49,"up":0.519425,"time":"2026-12-16T06:23:19.519Z","level":"info","from":"devmgr","process":3,"text":"devmgr: uar2 (\\_SB.PCI0.LPCB.UAR2, PNP0501): serial16550."}
+{"seq":50,"up":0.523507,"time":"2026-12-16T06:23:19.523Z","level":"debug","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: XID 0x2c2, the chip is reset and set up"}
+{"seq":51,"up":0.527461,"time":"2026-12-16T06:23:19.527Z","level":"info","from":"ehci@00:1a.0","process":9,"text":"ehci: 2 ports, a wired line."}
+{"seq":52,"up":0.531401,"time":"2026-12-16T06:23:19.531Z","level":"info","from":"devmgr","process":3,"text":"devmgr: framebuffer (1024x768): framebuffer."}
+{"seq":53,"up":0.535334,"time":"2026-12-16T06:23:19.535Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: 2 ports, a wired line."}
+{"seq":54,"up":0.539112,"time":"2026-12-16T06:23:19.539Z","level":"info","from":"devmgr","process":3,"text":"devmgr: ready."}
+{"seq":55,"up":0.543091,"time":"2026-12-16T06:23:19.543Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ahci is running (21 ms after it started)."}
+{"seq":56,"up":0.547159,"time":"2026-12-16T06:23:19.547Z","level":"info","from":"framebuffer@fb0","process":14,"text":"framebuffer: 1024x768, 4 bytes a pixel, 4096 bytes a row."}
+{"seq":57,"up":0.551175,"time":"2026-12-16T06:23:19.551Z","level":"info","from":"display","process":6,"text":"display: the seat is ours."}
+{"seq":58,"up":0.555604,"time":"2026-12-16T06:23:19.555Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: serial16550 is running (24 ms after it started)."}
+{"seq":59,"up":0.560141,"time":"2026-12-16T06:23:19.560Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ehci is running (45 ms after it started)."}
+{"seq":60,"up":0.564606,"time":"2026-12-16T06:23:19.564Z","level":"info","from":"storage","process":4,"text":"storage: serving 0 volumes."}
+{"seq":61,"up":0.569441,"time":"2026-12-16T06:23:19.569Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: ehci is running (49 ms after it started)."}
+{"seq":62,"up":0.574223,"time":"2026-12-16T06:23:19.574Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: framebuffer is running (38 ms after it started)."}
+{"seq":63,"up":0.579005,"time":"2026-12-16T06:23:19.579Z","level":"info","from":"users","process":8,"text":"users: waiting for the disk the machine started from."}
+{"seq":64,"up":0.998264,"time":"2026-12-16T06:23:19.998Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.3:0: 3151:3020 class 03:01:01 \"Wireless Device\" (Full, serial b120300001)."}
+{"seq":65,"up":1.008151,"time":"2026-12-16T06:23:20.008Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.3:1: 3151:3020 class 03:01:02 \"Wireless Device\" (Full, serial b120300001)."}
+{"seq":66,"up":1.047816,"time":"2026-12-16T06:23:20.047Z","level":"info","from":"ehci@00:1d.0","process":10,"text":"ehci: usb 0000:00:1d.0-1.4:0: 058f:6387 class 08:06:50 \"Mass Storage\" (High, serial 2FFA6D3C)."}
+{"seq":67,"up":1.053162,"time":"2026-12-16T06:23:20.053Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.3:0 (usb 3151:3020): usb-hid."}
+{"seq":68,"up":1.058593,"time":"2026-12-16T06:23:20.058Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.3:1 (usb 3151:3020): usb-hid."}
+{"seq":69,"up":1.064034,"time":"2026-12-16T06:23:20.064Z","level":"info","from":"devmgr","process":3,"text":"devmgr: usb 0000:00:1d.0-1.4:0 (usb 058f:6387): usb-storage."}
+{"seq":70,"up":1.075135,"time":"2026-12-16T06:23:20.075Z","level":"info","from":"usb-hid@3151:3020","process":15,"text":"usb-hid: Keyboard \"Wireless Device\""}
+{"seq":71,"up":1.080544,"time":"2026-12-16T06:23:20.080Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-hid is running (22 ms after it started)."}
+{"seq":72,"up":1.085868,"time":"2026-12-16T06:23:20.085Z","level":"info","from":"input","process":5,"text":"input: using Wireless Device."}
+{"seq":73,"up":1.091091,"time":"2026-12-16T06:23:20.091Z","level":"info","from":"usb-hid@3151:3020","process":16,"text":"usb-hid: Mouse \"Wireless Device\""}
+{"seq":74,"up":1.096503,"time":"2026-12-16T06:23:20.096Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-hid is running (33 ms after it started)."}
+{"seq":75,"up":1.101783,"time":"2026-12-16T06:23:20.101Z","level":"info","from":"input","process":5,"text":"input: using Wireless Device."}
+{"seq":76,"up":1.279608,"time":"2026-12-16T06:23:20.279Z","level":"info","from":"usb-storage@058f:6387","process":17,"text":"usb-storage: \"Generic Flash Disk\", 8257536 sectors, removable, read-write"}
+{"seq":77,"up":1.285221,"time":"2026-12-16T06:23:20.285Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: usb-storage is running (215 ms after it started)."}
+{"seq":78,"up":1.496921,"time":"2026-12-16T06:23:20.496Z","level":"debug","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: the PHY patch ran (980 instructions, 964 steps)"}
+{"seq":79,"up":1.502774,"time":"2026-12-16T06:23:20.502Z","level":"debug","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: resetting the PHY (try 1)"}
+{"seq":80,"up":1.525064,"time":"2026-12-16T06:23:20.525Z","level":"debug","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: auto-negotiation started; trying again in 5000 ms if no link"}
+{"seq":81,"up":1.536119,"time":"2026-12-16T06:23:20.536Z","level":"info","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: RTL8168E (XID 0x2c2), address d0:27:88:5d:2b:9e, PHY patch used, MSI"}
+{"seq":82,"up":1.541886,"time":"2026-12-16T06:23:20.541Z","level":"debug","from":"devmgr","process":3,"text":"devmgr: rtl8168 is running (1025 ms after it started)."}
+{"seq":83,"up":1.552528,"time":"2026-12-16T06:23:20.552Z","level":"info","from":"display","process":6,"text":"display: using display 6."}
+{"seq":84,"up":4.483732,"time":"2026-12-16T06:23:23.483Z","level":"debug","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: link up, 1000 Mbit/s, full duplex, after 1 tries"}
+{"seq":85,"up":4.483737,"time":"2026-12-16T06:23:23.483Z","level":"info","from":"rtl8168@02:00.0","process":12,"text":"rtl8168: link up, 1000 Mbit/s, full duplex"}
+{"seq":86,"up":5.906218,"time":"2026-12-16T06:23:24.906Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 is the one the machine started from."}
+{"seq":87,"up":5.906225,"time":"2026-12-16T06:23:24.906Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 (usb-storage, 4032 MiB, Gpt, Writable): 4 volumes."}
+{"seq":88,"up":5.906234,"time":"2026-12-16T06:23:24.906Z","level":"info","from":"storage","process":4,"text":"storage: volume 1: disk 65538 partition 1, 65536 KiB, Other \"\"."}
+{"seq":89,"up":5.906240,"time":"2026-12-16T06:23:24.906Z","level":"info","from":"storage","process":4,"text":"storage: volume 2: disk 65538 partition 2, 98304 KiB, Fat32 \"PBR BOOT\"."}
+{"seq":90,"up":5.906245,"time":"2026-12-16T06:23:24.906Z","level":"info","from":"storage","process":4,"text":"storage: volume 3: disk 65538 partition 3, 262144 KiB, RockFs \"Files\"."}
+{"seq":91,"up":5.906251,"time":"2026-12-16T06:23:24.906Z","level":"info","from":"storage","process":4,"text":"storage: volume 4: disk 65538 partition 4, 65536 KiB, Fat32 \"PBR LOGS\"."}
+{"seq":92,"up":5.937142,"time":"2026-12-16T06:23:24.937Z","level":"info","from":"storage","process":4,"text":"storage: volume 2 is ready: Fat32 \"PBR BOOT\"."}
+{"seq":93,"up":5.937164,"time":"2026-12-16T06:23:24.937Z","level":"info","from":"storage","process":4,"text":"storage: volume 3 is ready: RockFs \"Files\"."}
+{"seq":94,"up":5.944725,"time":"2026-12-16T06:23:24.944Z","level":"info","from":"storage","process":4,"text":"storage: volume 4 is ready: Fat32 \"PBR LOGS\"."}
+{"seq":95,"up":5.962432,"time":"2026-12-16T06:23:24.962Z","level":"info","from":"users","process":8,"text":"users: the system volume is \"Files\", with 1 users, on the disk the machine started from."}
+{"seq":96,"up":5.962446,"time":"2026-12-16T06:23:24.962Z","level":"info","from":"storage","process":4,"text":"storage: disk 65538 holds the system volume (Writable)."}
+{"seq":97,"up":5.990857,"time":"2026-12-16T06:23:24.990Z","level":"info","from":"users","process":8,"text":"users: keeping this start's log in System/logs/start-0006.jsonl."}
+{"seq":98,"up":5.998041,"time":"2026-12-16T06:23:24.998Z","level":"info","from":"users","process":8,"text":"users: copying this start's log to PBR LOGS as well."}
+{"seq":99,"up":5.998210,"time":"2026-12-16T06:23:24.998Z","level":"info","from":"users","process":8,"text":"users: /Volumes has PBR BOOT, Files, PBR LOGS."}
+{"seq":100,"up":5.998278,"time":"2026-12-16T06:23:24.998Z","level":"info","from":"users","process":8,"text":"users: the power button turns the computer off."}
+{"seq":101,"up":6.002600,"time":"2026-12-16T06:23:25.002Z","level":"info","from":"users","process":8,"text":"users: owner (administrator) is logged in, with 3 entries and the display."}
+{"seq":102,"up":6.114603,"time":"2026-12-16T06:23:25.114Z","level":"info","from":"sandbox","process":21,"text":"sandbox (owner): the session holds 3 entries and the display."}
+{"seq":103,"up":6.124313,"time":"2026-12-16T06:23:25.124Z","level":"info","from":"sandbox","process":21,"text":"sandbox (owner): started desktop as app 1, holding 1 entries and windows."}
+{"seq":104,"up":6.130789,"time":"2026-12-16T06:23:25.130Z","level":"info","from":"sandbox","process":21,"text":"sandbox (owner): started picker as app 2 (trusted), holding 3 entries and windows."}
+{"seq":105,"up":6.130965,"time":"2026-12-16T06:23:25.130Z","level":"info","from":"desktop","process":22,"text":"desktop: screen 1 is \"Firmware\"."}
+{"seq":106,"up":6.132011,"time":"2026-12-16T06:23:25.132Z","level":"info","from":"picker","process":23,"text":"picker: ready."}
+{"seq":107,"up":6.133784,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon about \"About PrettyBigRock\" about at 58,54"}
+{"seq":108,"up":6.133800,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon calculator \"Calculator\" calculator at 58,136"}
+{"seq":109,"up":6.133806,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon files \"Files\" files at 58,218"}
+{"seq":110,"up":6.133812,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon notepad \"Notepad\" notepad at 58,300"}
+{"seq":111,"up":6.133817,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon paint \"Rock Art\" paint at 58,382"}
+{"seq":112,"up":6.133824,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon permissions \"Permissions\" about at 58,464"}
+{"seq":113,"up":6.133829,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon snake \"Boomslang\" snake at 58,546"}
+{"seq":114,"up":6.133835,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon terminal \"Terminal\" terminal at 58,628"}
+{"seq":115,"up":6.133841,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: icon welcome \"Welcome\" about at 148,54"}
+{"seq":116,"up":6.133853,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: clock 06:23 16 Dec 2026 UTC"}
+{"seq":117,"up":6.133912,"time":"2026-12-16T06:23:25.133Z","level":"info","from":"desktop","process":22,"text":"desktop: ready, 9 apps, 1 screens."}
+{"seq":118,"up":23.421457,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu open, 9 apps."}
+{"seq":119,"up":23.421477,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu about at 161,399"}
+{"seq":120,"up":23.421488,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu calculator at 161,429"}
+{"seq":121,"up":23.421500,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu files at 161,459"}
+{"seq":122,"up":23.421511,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu notepad at 161,489"}
+{"seq":123,"up":23.421522,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu paint at 161,519"}
+{"seq":124,"up":23.421533,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu permissions at 161,549"}
+{"seq":125,"up":23.421543,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu snake at 161,579"}
+{"seq":126,"up":23.421554,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu terminal at 161,609"}
+{"seq":127,"up":23.421564,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu welcome at 161,639"}
+{"seq":128,"up":23.421577,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Restart at 161,679"}
+{"seq":129,"up":23.421588,"time":"2026-12-16T06:23:42.421Z","level":"info","from":"desktop","process":22,"text":"desktop: menu Shut down at 161,709"}
+{"seq":130,"up":24.072972,"time":"2026-12-16T06:23:43.072Z","level":"info","from":"desktop","process":22,"text":"desktop: start menu closed."}
+{"seq":131,"up":24.073159,"time":"2026-12-16T06:23:43.073Z","level":"info","from":"desktop","process":22,"text":"desktop: asking: Shut down?"}
+{"seq":132,"up":24.073489,"time":"2026-12-16T06:23:43.073Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,749 focused"}
+{"seq":133,"up":24.073631,"time":"2026-12-16T06:23:43.073Z","level":"info","from":"desktop","process":22,"text":"desktop: question button at 328,117"}
+{"seq":134,"up":24.073782,"time":"2026-12-16T06:23:43.073Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,749 focused"}
+{"seq":135,"up":24.074057,"time":"2026-12-16T06:23:43.074Z","level":"info","from":"desktop","process":22,"text":"desktop: taskbar \"Desktop — Shut down\" at 228,749 focused"}
+{"seq":136,"up":25.486818,"time":"2026-12-16T06:23:44.486Z","level":"info","from":"desktop","process":22,"text":"desktop: shut down confirmed"}
+{"seq":137,"up":25.486881,"time":"2026-12-16T06:23:44.486Z","level":"info","from":"desktop","process":22,"text":"desktop: shutting down."}
+{"seq":138,"up":25.486897,"time":"2026-12-16T06:23:44.486Z","level":"info","from":"users","process":8,"text":"users: owner asked to turn the computer off; saving every volume."}

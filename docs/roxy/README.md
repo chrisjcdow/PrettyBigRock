@@ -21,3 +21,10 @@ originals outside the repository.
   is 1024x768: the firmware offers nothing larger. Through the BIOS, stage 1b's sticks restarted
   in a loop after the splash (the loader read ACPI tables near 3 GiB with only 2 GiB mapped;
   DEVLOG has the story).
+- **M8 visit 1, December 2026** (`m8-visit-1.md` is the visit sheet): the network card's link.
+  The logs are the stick's own, `System/logs/start-NNNN.jsonl`, one JSON object a line (the
+  log format of note 0032), copied off the stick with no changes:
+  - `m8-visit-1a-logs/` (11 and 12 December, the patched stick built from `813469f`): every
+    start declined the card as XID 0xfcf, a chip read before it was switched on.
+  - `m8-visit-1b-patch-logs/` (14 and 16 December, the patched stick built from `ec05b67`):
+    starts 1 to 5 through the BIOS, 6 to 10 through UEFI; the link at 1000 Mbit/s every time.

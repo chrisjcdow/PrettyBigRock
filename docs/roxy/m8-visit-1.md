@@ -27,7 +27,7 @@ else went wrong in those starts. The time zone, extra clocks and photo wallpaper
 on Impala, `roxy-m8-1b-patch.img` (SHA-256 `e34a3c1a…52d1df52`) and `roxy-m8-1b-nopatch.img`
 (`1a900d19…f18c422`).
 
-Results, the patched stick (`roxy-m8-1b-patch.img`):
+Results, the patched stick (`roxy-m8-1b-patch.img`); its logs are in `m8-visit-1b-patch-logs/` (and visit 1a's in `m8-visit-1a-logs/`):
 
 | Start | Way in | XID | Patch | Interrupts | Link | Tries | Driver start → link |
 |---|---|---|---|---|---|---|---|
