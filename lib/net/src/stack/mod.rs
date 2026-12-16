@@ -409,6 +409,11 @@ impl Stack {
         self.outbox.pop_front()
     }
 
+    /// Whether frames are waiting to be taken with [`Stack::transmit`].
+    pub fn has_frames(&self) -> bool {
+        !self.outbox.is_empty()
+    }
+
     /// Gives back a buffer from [`Stack::transmit`].
     pub fn recycle(&mut self, mut buf: Vec<u8>) {
         if self.spare.len() < MAX_SPARE {

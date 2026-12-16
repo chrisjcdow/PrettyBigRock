@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! The NTP client's tests: the client on one stack, and up to four servers on others, all on
+//! one wire (every frame reaches every stack, as on Ethernet), each server with a clock offset
+//! of its own, some of them liars.
+
+use super::*;
+use crate::stack::{CardId, Ipv4Config};
+use crate::wire::ntp as wire;
+use crate::{Ipv4Addr, Mac};
+
+const T0: Time = Time(1_000_000_000);
+/// The true time at T0, in nanoseconds since 1970 (December 2026).
+const TRUE0: i128 = 1_797_000_000_000_000_000;
+
+struct Server {
+    stack: Stack,
+    card: CardId,
+    socket: crate::stack::UdpId,
+    /// How far its clock is from the truth.
+    offset_ns: i128,
+    /// Answer with a kiss of death instead.
+    kiss: Option<&'static [u8; 4]>,
+    /// Answer with the wrong origin.
+    forge: bool,
+}
+
+struct Bus {
+    client: Stack,
+    card: CardId,
+    servers: Vec<Server>,
+    ntp: Ntp,
+    now: Time,
+    /// How far the client's clock is from the truth.
+    client_error_ns: i128,
+    asked: usize,
+}
+
+fn ip(n: u8) -> Ipv4Addr {
+    Ipv4Addr::new(10, 0, 0, n)
+}
+
+impl Bus {
+    fn new(offsets: &[i128]) -> Bus {
+        let mut client = Stack::new([1; 32]);
+        let card = client.add_card(Mac([2, 0, 0, 0, 0, 1]), 1500);
+        client
+            .set_link_static(card, Some(Ipv4Config { addr: ip(1), prefix_len: 24, router: None }));
+        let mut servers = Vec::new();
+        for (i, o) in offsets.iter().enumerate() {
+            let n = 10 + i as u8;
+            let mut s = Stack::new([n; 32]);
+            let c = s.add_card(Mac([2, 0, 0, 0, 0, n]), 1500);
+            s.set_link_static(c, Some(Ipv4Config { addr: ip(n), prefix_len: 24, router: None }));
+            let socket = s.udp_open(123).unwrap();
+            servers.push(Server {
+                stack: s,
+                card: c,
+                socket,
+                offset_ns: *o,
+                kiss: None,
+                forge: false,
+            });
+        }
+        let mut b = Bus {
+            client,
+            card,
+            servers,
+            ntp: Ntp::default(),
+            now: T0,
+            client_error_ns: 0,
+            asked: 0,
+        };
+        let addrs: Vec<IpAddr> = (0..offsets.len()).map(|i| IpAddr::V4(ip(10 + i as u8))).collect();
+        b.ntp.set_servers(&mut b.client, &addrs, T0);
+        b
+    }
+
+    fn truth(&self) -> i128 {
+        TRUE0 + i128::from((self.now - T0).0)
+    }
+
+    fn client_wall(&self) -> i128 {
+        self.truth() + self.client_error_ns
+    }
+
+    /// Runs until `until`, delivering every frame to every other stack instantly.
+    fn run(&mut self, until: Time) {
+        for _ in 0..100_000 {
+            let mut frames: Vec<(usize, Vec<u8>)> = Vec::new();
+            while let Some((_, f)) = self.client.transmit() {
+                frames.push((usize::MAX, f));
+            }
+            for (i, s) in self.servers.iter_mut().enumerate() {
+                while let Some((_, f)) = s.stack.transmit() {
+                    frames.push((i, f));
+                }
+            }
+            let quiet = frames.is_empty();
+            for (from, f) in frames {
+                if from != usize::MAX {
+                    self.client.receive(self.card, &f, self.now);
+                }
+                for (i, s) in self.servers.iter_mut().enumerate() {
+                    if i != from {
+                        s.stack.receive(s.card, &f, self.now);
+                    }
+                }
+            }
+            let wall = self.client_wall();
+            while let Some(e) = self.client.event() {
+                self.ntp.handle(&mut self.client, &e, wall, self.now);
+            }
+            let truth = self.truth();
+            for s in &mut self.servers {
+                while let Some(e) = s.stack.event() {
+                    if let Event::UdpReadable(sock) = e {
+                        while let Some(d) = s.stack.udp_receive(sock) {
+                            self.asked += 1;
+                            let mut r = d.data.clone();
+                            r[0] = 0x24;
+                            r[1] = 2;
+                            let cookie: [u8; 8] = d.data[40..48].try_into().unwrap();
+                            r[24..32].copy_from_slice(&cookie);
+                            if s.forge {
+                                r[24] ^= 1;
+                            }
+                            let t = wire::from_unix_ns(truth + s.offset_ns);
+                            r[32..40].copy_from_slice(&t.to_be_bytes());
+                            r[40..48].copy_from_slice(&t.to_be_bytes());
+                            if let Some(code) = s.kiss {
+                                r[1] = 0;
+                                r[12..16].copy_from_slice(code);
+                            }
+                            s.stack.udp_send(s.socket, d.from, d.port, &r, None, self.now).unwrap();
+                        }
+                    }
+                }
+            }
+            if quiet {
+                let wall = self.client_wall();
+                let next =
+                    [self.ntp.poll(&mut self.client, wall, self.now), self.client.poll(self.now)]
+                        .into_iter()
+                        .flatten()
+                        .chain(self.servers.iter_mut().filter_map(|s| s.stack.poll(self.now)))
+                        .min();
+                // What polling just sent is delivered before any time passes.
+                let sent =
+                    self.client.has_frames() || self.servers.iter().any(|s| s.stack.has_frames());
+                if sent {
+                    continue;
+                }
+                match next {
+                    Some(t) if t <= until => self.now = t.max(self.now + Duration(1)),
+                    _ => {
+                        self.now = until;
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("never quiet");
+    }
+
+    fn adjustment_within(&mut self, secs: u64) -> Option<Adjustment> {
+        let until = self.now + Duration::secs(secs);
+        self.run(until);
+        self.ntp.take_adjustment()
+    }
+}
+
+fn near(a: i64, b: i64) -> bool {
+    (a - b).abs() < 2_000_000
+}
+
+#[test]
+fn one_server_a_little_ahead_is_slewed_to() {
+    let mut b = Bus::new(&[50_000_000]);
+    let a = b.adjustment_within(20).expect("an adjustment after the first burst");
+    assert!(!a.step && near(a.offset_ns, 50_000_000), "{a:?}");
+    // Four questions in the burst.
+    assert_eq!(b.asked, 4);
+}
+
+#[test]
+fn one_server_far_off_cant_step_the_clock() {
+    let mut b = Bus::new(&[5_000_000_000]);
+    assert_eq!(b.adjustment_within(3000), None);
+}
+
+#[test]
+fn three_agreeing_servers_step_it() {
+    let mut b = Bus::new(&[5_000_000_000, 5_020_000_000, 5_050_000_000]);
+    let a = b.adjustment_within(20).unwrap();
+    assert!(a.step && near(a.offset_ns, 5_020_000_000), "{a:?}");
+}
+
+#[test]
+fn liars_are_outvoted() {
+    // Two agree, one lies by an hour: no quorum, no step.
+    let mut b = Bus::new(&[5_000_000_000, 5_010_000_000, 3_600_000_000_000]);
+    assert_eq!(b.adjustment_within(20), None);
+    // Three agree, one lies: the three win.
+    let mut b = Bus::new(&[5_000_000_000, 5_010_000_000, 5_020_000_000, -3_600_000_000_000]);
+    let a = b.adjustment_within(20).unwrap();
+    assert!(a.step && near(a.offset_ns, 5_010_000_000), "{a:?}");
+}
+
+#[test]
+fn a_clock_years_wrong_is_put_right() {
+    let mut b = Bus::new(&[0, 0, 0]);
+    b.client_error_ns = -10 * 365 * 86_400_000_000_000;
+    let a = b.adjustment_within(20).unwrap();
+    assert!(a.step && near(a.offset_ns, 10 * 365 * 86_400_000_000_000), "{a:?}");
+}
+
+#[test]
+fn slews_wait_an_interval_and_forged_answers_count_for_nothing() {
+    let mut b = Bus::new(&[30_000_000]);
+    assert!(b.adjustment_within(20).is_some());
+    // The clock isn't actually moved here, so later samples still say 30 ms; no second slew
+    // until a polling interval has passed.
+    assert_eq!(b.adjustment_within(900), None);
+    assert!(b.adjustment_within(1200).is_some());
+    let mut b = Bus::new(&[30_000_000]);
+    b.servers[0].forge = true;
+    assert_eq!(b.adjustment_within(100), None);
+}
+
+#[test]
+fn a_kiss_of_death_is_obeyed() {
+    let mut b = Bus::new(&[0]);
+    b.servers[0].kiss = Some(b"DENY");
+    b.run(T0 + Duration::secs(10));
+    let asked = b.asked;
+    assert_eq!(asked, 1, "refused after the first answer");
+    b.run(T0 + Duration::secs(5000));
+    assert_eq!(b.asked, asked, "and never asked again");
+    assert_eq!(b.ntp.take_adjustment(), None);
+}

@@ -35,6 +35,7 @@ extern crate alloc;
 
 pub mod checksum;
 pub mod dns;
+pub mod ntp;
 pub mod rng;
 pub mod stack;
 pub mod time;
