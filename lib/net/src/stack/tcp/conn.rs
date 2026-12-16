@@ -1,0 +1,1296 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! One TCP connection: its state machine (RFC 9293, section 3.10.7, "segment arrives"), what it
+//! sends and when, and its timers. It neither reads a clock nor sends: each call is given the
+//! time and fills an [`Out`] with segments to send and news for the app, which the stack
+//! (`tcp/mod.rs`) turns into packets and events.
+//!
+//! The defences a connection keeps (beyond the RFC's basic checks):
+//! - RFC 7323's PAWS: a segment whose timestamp is older than the last is a stale duplicate from
+//!   the wrapped sequence space, and is dropped.
+//! - RFC 5961: a reset or SYN that isn't exactly where we expect, and an acknowledgement of
+//!   data we never sent, get a *challenge ACK* rather than being believed, so someone who can
+//!   only guess roughly where the connection is can't break it.
+//! - What arrived out of order waits in the app's receive ring itself (in its free room), in at
+//!   most [`MAX_RANGES`] pieces, so a hostile sender can't make the stack hold memory.
+
+use super::buffers::Buffers;
+use super::cc::Congestion;
+use super::rtt::Rtt;
+use super::seq::Seq;
+use crate::stack::Error;
+use crate::time::{Duration, Time};
+use crate::wire::tcp::{self, MAX_SACK, flag};
+use crate::{IpAddr, stack::CardId};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+/// The most pieces of out-of-order data held, and of the other end's SACK blocks remembered.
+pub const MAX_RANGES: usize = 32;
+/// How long an acknowledgement may wait for a second segment to share it (RFC 9293 allows up to
+/// half a second; RFC 5681 asks for one every second full segment anyway).
+const DELAYED_ACK: Duration = Duration::ms(100);
+/// How long a short segment held back by the silly window rules may wait when nothing else
+/// will prompt it (RFC 1122, section 4.2.3.4's override timeout, 0.1 to 1 second).
+const OVERRIDE: Duration = Duration::ms(200);
+/// How long TIME-WAIT lasts. RFC 9293 says twice a "maximum segment lifetime" of two minutes;
+/// with timestamps guarding against old duplicates (RFC 6191), a minute is ample.
+pub const TIME_WAIT: Duration = Duration::secs(60);
+/// SYNs (and SYN-ACKs) sent before giving up: about a minute in all.
+const SYN_TRIES: u32 = 6;
+/// Retransmissions of data before giving up: about five minutes with the timer's doubling.
+const DATA_TRIES: u32 = 10;
+/// How long a connection the app has let go of may sit in FIN-WAIT-2 waiting for the other
+/// end's FIN.
+const ORPHAN_FIN_WAIT: Duration = Duration::secs(60);
+/// The other end's MSS when it doesn't say (RFC 9293, section 3.7.1; RFC 8200 for IPv6).
+const DEFAULT_MSS_V4: u32 = 536;
+const DEFAULT_MSS_V6: u32 = 1220;
+/// How old a timestamp may be before PAWS stops trusting it (RFC 7323, section 5.5).
+const PAWS_IDLE: Duration = Duration::secs(24 * 24 * 3600);
+
+/// A connection's state (RFC 9293, section 3.3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Our SYN is sent.
+    SynSent,
+    /// Their SYN came, ours is sent.
+    SynReceived,
+    /// Open both ways.
+    Established,
+    /// We have finished sending; our FIN is sent.
+    FinWait1,
+    /// Our FIN is acknowledged; waiting for theirs.
+    FinWait2,
+    /// They have finished sending; we may still send.
+    CloseWait,
+    /// Both FINs sent at once; waiting for ours to be acknowledged.
+    Closing,
+    /// They finished, then we did; waiting for our FIN's acknowledgement.
+    LastAck,
+    /// Both finished; lingering in case our last ACK was lost.
+    TimeWait,
+    /// Gone.
+    Closed,
+}
+
+/// A segment to send. Its data, if any, is `len` bytes from `data_at` (an offset from the
+/// oldest unacknowledged byte) in the send buffer.
+#[derive(Clone, Debug)]
+pub struct Emit {
+    pub seq: Seq,
+    pub ack: Seq,
+    pub flags: u8,
+    pub window: u16,
+    pub options: tcp::Options,
+    pub data_at: usize,
+    pub len: usize,
+}
+
+/// News for the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The connection is open.
+    Connected,
+    /// There is data to read, or the other end has finished.
+    Readable,
+    /// Room was freed in the send buffer.
+    Writable,
+    /// The connection is gone, and why (`None`: closed normally).
+    Closed(Option<Error>),
+}
+
+/// What a call to a connection produced.
+#[derive(Default)]
+pub struct Out {
+    pub emits: Vec<Emit>,
+    pub news: Vec<News>,
+    /// A challenge ACK is owed (sent if the stack's rate allows, RFC 5961 section 7).
+    pub challenge: bool,
+    /// A reset to send in answer to this segment, when it isn't acceptable at all:
+    /// (seq, ack, with ACK flag).
+    pub reset: Option<(Seq, Seq, bool)>,
+}
+
+/// What every new connection starts from: its two ends, the card for a link-local peer, our
+/// first sequence number, the largest segment the path carries, and its timestamp offset.
+#[derive(Clone, Copy, Debug)]
+pub struct Start {
+    pub local: (IpAddr, u16),
+    pub remote: (IpAddr, u16),
+    pub only: Option<CardId>,
+    pub iss: Seq,
+    pub path_mss: u32,
+    pub ts_offset: u32,
+}
+
+/// What a SYN cookie kept of the other end's SYN (RFC 4987).
+#[derive(Clone, Copy, Debug)]
+pub struct Cookie {
+    /// Their first sequence number.
+    pub irs: Seq,
+    /// Their segment size, from the cookie's three bits.
+    pub mss: u32,
+    /// Their window scale, if their SYN had one (kept in our timestamp).
+    pub wscale: Option<u8>,
+    /// Whether they allow SACK (kept in our timestamp).
+    pub sack: bool,
+}
+
+/// One connection.
+pub struct Conn {
+    pub state: State,
+    pub local: (IpAddr, u16),
+    pub remote: (IpAddr, u16),
+    /// The card, for link-local addresses.
+    pub only: Option<CardId>,
+    pub buffers: Box<dyn Buffers>,
+    /// Opened by a listener (for SYN-RECEIVED's reset handling, and the accept queue).
+    pub passive: bool,
+    /// The app has let go: further data is answered with a reset.
+    pub orphan: bool,
+    /// Counted among the stack's half-open connections (passive, handshake not finished).
+    pub half_open: bool,
+
+    // Sending.
+    iss: Seq,
+    snd_una: Seq,
+    snd_nxt: Seq,
+    /// The furthest sent (snd_nxt can move back to resend).
+    snd_max: Seq,
+    snd_wnd: u32,
+    snd_wl1: Seq,
+    snd_wl2: Seq,
+    max_snd_wnd: u32,
+    /// The app asked to finish sending.
+    fin_queued: bool,
+    /// Our FIN has been acknowledged.
+    fin_acked: bool,
+    // Receiving.
+    irs: Seq,
+    rcv_nxt: Seq,
+    /// The right edge of the window last advertised.
+    rcv_adv: Seq,
+    /// Their FIN's position, once seen (perhaps ahead of a gap).
+    fin_at: Option<Seq>,
+    fin_received: bool,
+    /// Out-of-order pieces held in the receive room, and the last one to arrive.
+    ooo: Vec<(Seq, Seq)>,
+    last_ooo: Option<(Seq, Seq)>,
+    // Options.
+    mss_peer: u32,
+    path_mss: u32,
+    snd_wscale: u8,
+    rcv_wscale: u8,
+    sack_ok: bool,
+    ts_ok: bool,
+    ts_recent: u32,
+    ts_recent_at: Time,
+    ts_offset: u32,
+    last_ack_sent: Seq,
+    // Their SACK blocks.
+    sacked: Vec<(Seq, Seq)>,
+    // Timers and recovery.
+    rtt: Rtt,
+    rtt_sample: Option<(Seq, Time)>,
+    rto_at: Option<Time>,
+    persist_at: Option<Time>,
+    persist_backoff: Duration,
+    delack_at: Option<Time>,
+    linger_at: Option<Time>,
+    /// The override timeout, and whether it has fired (so the next segment may be short).
+    override_at: Option<Time>,
+    override_now: bool,
+    tries: u32,
+    dupacks: u32,
+    recovery: Option<Seq>,
+    rexmit_next: Seq,
+    ack_now: bool,
+    unacked_segments: u32,
+    cc: Congestion,
+    told_readable: bool,
+    told_writable: bool,
+}
+
+impl Conn {
+    fn blank(start: Start, buffers: Box<dyn Buffers>, now: Time) -> Conn {
+        let Start { local, remote, only, iss, path_mss, ts_offset } = start;
+        let default_mss = if remote.0.is_ipv6() { DEFAULT_MSS_V6 } else { DEFAULT_MSS_V4 };
+        Conn {
+            state: State::Closed,
+            local,
+            remote,
+            only,
+            buffers,
+            passive: false,
+            orphan: false,
+            half_open: false,
+            iss,
+            snd_una: iss,
+            snd_nxt: iss,
+            snd_max: iss,
+            snd_wnd: 0,
+            snd_wl1: Seq(0),
+            snd_wl2: Seq(0),
+            max_snd_wnd: 0,
+            fin_queued: false,
+            fin_acked: false,
+            irs: Seq(0),
+            rcv_nxt: Seq(0),
+            rcv_adv: Seq(0),
+            fin_at: None,
+            fin_received: false,
+            ooo: Vec::new(),
+            last_ooo: None,
+            mss_peer: default_mss,
+            path_mss,
+            snd_wscale: 0,
+            rcv_wscale: 0,
+            sack_ok: false,
+            ts_ok: false,
+            ts_recent: 0,
+            ts_recent_at: now,
+            ts_offset,
+            last_ack_sent: Seq(0),
+            sacked: Vec::new(),
+            rtt: Rtt::default(),
+            rtt_sample: None,
+            rto_at: None,
+            persist_at: None,
+            persist_backoff: Duration::ZERO,
+            delack_at: None,
+            linger_at: None,
+            override_at: None,
+            override_now: false,
+            tries: 0,
+            dupacks: 0,
+            recovery: None,
+            rexmit_next: iss,
+            ack_now: false,
+            unacked_segments: 0,
+            cc: Congestion::new(path_mss.min(default_mss)),
+            told_readable: false,
+            told_writable: false,
+        }
+    }
+
+    /// The window scale we offer: the least that lets the whole receive buffer be advertised.
+    fn our_wscale(buffers: &dyn Buffers) -> u8 {
+        let cap = buffers.recv_capacity();
+        (0..14u8).find(|s| cap >> s <= 0xffff).unwrap_or(14)
+    }
+
+    /// A connection we open: SYN-SENT, with its SYN in `out`.
+    pub fn connect(start: Start, buffers: Box<dyn Buffers>, now: Time, out: &mut Out) -> Conn {
+        let mut c = Conn::blank(start, buffers, now);
+        c.rcv_wscale = Conn::our_wscale(c.buffers.as_ref());
+        c.state = State::SynSent;
+        c.send_syn(now, out);
+        c
+    }
+
+    /// A connection from a SYN that came to a listener: SYN-RECEIVED, with its SYN-ACK in `out`.
+    pub fn accept(
+        start: Start,
+        buffers: Box<dyn Buffers>,
+        syn: &tcp::Segment<'_>,
+        now: Time,
+        out: &mut Out,
+    ) -> Conn {
+        let mut c = Conn::blank(start, buffers, now);
+        c.passive = true;
+        c.take_syn(syn, now);
+        c.state = State::SynReceived;
+        c.send_syn(now, out);
+        c
+    }
+
+    /// A connection completed by a valid SYN cookie (RFC 4987): ESTABLISHED at once, with the
+    /// options the cookie kept.
+    pub fn from_cookie(
+        start: Start,
+        cookie: Cookie,
+        buffers: Box<dyn Buffers>,
+        ack: &tcp::Segment<'_>,
+        now: Time,
+    ) -> Conn {
+        let Cookie { irs, mss, wscale, sack } = cookie;
+        let iss = start.iss;
+        let mut c = Conn::blank(start, buffers, now);
+        c.passive = true;
+        c.irs = irs;
+        c.rcv_nxt = irs.add(1);
+        // The SYN-ACK the cookie came in offered the room of a new connection's buffers.
+        c.rcv_adv = c.rcv_nxt.add(c.buffers.recv_room().min(0xffff) as u32);
+        c.mss_peer = mss;
+        if let Some(ws) = wscale {
+            c.snd_wscale = ws;
+            c.rcv_wscale = Conn::our_wscale(c.buffers.as_ref());
+        }
+        c.sack_ok = sack;
+        if let Some((val, _)) = ack.options.timestamps {
+            c.ts_ok = true;
+            c.ts_recent = val;
+        }
+        c.snd_una = iss.add(1);
+        c.snd_nxt = c.snd_una;
+        c.snd_max = c.snd_una;
+        c.rexmit_next = c.snd_una;
+        c.snd_wnd = u32::from(ack.window) << c.snd_wscale;
+        c.max_snd_wnd = c.snd_wnd;
+        c.snd_wl1 = Seq(ack.seq);
+        c.snd_wl2 = Seq(ack.ack);
+        c.cc = Congestion::new(c.mss());
+        c.state = State::Established;
+        c
+    }
+
+    /// Takes in the other end's SYN: its sequence number and options.
+    fn take_syn(&mut self, syn: &tcp::Segment<'_>, now: Time) {
+        self.irs = Seq(syn.seq);
+        self.rcv_nxt = self.irs.add(1);
+        self.rcv_adv = self.rcv_nxt;
+        if let Some(m) = syn.options.mss {
+            // Below 536 (or IPv6's 1220) only an attacker asks; above our path, the path wins.
+            let floor = if self.remote.0.is_ipv6() { DEFAULT_MSS_V6 } else { DEFAULT_MSS_V4 };
+            self.mss_peer = u32::from(m).max(floor.min(u32::from(m))).max(88);
+        }
+        if let Some(ws) = syn.options.window_scale {
+            self.snd_wscale = ws;
+            self.rcv_wscale = Conn::our_wscale(self.buffers.as_ref());
+        } else {
+            self.snd_wscale = 0;
+            self.rcv_wscale = 0;
+        }
+        self.sack_ok = syn.options.sack_permitted;
+        if let Some((val, _)) = syn.options.timestamps {
+            self.ts_ok = true;
+            self.ts_recent = val;
+            self.ts_recent_at = now;
+        }
+        self.cc = Congestion::new(self.mss());
+    }
+
+    /// The segment size we send: the smaller of theirs and our path's, less the timestamp
+    /// option when used.
+    pub fn mss(&self) -> u32 {
+        let base = self.mss_peer.min(self.path_mss);
+        base.saturating_sub(if self.ts_ok { 12 } else { 0 }).max(64)
+    }
+
+    /// The path's MTU changed (an ICMP error): `mss` is what fits now.
+    pub fn set_path_mss(&mut self, mss: u32) {
+        if mss < self.path_mss {
+            self.path_mss = mss;
+            self.cc.set_mss(self.mss());
+        }
+    }
+
+    fn ts_now(&self, now: Time) -> u32 {
+        ((now.0 / 1_000_000) as u32).wrapping_add(self.ts_offset)
+    }
+
+    /// Our SYN or SYN-ACK.
+    fn send_syn(&mut self, now: Time, out: &mut Out) {
+        let synack = self.state == State::SynReceived;
+        let mut o =
+            tcp::Options { mss: Some(self.path_mss.min(0xffff) as u16), ..Default::default() };
+        // Options are offered in a SYN, and answered in a SYN-ACK only if offered to us.
+        if !synack || self.rcv_wscale != 0 || self.snd_wscale != 0 {
+            o.window_scale = Some(self.rcv_wscale);
+        }
+        if !synack || self.sack_ok {
+            o.sack_permitted = true;
+        }
+        if !synack || self.ts_ok {
+            o.timestamps = Some((self.ts_now(now), if synack { self.ts_recent } else { 0 }));
+        }
+        let flags = if synack { flag::SYN | flag::ACK } else { flag::SYN };
+        // A SYN's window is never scaled.
+        let window = self.buffers.recv_room().min(0xffff) as u16;
+        self.rcv_adv = self.rcv_nxt.add(u32::from(window));
+        out.emits.push(Emit {
+            seq: self.iss,
+            ack: self.rcv_nxt,
+            flags,
+            window,
+            options: o,
+            data_at: 0,
+            len: 0,
+        });
+        self.snd_nxt = self.iss.add(1);
+        self.snd_max = self.snd_max.max(self.snd_nxt);
+        if self.rto_at.is_none() {
+            self.rto_at = Some(now + self.rtt.rto());
+        }
+        if self.rtt_sample.is_none() && self.tries == 0 {
+            self.rtt_sample = Some((self.snd_nxt, now));
+        }
+    }
+
+    // ---- receiving
+
+    /// Handles a segment for this connection (RFC 9293, section 3.10.7.3 and 3.10.7.4).
+    pub fn input(&mut self, seg: &tcp::Segment<'_>, now: Time, out: &mut Out) {
+        if self.state == State::SynSent {
+            self.input_syn_sent(seg, now, out);
+            return;
+        }
+        if self.state == State::Closed {
+            return;
+        }
+        let seq = Seq(seg.seq);
+        // A SYN repeated in SYN-RECEIVED (our SYN-ACK was lost): send it again.
+        if self.state == State::SynReceived
+            && seg.has(flag::SYN)
+            && !seg.has(flag::ACK)
+            && seq == self.irs
+        {
+            self.send_syn(now, out);
+            return;
+        }
+        // PAWS (RFC 7323, section 5.3): with timestamps agreed, every segment but a reset must
+        // carry one, not older than the last.
+        if self.ts_ok && !seg.has(flag::RST) {
+            match seg.options.timestamps {
+                None => return,
+                Some((val, _)) => {
+                    let old = (val.wrapping_sub(self.ts_recent) as i32) < 0;
+                    if old && now - self.ts_recent_at < PAWS_IDLE {
+                        self.ack_now = true;
+                        self.output(now, out);
+                        return;
+                    }
+                }
+            }
+        }
+        // 1. Is any of it in the window?
+        let window =
+            if self.rcv_adv.gt(self.rcv_nxt) { self.rcv_adv.since(self.rcv_nxt) } else { 0 };
+        let len = seg.seq_len();
+        let acceptable = match (len, window) {
+            (0, 0) => seq == self.rcv_nxt,
+            (0, _) => seq.within(self.rcv_nxt, self.rcv_nxt.add(window)),
+            (_, 0) => false,
+            (_, _) => {
+                seq.within(self.rcv_nxt, self.rcv_nxt.add(window))
+                    || seq.add(len - 1).within(self.rcv_nxt, self.rcv_nxt.add(window))
+            }
+        };
+        // A zero window still takes a segment at exactly rcv_nxt for its ACK, RST and FIN.
+        let at_edge = window == 0 && seq == self.rcv_nxt;
+        if !acceptable && !at_edge {
+            if !seg.has(flag::RST) {
+                // Their FIN again in TIME-WAIT (our last ACK was lost): wait the full time
+                // again (RFC 9293, section 3.10.7.4).
+                if self.state == State::TimeWait && seg.has(flag::FIN) {
+                    self.linger_at = Some(now + TIME_WAIT);
+                }
+                self.ack_now = true;
+                self.output(now, out);
+            }
+            return;
+        }
+        // 2. A reset (RFC 5961, section 3.2): believed only exactly at rcv_nxt.
+        if seg.has(flag::RST) {
+            if seq == self.rcv_nxt {
+                let error = match self.state {
+                    State::SynReceived if self.passive => None,
+                    State::SynReceived => Some(Error::Refused),
+                    State::LastAck | State::TimeWait | State::Closing => None,
+                    _ => Some(Error::Reset),
+                };
+                self.close(error, out);
+            } else {
+                out.challenge = true;
+            }
+            return;
+        }
+        // 4. A SYN in a synchronised state (RFC 5961, section 4): challenged, never believed.
+        if seg.has(flag::SYN) {
+            out.challenge = true;
+            return;
+        }
+        // 5. Without ACK, nothing more is done.
+        if !seg.has(flag::ACK) {
+            return;
+        }
+        let ack = Seq(seg.ack);
+        if self.state == State::SynReceived {
+            if ack.gt(self.snd_una) && ack.le(self.snd_max) {
+                self.state = State::Established;
+                self.snd_wnd = u32::from(seg.window) << self.snd_wscale;
+                self.max_snd_wnd = self.snd_wnd;
+                self.snd_wl1 = seq;
+                self.snd_wl2 = ack;
+                out.news.push(News::Connected);
+            } else {
+                out.reset = Some((ack, Seq(0), false));
+                return;
+            }
+        }
+        // RFC 5961, section 5.2: an ACK is believed only within what we have sent, give or
+        // take the largest window they ever offered.
+        let oldest = self.snd_una.sub(self.max_snd_wnd);
+        if ack.gt(self.snd_max) {
+            self.ack_now = true;
+            self.output(now, out);
+            return;
+        }
+        if ack.lt(oldest) {
+            self.ack_now = true;
+            self.output(now, out);
+            return;
+        }
+        // Timestamps: remember theirs when this segment starts at or before what we last
+        // acknowledged (RFC 7323, section 4.3).
+        if let (true, Some((val, ecr))) = (self.ts_ok, seg.options.timestamps) {
+            if seq.le(self.last_ack_sent) {
+                self.ts_recent = val;
+                self.ts_recent_at = now;
+            }
+            if ack.gt(self.snd_una) && ecr != 0 {
+                let rtt = self.ts_now(now).wrapping_sub(ecr);
+                if rtt < 60_000 {
+                    self.rtt.sample(Duration::ms(u64::from(rtt)));
+                }
+            }
+        }
+        self.take_sack(&seg.options);
+        self.process_ack(seg, ack, now, out);
+        if self.state == State::Closed {
+            return;
+        }
+        // 7. Data, and 8. FIN.
+        let data_states =
+            matches!(self.state, State::Established | State::FinWait1 | State::FinWait2);
+        if data_states && (!seg.payload.is_empty() || seg.has(flag::FIN)) {
+            if self.orphan && !seg.payload.is_empty() {
+                // The app is gone and can never read it (RFC 9293, section 3.10.4).
+                out.reset = Some((self.snd_nxt, self.rcv_nxt.add(seg.payload.len() as u32), true));
+                self.close(None, out);
+                return;
+            }
+            self.take_data(seq, seg.payload, seg.has(flag::FIN), now, out);
+        }
+        self.output(now, out);
+    }
+
+    fn input_syn_sent(&mut self, seg: &tcp::Segment<'_>, now: Time, out: &mut Out) {
+        let ack = Seq(seg.ack);
+        let ack_ok = seg.has(flag::ACK) && ack.gt(self.iss) && ack.le(self.snd_max);
+        if seg.has(flag::ACK) && !ack_ok {
+            if !seg.has(flag::RST) {
+                out.reset = Some((ack, Seq(0), false));
+            }
+            return;
+        }
+        if seg.has(flag::RST) {
+            // Only a reset that acknowledges our SYN means "refused" (RFC 5961, section 3.2).
+            if ack_ok {
+                self.close(Some(Error::Refused), out);
+            }
+            return;
+        }
+        if !seg.has(flag::SYN) {
+            return;
+        }
+        // Their SYN, and its options (we offered them all).
+        self.take_syn(seg, now);
+        if ack_ok {
+            self.snd_una = ack;
+            self.rexmit_next = ack;
+            self.snd_wnd = u32::from(seg.window) << self.snd_wscale;
+            self.max_snd_wnd = self.snd_wnd;
+            self.snd_wl1 = Seq(seg.seq);
+            self.snd_wl2 = ack;
+            self.rto_at = None;
+            self.tries = 0;
+            if let Some((_, at)) = self.rtt_sample.take()
+                && !self.ts_ok
+            {
+                self.rtt.sample(now - at);
+            }
+            if let (true, Some((_, ecr))) = (self.ts_ok, seg.options.timestamps)
+                && ecr != 0
+            {
+                let rtt = self.ts_now(now).wrapping_sub(ecr);
+                if rtt < 60_000 {
+                    self.rtt.sample(Duration::ms(u64::from(rtt)));
+                }
+            }
+            self.state = State::Established;
+            out.news.push(News::Connected);
+            self.ack_now = true;
+            self.output(now, out);
+        } else {
+            // Both opened at once (RFC 9293, section 3.5): answer with a SYN-ACK.
+            self.state = State::SynReceived;
+            self.send_syn(now, out);
+        }
+    }
+
+    /// Takes in their SACK blocks: only those within what we have sent and not yet had
+    /// acknowledged (RFC 2018 lets them be wrong; we only use them as hints).
+    fn take_sack(&mut self, o: &tcp::Options) {
+        if !self.sack_ok {
+            return;
+        }
+        for &(s, e) in o.sack_blocks() {
+            let (s, e) = (Seq(s), Seq(e));
+            if !(self.snd_una.lt(s) && s.lt(e) && e.le(self.snd_max)) {
+                continue;
+            }
+            add_range(&mut self.sacked, s, e);
+        }
+    }
+
+    /// Bytes they have told us they hold beyond snd_una.
+    fn sacked_bytes(&self) -> u32 {
+        self.sacked.iter().map(|(s, e)| e.since(*s)).sum()
+    }
+
+    fn process_ack(&mut self, seg: &tcp::Segment<'_>, ack: Seq, now: Time, out: &mut Out) {
+        let seq = Seq(seg.seq);
+        let wnd = u32::from(seg.window) << self.snd_wscale;
+        let flight = self.snd_nxt.since(self.snd_una);
+        if ack.gt(self.snd_una) {
+            let acked = ack.since(self.snd_una);
+            // How much of it is data (not our SYN or FIN).
+            let syn = u32::from(self.snd_una == self.iss);
+            let data_end = self.data_end();
+            let fin_acked = self.fin_queued && !self.fin_acked && ack.gt(data_end);
+            if fin_acked {
+                self.fin_acked = true;
+            }
+            let data_acked = acked - syn - u32::from(fin_acked);
+            self.buffers.send_release(data_acked as usize);
+            if data_acked > 0 && !self.told_writable {
+                self.told_writable = true;
+                out.news.push(News::Writable);
+            }
+            self.snd_una = ack;
+            if self.snd_nxt.lt(ack) {
+                self.snd_nxt = ack;
+            }
+            if self.rexmit_next.lt(ack) {
+                self.rexmit_next = ack;
+            }
+            self.sacked.retain(|(_, e)| e.gt(ack));
+            for r in self.sacked.iter_mut() {
+                r.0 = r.0.max(ack);
+            }
+            // Karn's rule: time only segments never resent.
+            if let Some((until, at)) = self.rtt_sample
+                && ack.ge(until)
+            {
+                if !self.ts_ok {
+                    self.rtt.sample(now - at);
+                }
+                self.rtt_sample = None;
+            }
+            self.tries = 0;
+            self.persist_backoff = Duration::ZERO;
+            // Recovery (RFC 6582, with SACK telling which holes to fill).
+            match self.recovery {
+                Some(recover) if ack.ge(recover) => {
+                    self.recovery = None;
+                    self.dupacks = 0;
+                    self.cc.cwnd = self.cc.ssthresh.max(u64::from(self.mss()));
+                }
+                Some(_) => {
+                    // A partial acknowledgement: the next hole is lost too.
+                    self.retransmit_hole(now, out);
+                }
+                None => {
+                    self.dupacks = 0;
+                    let srtt = self.rtt.srtt().unwrap_or(Duration::ms(100));
+                    self.cc.on_ack(u64::from(data_acked), now, srtt);
+                }
+            }
+            self.rto_at = (self.snd_una != self.snd_max).then(|| now + self.rtt.rto());
+            // Our FIN acknowledged.
+            if fin_acked {
+                match self.state {
+                    State::FinWait1 => {
+                        self.state = State::FinWait2;
+                        if self.orphan {
+                            self.linger_at = Some(now + ORPHAN_FIN_WAIT);
+                        }
+                    }
+                    State::Closing => {
+                        self.state = State::TimeWait;
+                        self.linger_at = Some(now + TIME_WAIT);
+                    }
+                    State::LastAck => {
+                        self.close(None, out);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        } else if ack == self.snd_una
+            && seg.payload.is_empty()
+            && !seg.has(flag::FIN)
+            && wnd == self.snd_wnd
+            && flight > 0
+        {
+            // A duplicate acknowledgement: three in a row mean a segment was lost (RFC 5681,
+            // section 3.2), unless we're already recovering below this point (RFC 6582, 4.1).
+            self.dupacks += 1;
+            if self.dupacks == 3 && self.recovery.is_none() {
+                self.recovery = Some(self.snd_max);
+                self.cc.on_loss(u64::from(flight));
+                self.rexmit_next = self.snd_una;
+                self.retransmit_hole(now, out);
+            } else if self.recovery.is_some() && self.dupacks > 3 {
+                self.retransmit_hole(now, out);
+            }
+        }
+        // The window they offer (RFC 9293, section 3.10.7.4, using SND.WL1 and SND.WL2 so that
+        // an old segment can't reopen it).
+        if self.snd_wl1.lt(seq) || (self.snd_wl1 == seq && self.snd_wl2.le(ack)) {
+            self.snd_wnd = wnd;
+            self.snd_wl1 = seq;
+            self.snd_wl2 = ack;
+            self.max_snd_wnd = self.max_snd_wnd.max(wnd);
+            if wnd > 0 {
+                self.persist_at = None;
+            }
+        }
+    }
+
+    /// Resends the first stretch not yet acknowledged or SACKed, from `rexmit_next`, if the
+    /// window of what's in flight allows.
+    fn retransmit_hole(&mut self, now: Time, out: &mut Out) {
+        let mss = self.mss();
+        let mut at = self.rexmit_next.max(self.snd_una);
+        // Skip what they hold.
+        loop {
+            let mut moved = false;
+            for (s, e) in &self.sacked {
+                if at.within(*s, *e) {
+                    at = *e;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        // Holes only below the highest data they've told us about (or our first unacked byte
+        // when they haven't).
+        let highest = self.sacked.iter().map(|(_, e)| *e).fold(self.snd_una.add(1), Seq::max);
+        if !at.lt(highest) || !at.lt(self.snd_max) {
+            return;
+        }
+        let next_sacked = self
+            .sacked
+            .iter()
+            .map(|(s, _)| *s)
+            .filter(|s| s.gt(at))
+            .fold(self.snd_max, |a, b| if b.lt(a) { b } else { a });
+        let data_end = self.data_end();
+        let len = next_sacked.since(at).min(mss).min(data_end.since(at)) as usize;
+        if len == 0 {
+            return;
+        }
+        let emit = Emit {
+            seq: at,
+            ack: self.rcv_nxt,
+            flags: flag::ACK,
+            window: 0,
+            options: tcp::Options::default(),
+            data_at: at.since(self.snd_una) as usize,
+            len,
+        };
+        self.push_emit(emit, now, out);
+        self.rexmit_next = at.add(len as u32);
+        // A resent segment can't be timed.
+        self.rtt_sample = None;
+        if self.rto_at.is_none() {
+            self.rto_at = Some(now + self.rtt.rto());
+        }
+    }
+
+    /// Places data (and perhaps a FIN) that arrived at `seq` (RFC 9293, section 3.10.7.4,
+    /// seventh and eighth).
+    fn take_data(&mut self, seq: Seq, data: &[u8], fin: bool, now: Time, out: &mut Out) {
+        // Trim what we already have from the front, and what lies past the window.
+        let mut seq = seq;
+        let mut data = data;
+        if seq.lt(self.rcv_nxt) {
+            let skip = (self.rcv_nxt.since(seq) as usize).min(data.len());
+            data = &data[skip..];
+            seq = self.rcv_nxt;
+        }
+        let room = self.buffers.recv_room() as u32;
+        let offset = seq.since(self.rcv_nxt);
+        let fits = room.saturating_sub(offset) as usize;
+        let mut fin = fin;
+        if data.len() > fits {
+            data = &data[..fits];
+            fin = false;
+        }
+        let gap_before = !self.ooo.is_empty();
+        if !data.is_empty() {
+            let end = seq.add(data.len() as u32);
+            let mut ranges = self.ooo.clone();
+            add_range(&mut ranges, seq, end);
+            if ranges.len() > MAX_RANGES {
+                // Too many pieces: this one is dropped, and will be sent again.
+                self.ack_now = true;
+                return;
+            }
+            self.ooo = ranges;
+            self.buffers.recv_write(offset as usize, data);
+            self.last_ooo = Some((seq, end));
+        }
+        if fin {
+            self.fin_at = Some(seq.add(data.len() as u32));
+        }
+        // Hand over whatever is now in order.
+        let mut committed = 0u32;
+        while let Some(&(s, e)) = self.ooo.first() {
+            if s.gt(self.rcv_nxt) {
+                break;
+            }
+            let n = e.since(self.rcv_nxt);
+            committed += n;
+            self.buffers.recv_commit(n as usize);
+            self.rcv_nxt = e;
+            self.ooo.remove(0);
+        }
+        if self.fin_at == Some(self.rcv_nxt) && !self.fin_received {
+            self.fin_received = true;
+            self.rcv_nxt = self.rcv_nxt.add(1);
+            self.ack_now = true;
+            match self.state {
+                State::Established => self.state = State::CloseWait,
+                State::FinWait1 => self.state = State::Closing,
+                State::FinWait2 => {
+                    self.state = State::TimeWait;
+                    self.linger_at = Some(now + TIME_WAIT);
+                }
+                _ => {}
+            }
+            committed += 1;
+        }
+        if committed > 0 && !self.told_readable {
+            self.told_readable = true;
+            out.news.push(News::Readable);
+        }
+        // Acknowledge at once when something is out of order or a gap was filled (RFC 5681,
+        // section 4.2), else every second segment, else after a short wait.
+        if offset > 0 || !self.ooo.is_empty() || gap_before {
+            self.ack_now = true;
+        } else if committed > 0 {
+            self.unacked_segments += 1;
+            if self.unacked_segments >= 2 {
+                self.ack_now = true;
+            } else if self.delack_at.is_none() {
+                self.delack_at = Some(now + DELAYED_ACK);
+            }
+        }
+    }
+
+    // ---- sending
+
+    /// Where the app's data ends in sequence space (our FIN, if any, comes after).
+    fn data_end(&self) -> Seq {
+        self.snd_una.add(self.buffers.send_len() as u32).add(u32::from(self.snd_una == self.iss))
+    }
+
+    /// The window to advertise, never shrinking it and not opening it by small amounts (the
+    /// receiver's side of silly window syndrome avoidance, RFC 9293 section 3.8.6.2.2).
+    fn advertise(&mut self) -> u16 {
+        let room = self.buffers.recv_room().min(0xffff << self.rcv_wscale) as u32;
+        let current =
+            if self.rcv_adv.gt(self.rcv_nxt) { self.rcv_adv.since(self.rcv_nxt) } else { 0 };
+        let step = self.mss().min((self.buffers.recv_capacity() / 2) as u32).max(1);
+        let mut win = room;
+        if room > current && room - current < step {
+            win = current;
+        }
+        win = win.max(current.min(room));
+        self.rcv_adv = self.rcv_nxt.add(win);
+        (win >> self.rcv_wscale).min(0xffff) as u16
+    }
+
+    /// The options every segment after the SYN carries: timestamps, and SACK blocks when we
+    /// hold data out of order (the most recent piece first, RFC 2018 section 4).
+    fn options(&self, now: Time) -> tcp::Options {
+        let mut o = tcp::Options::default();
+        if self.ts_ok {
+            o.timestamps = Some((self.ts_now(now), self.ts_recent));
+        }
+        if self.sack_ok && !self.ooo.is_empty() {
+            let max = if self.ts_ok { MAX_SACK - 1 } else { MAX_SACK };
+            let first = self
+                .last_ooo
+                .and_then(|(s, _)| self.ooo.iter().find(|(a, b)| s.within(*a, *b)).copied());
+            let mut blocks: Vec<(Seq, Seq)> = first.into_iter().collect();
+            for r in self.ooo.iter().rev() {
+                if blocks.len() == max {
+                    break;
+                }
+                if Some(*r) != first {
+                    blocks.push(*r);
+                }
+            }
+            for (i, (s, e)) in blocks.iter().enumerate() {
+                o.sack[i] = (s.0, e.0);
+            }
+            o.sack_len = blocks.len();
+        }
+        o
+    }
+
+    /// Fills in the parts every segment shares and queues it.
+    fn push_emit(&mut self, mut e: Emit, now: Time, out: &mut Out) {
+        e.ack = self.rcv_nxt;
+        e.window = self.advertise();
+        e.options = self.options(now);
+        self.last_ack_sent = self.rcv_nxt;
+        self.ack_now = false;
+        self.delack_at = None;
+        self.unacked_segments = 0;
+        out.emits.push(e);
+    }
+
+    /// Sends what may be sent now: new data within the windows, our FIN, and any ACK owed.
+    pub fn output(&mut self, now: Time, out: &mut Out) {
+        let sending = matches!(
+            self.state,
+            State::Established
+                | State::CloseWait
+                | State::FinWait1
+                | State::Closing
+                | State::LastAck
+        );
+        if sending {
+            self.send_data(now, out);
+        }
+        if self.ack_now && !matches!(self.state, State::SynSent | State::Closed) {
+            let e = Emit {
+                seq: self.snd_nxt,
+                ack: self.rcv_nxt,
+                flags: flag::ACK,
+                window: 0,
+                options: tcp::Options::default(),
+                data_at: 0,
+                len: 0,
+            };
+            self.push_emit(e, now, out);
+        }
+    }
+
+    fn send_data(&mut self, now: Time, out: &mut Out) {
+        let mss = self.mss();
+        loop {
+            let data_end = self.data_end();
+            let unsent = if self.snd_nxt.lt(data_end) { data_end.since(self.snd_nxt) } else { 0 };
+            let flight = self.snd_nxt.since(self.snd_una).saturating_sub(self.sacked_bytes());
+            // In recovery each duplicate ACK lets one more segment out (RFC 5681's inflation).
+            let inflate = if self.recovery.is_some() {
+                u64::from(self.dupacks.saturating_sub(3)) * u64::from(mss)
+            } else {
+                0
+            };
+            let cwnd = (self.cc.cwnd + inflate).min(u64::from(u32::MAX)) as u32;
+            let limit = self.snd_wnd.min(cwnd);
+            let usable = limit.saturating_sub(flight);
+            if unsent == 0 {
+                break;
+            }
+            let len = unsent.min(mss).min(usable);
+            if len == 0 {
+                // A closed window with data waiting: probe it now and then (RFC 9293, 3.8.6.1).
+                if self.snd_wnd == 0 && self.rto_at.is_none() && self.persist_at.is_none() {
+                    self.persist_backoff = self.rtt.rto();
+                    self.persist_at = Some(now + self.persist_backoff);
+                }
+                break;
+            }
+            // Nagle (RFC 9293, section 3.7.4) and the sender's silly window avoidance: send a
+            // short segment only when it is all there is and nothing is unacknowledged, or it
+            // is at least half the largest window they have offered.
+            let full = len == mss;
+            let last = len == unsent && self.snd_nxt == self.snd_una;
+            let big = len >= self.max_snd_wnd / 2 && self.max_snd_wnd > 0;
+            if !(full || last || big || self.override_now) {
+                // With nothing in flight, no acknowledgement will come to change this: send
+                // what fits after a short wait.
+                if self.snd_nxt == self.snd_una && self.override_at.is_none() {
+                    self.override_at = Some(now + OVERRIDE);
+                }
+                break;
+            }
+            self.override_now = false;
+            self.override_at = None;
+            let flags = if len == unsent { flag::ACK | flag::PSH } else { flag::ACK };
+            let data_at = self.snd_nxt.since(self.snd_una) as usize;
+            let seq = self.snd_nxt;
+            let e = Emit {
+                seq,
+                ack: self.rcv_nxt,
+                flags,
+                window: 0,
+                options: tcp::Options::default(),
+                data_at,
+                len: len as usize,
+            };
+            self.push_emit(e, now, out);
+            let resend = self.snd_nxt.lt(self.snd_max);
+            self.snd_nxt = self.snd_nxt.add(len);
+            self.snd_max = self.snd_max.max(self.snd_nxt);
+            if !resend && self.rtt_sample.is_none() {
+                self.rtt_sample = Some((self.snd_nxt, now));
+            }
+            if self.rto_at.is_none() {
+                self.rto_at = Some(now + self.rtt.rto());
+            }
+        }
+        // Our FIN, once everything before it is sent.
+        let data_end = self.data_end();
+        if self.fin_queued
+            && !self.fin_acked
+            && self.snd_nxt == data_end
+            && matches!(
+                self.state,
+                State::Established
+                    | State::CloseWait
+                    | State::FinWait1
+                    | State::Closing
+                    | State::LastAck
+            )
+        {
+            let e = Emit {
+                seq: data_end,
+                ack: self.rcv_nxt,
+                flags: flag::FIN | flag::ACK,
+                window: 0,
+                options: tcp::Options::default(),
+                data_at: 0,
+                len: 0,
+            };
+            self.push_emit(e, now, out);
+            self.snd_nxt = data_end.add(1);
+            self.snd_max = self.snd_max.max(self.snd_nxt);
+            match self.state {
+                State::Established => self.state = State::FinWait1,
+                State::CloseWait => self.state = State::LastAck,
+                _ => {}
+            }
+            if self.rto_at.is_none() {
+                self.rto_at = Some(now + self.rtt.rto());
+            }
+        }
+    }
+
+    // ---- what the app asks
+
+    /// The app wrote, or read: send what may go, and open the window if it grew enough.
+    pub fn ready(&mut self, now: Time, out: &mut Out) {
+        self.told_readable = false;
+        self.told_writable = false;
+        if matches!(self.state, State::SynSent | State::SynReceived | State::Closed) {
+            return;
+        }
+        let current =
+            if self.rcv_adv.gt(self.rcv_nxt) { self.rcv_adv.since(self.rcv_nxt) } else { 0 };
+        let room = self.buffers.recv_room().min(0xffff << self.rcv_wscale) as u32;
+        let step = (2 * self.mss()).min((self.buffers.recv_capacity() / 2) as u32);
+        if room >= current + step || (current == 0 && room > 0) {
+            self.ack_now = true;
+        }
+        self.output(now, out);
+    }
+
+    /// The app has nothing more to send: our FIN goes after what is queued.
+    pub fn shutdown(&mut self, now: Time, out: &mut Out) {
+        if self.fin_queued {
+            return;
+        }
+        match self.state {
+            State::SynSent => self.close(None, out),
+            State::SynReceived | State::Established | State::CloseWait => {
+                self.fin_queued = true;
+                self.output(now, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The app let go of the connection. With data it never read, the other end is told at once
+    /// with a reset (RFC 9293, section 3.10.4); otherwise the connection finishes by itself.
+    pub fn release(&mut self, unread: bool, now: Time, out: &mut Out) {
+        self.orphan = true;
+        if unread || self.state == State::SynSent {
+            self.abort(out);
+            return;
+        }
+        self.shutdown(now, out);
+        if self.state == State::FinWait2 {
+            self.linger_at = Some(now + ORPHAN_FIN_WAIT);
+        }
+    }
+
+    /// Ends the connection at once with a reset.
+    pub fn abort(&mut self, out: &mut Out) {
+        if !matches!(self.state, State::SynSent | State::Closed | State::TimeWait) {
+            out.reset = Some((self.snd_nxt, self.rcv_nxt, true));
+        }
+        self.close(None, out);
+    }
+
+    fn close(&mut self, error: Option<Error>, out: &mut Out) {
+        self.state = State::Closed;
+        self.rto_at = None;
+        self.persist_at = None;
+        self.delack_at = None;
+        self.linger_at = None;
+        out.news.push(News::Closed(error));
+    }
+
+    // ---- timers
+
+    /// When this connection's next timer is due.
+    pub fn deadline(&self) -> Option<Time> {
+        [self.rto_at, self.persist_at, self.delack_at, self.linger_at, self.override_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Runs the timers due by `now`.
+    pub fn timers(&mut self, now: Time, out: &mut Out) {
+        if self.linger_at.is_some_and(|t| t <= now) {
+            self.close(None, out);
+            return;
+        }
+        if self.override_at.is_some_and(|t| t <= now) {
+            self.override_at = None;
+            self.override_now = true;
+            self.output(now, out);
+            self.override_now = false;
+        }
+        if self.delack_at.is_some_and(|t| t <= now) {
+            self.delack_at = None;
+            self.ack_now = true;
+            self.output(now, out);
+        }
+        if self.persist_at.is_some_and(|t| t <= now) {
+            // A window probe: an ACK just behind what they have acknowledged, which they must
+            // answer with their window.
+            self.persist_backoff = self.persist_backoff.doubled(super::rtt::MAX);
+            self.persist_at = Some(now + self.persist_backoff);
+            let e = Emit {
+                seq: self.snd_una.sub(1),
+                ack: self.rcv_nxt,
+                flags: flag::ACK,
+                window: 0,
+                options: tcp::Options::default(),
+                data_at: 0,
+                len: 0,
+            };
+            self.push_emit(e, now, out);
+        }
+        if self.rto_at.is_some_and(|t| t <= now) {
+            self.retransmit_timeout(now, out);
+        }
+    }
+
+    fn retransmit_timeout(&mut self, now: Time, out: &mut Out) {
+        self.rto_at = None;
+        self.tries += 1;
+        self.rtt.back_off();
+        self.rtt_sample = None;
+        match self.state {
+            State::SynSent | State::SynReceived => {
+                if self.tries >= SYN_TRIES {
+                    let error = if self.passive { None } else { Some(Error::TimedOut) };
+                    self.close(error, out);
+                } else {
+                    self.send_syn(now, out);
+                }
+            }
+            State::Closed | State::TimeWait | State::FinWait2 => {}
+            _ => {
+                if self.tries >= DATA_TRIES {
+                    out.reset = Some((self.snd_nxt, self.rcv_nxt, true));
+                    self.close(Some(Error::TimedOut), out);
+                    return;
+                }
+                // Everything unacknowledged is presumed lost: start again from one segment.
+                let flight = self.snd_max.since(self.snd_una);
+                self.cc.on_timeout(u64::from(flight));
+                self.sacked.clear();
+                self.recovery = None;
+                self.dupacks = 0;
+                // Going back to the oldest unacknowledged byte resends a FIN already sent too,
+                // since `send_data` sends it whenever everything before it has gone.
+                self.snd_nxt = self.snd_una;
+                self.rexmit_next = self.snd_una;
+                self.rto_at = Some(now + self.rtt.rto());
+                self.output(now, out);
+                if self.rto_at.is_none() {
+                    self.rto_at = Some(now + self.rtt.rto());
+                }
+            }
+        }
+    }
+
+    // ---- for the stack
+
+    /// Sends an ACK now (a challenge ACK, RFC 5961, once the stack's rate allows it).
+    pub fn send_ack(&mut self, now: Time, out: &mut Out) {
+        self.ack_now = true;
+        self.output(now, out);
+    }
+
+    /// Whether the other end has finished sending.
+    pub fn peer_finished(&self) -> bool {
+        self.fin_received
+    }
+}
+
+/// Adds `[s, e)` to sorted, non-overlapping `ranges`, merging what touches it.
+fn add_range(ranges: &mut Vec<(Seq, Seq)>, s: Seq, e: Seq) {
+    let (mut s, mut e) = (s, e);
+    ranges.retain(|&(a, b)| {
+        if a.le(e) && s.le(b) {
+            if a.lt(s) {
+                s = a;
+            }
+            if b.gt(e) {
+                e = b;
+            }
+            false
+        } else {
+            true
+        }
+    });
+    let at = ranges.partition_point(|(a, _)| a.lt(s));
+    ranges.insert(at, (s, e));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_merge() {
+        let mut r = Vec::new();
+        add_range(&mut r, Seq(10), Seq(20));
+        add_range(&mut r, Seq(30), Seq(40));
+        add_range(&mut r, Seq(20), Seq(30));
+        assert_eq!(r, [(Seq(10), Seq(40))]);
+        add_range(&mut r, Seq(5), Seq(6));
+        add_range(&mut r, Seq(50), Seq(60));
+        assert_eq!(r, [(Seq(5), Seq(6)), (Seq(10), Seq(40)), (Seq(50), Seq(60))]);
+        add_range(&mut r, Seq(0), Seq(100));
+        assert_eq!(r, [(Seq(0), Seq(100))]);
+    }
+}

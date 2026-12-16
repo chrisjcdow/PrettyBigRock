@@ -31,14 +31,14 @@ const PING_DATA: usize = 56;
 
 /// A token bucket: `rate` tokens a second, holding at most `burst`. Each message takes one.
 #[derive(Default)]
-struct Bucket {
+pub(super) struct Bucket {
     /// Thousandths of a token; `None` until first used (then full).
     milli: Option<u64>,
     last: Time,
 }
 
 impl Bucket {
-    fn take(&mut self, now: Time, rate: u64, burst: u64) -> bool {
+    pub(super) fn take(&mut self, now: Time, rate: u64, burst: u64) -> bool {
         let full = burst * 1000;
         let have = match self.milli {
             None => full,

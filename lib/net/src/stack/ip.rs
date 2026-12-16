@@ -266,6 +266,7 @@ impl Stack {
                 self.receive_icmp(card, s, d, payload, group, now)
             }
             (protocol::UDP, _, _) => self.receive_udp(card, src, dst, payload, packet, group, now),
+            (protocol::TCP, _, _) => self.receive_tcp(card, src, dst, payload, group, now),
             _ => {
                 // An unknown protocol (and TCP, until it comes): "protocol unreachable" for
                 // IPv4 (RFC 1122, section 3.2.2.1).
@@ -384,6 +385,8 @@ impl Stack {
         let e = self.path_mtu.entry(dst).or_insert((usize::MAX, now));
         e.0 = e.0.min(mtu);
         e.1 = now + PATH_MTU_FOR;
+        let mtu = e.0;
+        self.tcp_path_mtu(dst, mtu);
     }
 
     // ---- sending

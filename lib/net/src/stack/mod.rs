@@ -22,6 +22,7 @@ mod ip;
 mod neighbour;
 mod reassembly;
 mod slaac;
+mod tcp;
 #[cfg(test)]
 mod tests;
 mod udp;
@@ -37,6 +38,8 @@ use reassembly::Reassembly;
 
 pub use dhcp::Lease;
 pub use icmp::PingId;
+pub use tcp::buffers::{Buffers, VecBuffers};
+pub use tcp::{ListenerId, TcpId, TcpState};
 pub use udp::{Datagram, UdpId};
 
 /// A card the stack was given, by the order cards were added.
@@ -63,6 +66,10 @@ pub enum Error {
     BadAddress,
     /// No answer came in time.
     TimedOut,
+    /// The other end refused the connection (nothing listens there).
+    Refused,
+    /// The other end reset the connection.
+    Reset,
 }
 
 /// News for the service, taken with [`Stack::event`].
@@ -91,6 +98,22 @@ pub enum Event {
     /// A card's addresses changed (DHCP gave or took one, SLAAC made or dropped one): the
     /// service looks again at [`Stack::ipv4`], [`Stack::ipv6`] and [`Stack::lease`].
     AddressesChanged(CardId),
+    /// A connection we opened is open.
+    TcpConnected(TcpId),
+    /// A listener has a connection waiting: take it with [`Stack::tcp_accept`].
+    TcpIncoming(ListenerId),
+    /// A connection has data to read, or the other end has finished (said once until the app
+    /// calls [`Stack::tcp_ready`]).
+    TcpReadable(TcpId),
+    /// Room was freed in a connection's send buffer (said once until [`Stack::tcp_ready`]).
+    TcpWritable(TcpId),
+    /// A connection is gone, and why (`None`: closed normally). Its id means nothing after.
+    TcpClosed {
+        /// Which.
+        id: TcpId,
+        /// Why, if not normally.
+        error: Option<Error>,
+    },
 }
 
 /// The limits of note 0038, section 7, as reported in [`Event::Limit`].
@@ -230,6 +253,7 @@ pub struct Stack {
     ident_v4: u16,
     /// The secret stable IPv6 addresses are made from (RFC 7217).
     stable_secret: [u8; 32],
+    tcp: tcp::Tcp,
 }
 
 impl Stack {
@@ -239,6 +263,7 @@ impl Stack {
         let mut rng = Rng::new(seed);
         let ident_v4 = rng.u16();
         let stable_secret = rng.secret();
+        let tcp = tcp::Tcp::new(rng.secret());
         Stack {
             cards: Vec::new(),
             rng,
@@ -253,6 +278,7 @@ impl Stack {
             path_mtu: BTreeMap::new(),
             ident_v4,
             stable_secret,
+            tcp,
         }
     }
 
@@ -406,6 +432,7 @@ impl Stack {
         self.poll_slaac(now);
         self.poll_reassembly(now);
         self.poll_pings(now);
+        self.poll_tcp(now);
         self.path_mtu.retain(|_, (_, until)| *until > now);
         let mut next = None;
         for c in &self.cards {
@@ -415,6 +442,7 @@ impl Stack {
         }
         next = earliest(next, self.reassembly.next_deadline());
         next = earliest(next, self.icmp.next_deadline());
+        next = earliest(next, self.tcp.next_deadline());
         next
     }
 
