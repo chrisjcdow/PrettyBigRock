@@ -4,7 +4,17 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 10 December 2026: **M8 stage 6 (network devices, note 0037) is built**: `pbr.net`,
+Updated 16 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** Roxy visit 1 is
+done (below). `lib/net` so far (host-tested, 77 tests): the wire formats read strictly
+(`37355d1`), the stack's core with neighbour caches, routing, reassembly, ICMP and UDP
+(`799d339`), the DHCP client with RFC 5227's probing (`ee24a3d`), and SLAAC with RFC 7217 stable
+and RFC 8981 temporary addresses, router advertisements and MLD (`73f83a7`). **Next in stage
+7**: TCP, then DNS and NTP in `lib/net`; the cross-check against `testnet.py`; fuzz targets;
+then `services/net`, kernel 1.7, the capability, `lib/socket` and the shell's commands. Roxy
+visit 2 will use PItato running `testnet.py --raw eth0` as Roxy's whole network (Chris, 16
+December), so note 0043's "an address from his router" becomes PItato's.
+
+Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
 patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test's network card
 test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:

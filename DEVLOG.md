@@ -2009,3 +2009,21 @@ it into `build/firmware`, and a build given `PBR_FIRMWARE` refuses another versi
 file. Realtek's licence asks for its notice to go with the file, so it does, in the archive and
 on the boot partition as `PBR/firmware/rtl_nic/r8169.txt` (the boot partition keeps 8.3 names
 only, which the first try at `LICENSE.r8169` found).
+
+**Stage 7 begins** (16 December; Chris: "Go for it", with PItato as the test network for visit
+2 too). `lib/net`, the protocols with no I/O, in layers, each committed with its tests:
+- The wire formats (`37355d1`): Ethernet, ARP, IPv4, IPv6 with extension headers, ICMP, ICMPv6
+  with neighbour discovery and MLD, UDP, TCP's header and options. Every refusal the RFCs make
+  compulsory is made with a reason the stack counts; IPv6's parameter problems say where.
+- The stack's core (`799d339`): `receive`, `poll`, `transmit`, `event`. The tables are ordered
+  maps, not hash tables keyed with a secret: nothing an attacker chooses can make a lookup slow,
+  and there is no secret to keep (note 0038, Changes). Two stacks on a simulated wire ping each
+  other and pass a 20,000-byte datagram in fragments both ways. The first try kept only three
+  frames waiting for a neighbour's address, losing most of a fragmented datagram; now 64 a
+  neighbour and 256 KiB a card.
+- DHCP (`ee24a3d`), anonymous by RFC 7844, with three ARP probes before an address is used and
+  a defence of it afterwards.
+- SLAAC and MLD (`73f83a7`). A timer whose moment had passed (an address's preferred lifetime)
+  stayed in `poll`'s answer and made a test spin until the runner's time limit; deadlines now
+  count only what is still to come, and the test helper fails on a timer that never clears.
+
