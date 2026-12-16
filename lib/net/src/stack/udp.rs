@@ -69,6 +69,10 @@ impl Stack {
             self.limit(Limit::Sockets);
             return Err(Error::TooMany);
         }
+        // DHCP's client port is the stack's own.
+        if port == crate::wire::dhcp::CLIENT_PORT {
+            return Err(Error::PortInUse);
+        }
         let port = if port == 0 {
             // A random free port; with at most 16,384 sockets in 16,384 ports, a free one is
             // found by a random start and a walk.
@@ -157,6 +161,16 @@ impl Stack {
     ) -> Result<(), Discard> {
         let ps = pseudo(src, dst, protocol::UDP, payload.len());
         let d = udp::parse(payload, ps, src.is_ipv6())?;
+        if let (IpAddr::V4(_), crate::wire::dhcp::CLIENT_PORT, crate::wire::dhcp::SERVER_PORT) =
+            (src, d.dst_port, d.src_port)
+        {
+            return self.receive_dhcp(card, d.payload, now);
+        }
+        // Before DHCP gives an address, IPv4 takes unicast datagrams for any address, for
+        // DHCP's sake; nothing else may have them.
+        if !group && !self.is_ours(card, dst) {
+            return Err(Discard::NotForUs);
+        }
         let Some(id) = self.udp.ports.get(&d.dst_port).copied() else {
             if !group {
                 match (src, dst) {

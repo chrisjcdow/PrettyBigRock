@@ -16,6 +16,7 @@
 //! same as their usual case whatever keys arrive, so a flood of chosen addresses can't slow a
 //! lookup, which is what keying a hash table with a secret would otherwise have to ensure.
 
+mod dhcp;
 mod icmp;
 mod ip;
 mod neighbour;
@@ -33,6 +34,7 @@ use alloc::vec::Vec;
 use neighbour::Neighbours;
 use reassembly::Reassembly;
 
+pub use dhcp::Lease;
 pub use icmp::PingId;
 pub use udp::{Datagram, UdpId};
 
@@ -85,6 +87,9 @@ pub enum Event {
     },
     /// A limit of section 7 was reached for the first time since the stack started.
     Limit(Limit),
+    /// A card's addresses changed (DHCP gave or took one, SLAAC made or dropped one): the
+    /// service looks again at [`Stack::ipv4`], [`Stack::ipv6`] and [`Stack::lease`].
+    AddressesChanged(CardId),
 }
 
 /// The limits of note 0038, section 7, as reported in [`Event::Limit`].
@@ -202,6 +207,7 @@ struct Card {
     /// IPv6 routers that may be the default route, and until when.
     routers_v6: Vec<(Ipv6Addr, Time)>,
     neighbours: Neighbours,
+    dhcp: dhcp::Client,
 }
 
 /// The whole stack.
@@ -262,18 +268,34 @@ impl Stack {
             ipv6: Vec::new(),
             routers_v6: Vec::new(),
             neighbours,
+            dhcp: dhcp::Client::default(),
         });
         id
     }
 
-    /// Tells the stack a card's link came up or went down. Going down forgets its neighbours
-    /// (they may be different machines when it comes back).
-    pub fn set_link(&mut self, card: CardId, up: bool) {
-        if let Some(c) = self.cards.get_mut(usize::from(card.0)) {
-            c.up = up;
-            if !up {
-                c.neighbours.forget();
+    /// Tells the stack a card's link came up or went down. Coming up starts DHCP; going down
+    /// stops it and forgets the card's neighbours (they may be different machines when it
+    /// comes back).
+    pub fn set_link(&mut self, card: CardId, up: bool, now: Time) {
+        let Some(c) = self.cards.get_mut(usize::from(card.0)) else { return };
+        let was = c.up;
+        c.up = up;
+        match (was, up) {
+            (false, true) => self.dhcp_start(card, now),
+            (true, false) => {
+                self.card_mut(card).neighbours.forget();
+                self.dhcp_stop(card);
             }
+            _ => {}
+        }
+    }
+
+    /// Sets up a card without DHCP (tests, and fixed addresses in M14): its link up, its
+    /// IPv4 settings given.
+    pub fn set_link_static(&mut self, card: CardId, config: Option<Ipv4Config>) {
+        if let Some(c) = self.cards.get_mut(usize::from(card.0)) {
+            c.up = true;
+            c.ipv4 = config;
         }
     }
 
@@ -369,12 +391,14 @@ impl Stack {
     /// waiting on time).
     pub fn poll(&mut self, now: Time) -> Option<Time> {
         self.poll_neighbours(now);
+        self.poll_dhcp(now);
         self.poll_reassembly(now);
         self.poll_pings(now);
         self.path_mtu.retain(|_, (_, until)| *until > now);
         let mut next = None;
         for c in &self.cards {
             next = earliest(next, c.neighbours.next_deadline());
+            next = earliest(next, c.dhcp.next_deadline());
         }
         next = earliest(next, self.reassembly.next_deadline());
         next = earliest(next, self.icmp.next_deadline());

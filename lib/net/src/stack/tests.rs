@@ -26,8 +26,7 @@ fn config(addr: Ipv4Addr) -> Ipv4Config {
 fn stack(seed: u8, mac: Mac, ip: Ipv4Addr, ll: Ipv6Addr) -> (Stack, CardId) {
     let mut s = Stack::new([seed; 32]);
     let c = s.add_card(mac, 1500);
-    s.set_link(c, true);
-    s.set_ipv4(c, Some(config(ip)));
+    s.set_link_static(c, Some(config(ip)));
     s.add_ipv6(
         c,
         Ipv6Address { addr: ll, prefix_len: 64, state: AddressState::Preferred, temporary: false },
@@ -235,11 +234,8 @@ fn refuses_martians_and_unicast_in_broadcast_frames() {
 fn the_strong_host_model_keeps_cards_apart() {
     let (mut s, c0) = stack(1, MAC_A, IP_A, LL_A);
     let c1 = s.add_card(MAC_B, 1500);
-    s.set_link(c1, true);
-    s.set_ipv4(
-        c1,
-        Some(Ipv4Config { addr: Ipv4Addr::new(10, 0, 0, 5), prefix_len: 24, router: None }),
-    );
+    let other = Ipv4Config { addr: Ipv4Addr::new(10, 0, 0, 5), prefix_len: 24, router: None };
+    s.set_link_static(c1, Some(other));
     // A ping for card 1's address arriving on card 0.
     let ping =
         frame_v4(MAC_A, IP_R, Ipv4Addr::new(10, 0, 0, 5), protocol::ICMP, &echo_v4(false, 1, 1));
@@ -639,4 +635,261 @@ fn the_neighbour_cache_is_bounded() {
     }
     assert!(s.card(CardId(0)).neighbours.len() <= neighbour::MAX_ENTRIES);
     assert!(events(&mut s).contains(&Event::Limit(Limit::Neighbours)));
+}
+
+// ---- DHCP
+
+use crate::wire::dhcp;
+
+/// What a client message we sent says: its type, transaction ID, `ciaddr`, the IP and Ethernet
+/// addresses it went to, and its options by code.
+struct Sent {
+    kind: u8,
+    xid: u32,
+    ciaddr: Ipv4Addr,
+    ip_src: Ipv4Addr,
+    ip_dst: Ipv4Addr,
+    eth_dst: Mac,
+    options: std::collections::BTreeMap<u8, Vec<u8>>,
+}
+
+fn sent_dhcp(f: &[u8]) -> Option<Sent> {
+    let e = ethernet::parse(f).ok()?;
+    if e.ethertype != ethernet::ethertype::IPV4 {
+        return None;
+    }
+    let p = ipv4::parse(e.payload).ok()?;
+    let ps = pseudo(p.src.into(), p.dst.into(), protocol::UDP, p.payload.len());
+    let d = udp::parse(p.payload, ps, false).ok()?;
+    if (d.src_port, d.dst_port) != (68, 67) {
+        return None;
+    }
+    let m = d.payload;
+    assert_eq!(&m[236..240], &[99, 130, 83, 99]);
+    let mut options = std::collections::BTreeMap::new();
+    let mut o = &m[240..];
+    while let [code, rest @ ..] = o {
+        if *code == 255 {
+            break;
+        }
+        if *code == 0 {
+            o = rest;
+            continue;
+        }
+        let len = usize::from(rest[0]);
+        options.insert(*code, rest[1..1 + len].to_vec());
+        o = &rest[1 + len..];
+    }
+    Some(Sent {
+        kind: options[&53][0],
+        xid: u32::from_be_bytes([m[4], m[5], m[6], m[7]]),
+        ciaddr: Ipv4Addr::new(m[12], m[13], m[14], m[15]),
+        ip_src: p.src,
+        ip_dst: p.dst,
+        eth_dst: e.dst,
+        options,
+    })
+}
+
+const SERVER: Ipv4Addr = IP_R;
+const OFFERED: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 150);
+
+/// A server's answer, broadcast, with the usual options and a lease of `lease` seconds.
+fn dhcp_reply(kind: u8, xid: u32, yiaddr: Ipv4Addr, lease: u32) -> Vec<u8> {
+    let mut o = Vec::from([53, 1, kind, 54, 4]);
+    o.extend_from_slice(&SERVER.octets());
+    o.extend_from_slice(&[1, 4, 255, 255, 255, 0, 3, 4]);
+    o.extend_from_slice(&IP_R.octets());
+    o.extend_from_slice(&[6, 8, 192, 168, 77, 1, 1, 1, 1, 1, 42, 4, 192, 168, 77, 1]);
+    o.extend_from_slice(&[15, 8]);
+    o.extend_from_slice(b"test.pbr");
+    o.extend_from_slice(&[51, 4]);
+    o.extend_from_slice(&lease.to_be_bytes());
+    let mut m = Vec::new();
+    dhcp::write_reply(&mut m, xid, MAC_A, yiaddr, &o);
+    let d = udp_v4(SERVER, Ipv4Addr::BROADCAST, 67, 68, &m);
+    frame_v4(Mac::BROADCAST, SERVER, Ipv4Addr::BROADCAST, protocol::UDP, &d)
+}
+
+/// A stack with one card whose link has just come up (so DHCP has started).
+fn dhcp_stack() -> (Stack, CardId) {
+    let mut s = Stack::new([7; 32]);
+    let c = s.add_card(MAC_A, 1500);
+    s.set_link(c, true, T0);
+    (s, c)
+}
+
+/// Runs the stack's timers from `from` up to `until`, collecting what it sends.
+fn run_until(s: &mut Stack, from: Time, until: Time) -> (Vec<Vec<u8>>, Time) {
+    let mut now = from;
+    let mut out = drain(s);
+    while let Some(next) = s.poll(now) {
+        if next > until {
+            break;
+        }
+        now = next.max(now);
+        s.poll(now);
+        out.extend(drain(s));
+    }
+    (out, now)
+}
+
+fn arps(out: &[Vec<u8>]) -> Vec<arp::Arp> {
+    out.iter()
+        .filter_map(|f| ethernet::parse(f).ok().filter(|e| e.ethertype == ethernet::ethertype::ARP))
+        .map(|e| arp::parse(e.payload).unwrap())
+        .collect()
+}
+
+/// Takes a fresh stack through DISCOVER, OFFER, REQUEST, ACK and the ARP probes to a lease.
+fn leased() -> (Stack, CardId, Time) {
+    let (mut s, c) = dhcp_stack();
+    let out = drain(&mut s);
+    let d = sent_dhcp(&out[0]).expect("a DISCOVER");
+    assert_eq!(d.kind, dhcp::kind::DISCOVER);
+    s.receive(c, &dhcp_reply(dhcp::kind::OFFER, d.xid, OFFERED, 3600), T0);
+    let r = sent_dhcp(&drain(&mut s)[0]).expect("a REQUEST");
+    assert_eq!(r.kind, dhcp::kind::REQUEST);
+    assert_eq!(r.options[&50], OFFERED.octets());
+    assert_eq!(r.options[&54], SERVER.octets());
+    s.receive(c, &dhcp_reply(dhcp::kind::ACK, r.xid, OFFERED, 3600), T0);
+    assert!(s.ipv4(c).is_none(), "not used before probing");
+    let (out, now) = run_until(&mut s, T0, T0 + Duration::secs(20));
+    // Three probes from 0.0.0.0, then two announcements.
+    let a = arps(&out);
+    assert_eq!(a.len(), 5);
+    assert!(a[..3].iter().all(|a| a.sender_ip.is_unspecified() && a.target_ip == OFFERED));
+    assert!(a[3..].iter().all(|a| a.sender_ip == OFFERED && a.target_ip == OFFERED));
+    (s, c, now)
+}
+
+#[test]
+fn dhcp_gets_an_address_after_probing() {
+    let (mut s, c, now) = leased();
+    assert!(now >= T0 + Duration::secs(4), "probing takes four to seven seconds");
+    assert_eq!(s.ipv4(c), Some(&Ipv4Config { addr: OFFERED, prefix_len: 24, router: Some(IP_R) }));
+    let l = s.lease(c).unwrap();
+    assert_eq!(l.dns, [IP_R, Ipv4Addr::new(1, 1, 1, 1)]);
+    assert_eq!(l.ntp, [IP_R]);
+    assert_eq!(l.domain.as_deref(), Some("test.pbr"));
+    assert!(events(&mut s).contains(&Event::AddressesChanged(c)));
+}
+
+#[test]
+fn dhcp_sends_nothing_about_the_machine() {
+    let (mut s, _) = dhcp_stack();
+    let d = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    assert_eq!(
+        (d.ip_src, d.ip_dst, d.eth_dst),
+        (Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, Mac::BROADCAST)
+    );
+    // Only the type, the options wanted, and the hardware address as identifier.
+    assert_eq!(d.options.keys().copied().collect::<Vec<u8>>(), [53, 55, 61]);
+    let mut id = Vec::from([1u8]);
+    id.extend_from_slice(&MAC_A.0);
+    assert_eq!(d.options[&61], id);
+}
+
+#[test]
+fn dhcp_discover_backs_off() {
+    let (mut s, _) = dhcp_stack();
+    let (out, _) = run_until(&mut s, T0, T0 + Duration::secs(200));
+    // At 0, about 4, 12, 28, 60, 124 and 188 seconds.
+    assert_eq!(out.iter().filter(|f| sent_dhcp(f).is_some()).count(), 7);
+}
+
+#[test]
+fn dhcp_declines_an_address_someone_answers_for() {
+    let (mut s, c) = dhcp_stack();
+    let d = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    s.receive(c, &dhcp_reply(dhcp::kind::OFFER, d.xid, OFFERED, 3600), T0);
+    let r = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    s.receive(c, &dhcp_reply(dhcp::kind::ACK, r.xid, OFFERED, 3600), T0);
+    let (_, now) = run_until(&mut s, T0, T0 + Duration::ms(1500));
+    // Someone already has it.
+    s.receive(c, &arp_reply(MAC_B, OFFERED, Mac::BROADCAST, OFFERED), now);
+    let decline = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    assert_eq!(decline.kind, dhcp::kind::DECLINE);
+    assert_eq!(decline.options[&50], OFFERED.octets());
+    assert!(!decline.options.contains_key(&55));
+    assert!(s.ipv4(c).is_none());
+    // A fresh DISCOVER only after ten seconds.
+    let (out, _) = run_until(&mut s, now, now + Duration::ms(9999));
+    assert!(out.iter().all(|f| sent_dhcp(f).is_none()));
+    let (out, _) = run_until(&mut s, now, now + Duration::secs(11));
+    assert!(out.iter().filter_map(|f| sent_dhcp(f)).any(|d| d.kind == dhcp::kind::DISCOVER));
+}
+
+#[test]
+fn dhcp_renews_at_t1_rebinds_at_t2_and_lets_go_at_the_end() {
+    let (mut s, c, now) = leased();
+    // At T1 (1800 s) it renews with the server, from our address, once it has the server's
+    // hardware address.
+    let (out, now) = run_until(&mut s, now, T0 + Duration::secs(1801));
+    assert!(out.iter().all(|f| sent_dhcp(f).is_none()));
+    assert_eq!(arps(&out).last().map(|a| a.target_ip), Some(SERVER));
+    s.receive(c, &arp_reply(MAC_R, IP_R, MAC_A, OFFERED), now);
+    let renew = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    assert_eq!(
+        (renew.kind, renew.ciaddr, renew.ip_dst, renew.eth_dst),
+        (dhcp::kind::REQUEST, OFFERED, SERVER, MAC_R)
+    );
+    assert!(!renew.options.contains_key(&50) && !renew.options.contains_key(&54));
+    // Unanswered, it rebinds by broadcast at T2 (3150 s).
+    let (out, now) = run_until(&mut s, now, T0 + Duration::secs(3160));
+    let rebind = out.iter().rev().find_map(|f| sent_dhcp(f)).unwrap();
+    assert_eq!((rebind.ip_dst, rebind.ciaddr), (Ipv4Addr::BROADCAST, OFFERED));
+    // An ACK gives another hour.
+    s.receive(c, &dhcp_reply(dhcp::kind::ACK, rebind.xid, OFFERED, 3600), now);
+    assert!(s.ipv4(c).is_some());
+    // With no more answers, the address goes when that lease ends: an hour from when
+    // rebinding began, a few seconds before `now`.
+    let (_, at) = run_until(&mut s, now, now + Duration::secs(3580));
+    assert!(s.ipv4(c).is_some());
+    run_until(&mut s, at, now + Duration::secs(3601));
+    assert!(s.ipv4(c).is_none());
+}
+
+#[test]
+fn dhcp_asks_for_the_same_address_after_the_link_returns() {
+    let (mut s, c, now) = leased();
+    s.set_link(c, false, now);
+    let later = now + Duration::secs(5);
+    s.set_link(c, true, later);
+    let r = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    assert_eq!((r.kind, r.ciaddr), (dhcp::kind::REQUEST, Ipv4Addr::UNSPECIFIED));
+    assert_eq!(r.options[&50], OFFERED.octets());
+    assert!(!r.options.contains_key(&54));
+    // A NAK sends it back to the start.
+    s.receive(c, &dhcp_reply(dhcp::kind::NAK, r.xid, Ipv4Addr::UNSPECIFIED, 0), later);
+    assert!(s.ipv4(c).is_none());
+    assert_eq!(sent_dhcp(&drain(&mut s)[0]).unwrap().kind, dhcp::kind::DISCOVER);
+}
+
+#[test]
+fn dhcp_ignores_answers_to_other_questions() {
+    let (mut s, c) = dhcp_stack();
+    let d = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    s.receive(c, &dhcp_reply(dhcp::kind::OFFER, d.xid ^ 1, OFFERED, 3600), T0);
+    assert!(drain(&mut s).is_empty());
+    // An ACK when we asked for nothing.
+    s.receive(c, &dhcp_reply(dhcp::kind::ACK, d.xid, OFFERED, 3600), T0);
+    assert!(drain(&mut s).is_empty());
+    assert!(s.ipv4(c).is_none());
+    // Apps may not take DHCP's port.
+    assert_eq!(s.udp_open(68), Err(Error::PortInUse));
+}
+
+#[test]
+fn a_second_claim_on_our_address_within_ten_seconds_gives_it_up() {
+    let (mut s, c, now) = leased();
+    events(&mut s);
+    s.receive(c, &arp_reply(MAC_B, OFFERED, Mac::BROADCAST, OFFERED), now);
+    // Defended with an announcement.
+    let a = arps(&drain(&mut s));
+    assert_eq!((a[0].sender_ip, a[0].sender_mac), (OFFERED, MAC_A));
+    assert!(s.ipv4(c).is_some());
+    s.receive(c, &arp_reply(MAC_B, OFFERED, Mac::BROADCAST, OFFERED), now + Duration::secs(3));
+    assert!(s.ipv4(c).is_none());
+    assert_eq!(sent_dhcp(&drain(&mut s)[0]).unwrap().kind, dhcp::kind::DISCOVER);
 }

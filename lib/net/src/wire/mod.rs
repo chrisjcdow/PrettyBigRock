@@ -9,6 +9,7 @@
 //! in one buffer.
 
 pub mod arp;
+pub mod dhcp;
 pub mod ethernet;
 pub mod icmp;
 pub mod icmpv6;

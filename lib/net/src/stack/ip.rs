@@ -58,11 +58,14 @@ impl Stack {
         if a.sender_ip.is_broadcast() || a.sender_ip.is_multicast() {
             return Err(Discard::Martian);
         }
+        // DHCP watches for anyone else using the address it is about to take.
+        self.dhcp_arp(card, &a, now);
         let c = self.card(card);
         let ours = c.ipv4.as_ref().map(|i| i.addr);
         let mac = c.mac;
         if Some(a.sender_ip) == ours && a.sender_mac != mac {
-            // Someone else using our address: an address conflict (RFC 5227, section 2.4).
+            // Someone else using our address: defend it, or give it up (RFC 5227, section 2.4).
+            self.dhcp_defend(card, now);
             return Err(Discard::Martian);
         }
         // A probe (from 0.0.0.0) says nothing about the sender's address; anything else may

@@ -733,3 +733,69 @@ fn discard_names_cover_every_reason() {
         assert!(!d.name().is_empty());
     }
 }
+
+// ---- DHCP
+
+use crate::wire::dhcp;
+
+fn reply(options: &[u8]) -> Vec<u8> {
+    let mut m = Vec::new();
+    dhcp::write_reply(&mut m, 0x1234, MAC_A, A, options);
+    m
+}
+
+#[test]
+fn dhcp_reply_options() {
+    let m =
+        reply(&[53, 1, 5, 54, 4, 192, 168, 77, 1, 1, 4, 255, 255, 0, 0, 51, 4, 0, 0, 0x0e, 0x10]);
+    let r = dhcp::parse(&m, MAC_A).unwrap();
+    assert_eq!((r.kind, r.xid, r.yiaddr, r.server), (dhcp::kind::ACK, 0x1234, A, Some(B)));
+    assert_eq!((r.prefix_len, r.lease), (Some(16), Some(3600)));
+    // For another machine.
+    assert_eq!(dhcp::parse(&m, MAC_B), Err(Discard::NotForUs));
+    // A mask with a hole in it.
+    let m = reply(&[53, 1, 5, 1, 4, 255, 0, 255, 0]);
+    assert_eq!(dhcp::parse(&m, MAC_A), Err(Discard::Malformed));
+    // No message type, or a client's.
+    assert_eq!(dhcp::parse(&reply(&[51, 4, 0, 0, 0, 1]), MAC_A), Err(Discard::Unsupported));
+    assert_eq!(dhcp::parse(&reply(&[53, 1, 1]), MAC_A), Err(Discard::Unsupported));
+    // An option running past the end.
+    assert_eq!(dhcp::parse(&reply(&[53, 1, 5, 6, 9, 1, 2]), MAC_A), Err(Discard::Malformed));
+}
+
+#[test]
+fn dhcp_split_options_are_joined() {
+    // DNS servers in two pieces (RFC 3396).
+    let m = reply(&[53, 1, 5, 6, 4, 1, 1, 1, 1, 6, 4, 9, 9, 9, 9]);
+    let r = dhcp::parse(&m, MAC_A).unwrap();
+    assert_eq!(r.dns, [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(9, 9, 9, 9)]);
+}
+
+#[test]
+fn dhcp_options_in_the_file_field() {
+    // Option 52 says the `file` field holds more options: here the lease.
+    let mut m = reply(&[53, 1, 5, 52, 1, 1]);
+    m[108..115].copy_from_slice(&[51, 4, 0, 0, 1, 0, 255]);
+    assert_eq!(dhcp::parse(&m, MAC_A).unwrap().lease, Some(256));
+}
+
+#[test]
+fn dhcp_classless_routes_replace_the_router_option() {
+    // 10.0.0.0/8 via .2, then the default route via .254; option 3 says .1 but is ignored.
+    let m = reply(&[
+        53, 1, 5, 3, 4, 192, 168, 77, 1, 121, 11, 8, 10, 192, 168, 77, 2, 0, 192, 168, 77, 254,
+    ]);
+    assert_eq!(dhcp::parse(&m, MAC_A).unwrap().router, Some(Ipv4Addr::new(192, 168, 77, 254)));
+    // A route with a prefix longer than 32 refuses the message.
+    let m = reply(&[53, 1, 5, 121, 5, 33, 1, 2, 3, 4]);
+    assert_eq!(dhcp::parse(&m, MAC_A), Err(Discard::Malformed));
+    // Without option 121, the first router of option 3.
+    let m = reply(&[53, 1, 5, 3, 8, 192, 168, 77, 1, 192, 168, 77, 2]);
+    assert_eq!(dhcp::parse(&m, MAC_A).unwrap().router, Some(B));
+}
+
+#[test]
+fn dhcp_servers_that_are_no_machines_address_are_dropped() {
+    let m = reply(&[53, 1, 5, 6, 12, 0, 0, 0, 0, 255, 255, 255, 255, 8, 8, 8, 8]);
+    assert_eq!(dhcp::parse(&m, MAC_A).unwrap().dns, [Ipv4Addr::new(8, 8, 8, 8)]);
+}
