@@ -19,6 +19,7 @@
 mod dhcp;
 mod icmp;
 mod ip;
+mod linklocal;
 mod neighbour;
 mod reassembly;
 mod slaac;
@@ -238,6 +239,7 @@ struct Card {
     neighbours: Neighbours,
     dhcp: dhcp::Client,
     slaac: slaac::Slaac,
+    linklocal: linklocal::LinkLocal,
 }
 
 /// The whole stack.
@@ -305,6 +307,7 @@ impl Stack {
                 neighbours: Neighbours::default(),
                 dhcp: dhcp::Client::default(),
                 slaac: slaac::Slaac::default(),
+                linklocal: linklocal::LinkLocal::default(),
             },
             clock: Time(0),
         }
@@ -330,6 +333,7 @@ impl Stack {
             neighbours,
             dhcp: dhcp::Client::default(),
             slaac: slaac::Slaac::default(),
+            linklocal: linklocal::LinkLocal::default(),
         });
         id
     }
@@ -345,11 +349,13 @@ impl Stack {
             (false, true) => {
                 self.dhcp_start(card, now);
                 self.slaac_start(card, now);
+                self.linklocal_start(card, now);
             }
             (true, false) => {
                 self.card_mut(card).neighbours.forget();
                 self.dhcp_stop(card);
                 self.slaac_stop(card);
+                self.linklocal_stop(card);
             }
             _ => {}
         }
@@ -499,6 +505,7 @@ impl Stack {
         self.poll_neighbours(now);
         self.poll_dhcp(now);
         self.poll_slaac(now);
+        self.poll_linklocal(now);
         self.poll_reassembly(now);
         self.poll_pings(now);
         self.poll_tcp(now);
@@ -508,6 +515,7 @@ impl Stack {
             next = earliest(next, c.neighbours.next_deadline());
             next = earliest(next, c.dhcp.next_deadline());
             next = earliest(next, c.slaac.next_deadline(now));
+            next = earliest(next, c.linklocal.next_deadline());
         }
         next = earliest(next, self.reassembly.next_deadline());
         next = earliest(next, self.icmp.next_deadline());

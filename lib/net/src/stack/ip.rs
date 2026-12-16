@@ -60,14 +60,21 @@ impl Stack {
         if a.sender_ip.is_broadcast() || a.sender_ip.is_multicast() {
             return Err(Discard::Martian);
         }
-        // DHCP watches for anyone else using the address it is about to take.
+        // DHCP and link-local addressing watch for anyone else using an address they are about
+        // to take.
         self.dhcp_arp(card, &a, now);
+        self.linklocal_arp(card, &a, now);
         let c = self.card(card);
         let ours = c.ipv4.as_ref().map(|i| i.addr);
         let mac = c.mac;
         if Some(a.sender_ip) == ours && a.sender_mac != mac {
-            // Someone else using our address: defend it, or give it up (RFC 5227, section 2.4).
-            self.dhcp_defend(card, now);
+            // Someone else using our address: defend it, or give it up (RFC 5227, section 2.4;
+            // RFC 3927, section 2.5).
+            if super::linklocal::is_link_local(a.sender_ip) {
+                self.linklocal_defend(card, now);
+            } else {
+                self.dhcp_defend(card, now);
+            }
             return Err(Discard::Martian);
         }
         // A probe (from 0.0.0.0) says nothing about the sender's address; anything else may
@@ -99,8 +106,11 @@ impl Stack {
                 target_mac: a.sender_mac,
                 target_ip: a.sender_ip,
             };
+            // From a link-local address, replies are broadcast too (RFC 3927, section 2.5).
+            let to =
+                if super::linklocal::is_link_local(ours) { Mac::BROADCAST } else { a.sender_mac };
             let mut f = self.buffer();
-            ethernet::write_header(&mut f, a.sender_mac, mac, ethernet::ethertype::ARP);
+            ethernet::write_header(&mut f, to, mac, ethernet::ethertype::ARP);
             arp::write(&mut f, &reply);
             self.queue(card, f);
         }

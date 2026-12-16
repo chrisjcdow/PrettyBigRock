@@ -284,7 +284,7 @@ impl Stack {
                 let same = c.lease.as_ref().is_some_and(|l| l.addr == r.yiaddr);
                 if !same || r.lease.is_none() {
                     // A different address, or no lease: start again properly.
-                    self.dhcp_lose(card);
+                    self.dhcp_lose(card, now);
                     self.dhcp_start(card, now);
                     return Ok(());
                 }
@@ -300,7 +300,7 @@ impl Stack {
                 dhcp::kind::NAK,
             ) => {
                 // Only the server asked may refuse (or any, when rebinding or rebooting).
-                self.dhcp_lose(card);
+                self.dhcp_lose(card, now);
                 let c = &mut self.card_mut(card).dhcp;
                 c.lease = None;
                 self.dhcp_start(card, now);
@@ -350,6 +350,8 @@ impl Stack {
             ends,
         };
         let changed = self.ipv4(card) != Some(&Ipv4Config { router, ..config.clone() });
+        // A lease replaces any link-local address (RFC 3927, section 1.9).
+        self.linklocal_stop(card);
         self.set_ipv4(card, Some(Ipv4Config { router, ..config }));
         let c = &mut self.card_mut(card).dhcp;
         c.lease = Some(lease);
@@ -365,12 +367,16 @@ impl Stack {
     }
 
     /// The address is gone (expired, refused, or replaced).
-    fn dhcp_lose(&mut self, card: CardId) {
-        if self.ipv4(card).is_some() {
+    /// The lease's address is gone (expired, refused, or replaced). Only DHCP's own address is
+    /// taken away; then link-local addressing gets its ten seconds again.
+    fn dhcp_lose(&mut self, card: CardId, now: Time) {
+        let leased = self.card(card).dhcp.lease.as_ref().map(|l| l.addr);
+        if leased.is_some() && self.ipv4(card).map(|i| i.addr) == leased {
             self.set_ipv4(card, None);
             self.events.push_back(Event::AddressesChanged(card));
         }
         self.card_mut(card).dhcp.lease = None;
+        self.linklocal_restart(card, now);
     }
 
     /// Looks at an ARP message for conflicts with an address being probed (RFC 5227,
@@ -400,7 +406,7 @@ impl Stack {
         let recent = self.card(card).dhcp.defended.is_some_and(|t| now - t < DEFEND_INTERVAL);
         if recent {
             self.card_mut(card).dhcp.defended = None;
-            self.dhcp_lose(card);
+            self.dhcp_lose(card, now);
             self.dhcp_start(card, now);
         } else {
             self.card_mut(card).dhcp.defended = Some(now);
@@ -434,7 +440,7 @@ impl Stack {
                 if c.tries >= REQUEST_TRIES {
                     // No server answers about our old address: start afresh.
                     self.card_mut(card).dhcp.lease = None;
-                    self.dhcp_lose(card);
+                    self.dhcp_lose(card, now);
                     self.dhcp_start(card, now);
                 } else {
                     self.dhcp_send(card, dhcp::kind::REQUEST, now);
@@ -468,7 +474,7 @@ impl Stack {
                 let Some(l) = c.lease.clone() else { return };
                 if l.ends.is_some_and(|e| e <= now) {
                     // The lease ran out.
-                    self.dhcp_lose(card);
+                    self.dhcp_lose(card, now);
                     self.dhcp_start(card, now);
                 } else if l.t2.is_some_and(|t| t <= now) {
                     let sent = match c.phase {
@@ -502,7 +508,7 @@ impl Stack {
 
     /// Sends an ARP probe (`sender` 0.0.0.0) or announcement (`sender` the address itself) for
     /// `target`, by broadcast.
-    fn arp_probe(&mut self, card: CardId, target: Ipv4Addr, sender: Ipv4Addr) {
+    pub(super) fn arp_probe(&mut self, card: CardId, target: Ipv4Addr, sender: Ipv4Addr) {
         let mac = self.card(card).mac;
         let a = arp::Arp {
             op: arp::REQUEST,

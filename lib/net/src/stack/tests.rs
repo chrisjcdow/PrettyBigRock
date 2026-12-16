@@ -1222,3 +1222,79 @@ fn loopback_addresses_from_outside_are_refused() {
     let d = s.counters().discarded;
     assert_eq!(d[Discard::NotForUs as usize] + d[Discard::Martian as usize], 2);
 }
+
+// ---- IPv4 link-local addresses
+
+#[test]
+fn with_no_dhcp_server_a_link_local_address_is_taken() {
+    let (mut s, c) = dhcp_stack();
+    let (out, now) = run_until(&mut s, T0, T0 + Duration::secs(30));
+    let config = s.ipv4(c).expect("an address of its own").clone();
+    assert!(linklocal::is_link_local(config.addr), "{config:?}");
+    assert_eq!((config.prefix_len, config.router), (16, None));
+    let b = config.addr.octets();
+    assert!((1..=254).contains(&b[2]), "not in the reserved first or last 256");
+    // Three probes and two announcements for it.
+    let a: Vec<_> = arps(&out).into_iter().filter(|a| a.target_ip == config.addr).collect();
+    assert_eq!(a.len(), 5);
+    // Not before DHCP had its ten seconds.
+    assert!(now >= T0 + Duration::secs(13));
+    // The same card chooses the same address another time.
+    let (mut again, c2) = dhcp_stack();
+    run_until(&mut again, T0, T0 + Duration::secs(30));
+    assert_eq!(again.ipv4(c2).map(|i| i.addr), Some(config.addr));
+}
+
+#[test]
+fn a_conflict_while_probing_means_another_choice_and_a_lease_replaces_it() {
+    let (mut s, c) = dhcp_stack();
+    // Up to the first link-local probe.
+    let (out, now) = run_until(&mut s, T0, T0 + Duration::ms(11_100));
+    let first = arps(&out)
+        .iter()
+        .find(|a| linklocal::is_link_local(a.target_ip))
+        .map(|a| a.target_ip)
+        .expect("a probe");
+    // Someone has it.
+    s.receive(c, &arp_reply(MAC_B, first, Mac::BROADCAST, first), now);
+    let (_, now) = run_until(&mut s, now, now + Duration::secs(10));
+    let second = s.ipv4(c).expect("another address").addr;
+    assert!(linklocal::is_link_local(second) && second != first);
+    // DHCP still asks; when a server answers, its lease replaces the link-local address.
+    let d = (0..200).find_map(|_| {
+        let (out, _) = run_until(&mut s, now, now + Duration::secs(70));
+        out.iter().rev().find_map(|f| sent_dhcp(f)).filter(|d| d.kind == dhcp::kind::DISCOVER)
+    });
+    let d = d.expect("DHCP keeps asking");
+    s.receive(c, &dhcp_reply(dhcp::kind::OFFER, d.xid, OFFERED, 3600), now);
+    let r = sent_dhcp(&drain(&mut s)[0]).unwrap();
+    s.receive(c, &dhcp_reply(dhcp::kind::ACK, r.xid, OFFERED, 3600), now);
+    run_until(&mut s, now, now + Duration::secs(10));
+    assert_eq!(s.ipv4(c).map(|i| i.addr), Some(OFFERED));
+}
+
+#[test]
+fn two_machines_on_a_cable_talk_over_link_local_addresses() {
+    let (a, ca) = dhcp_stack();
+    let mut b = Stack::new([8; 32]);
+    let cb = b.add_card(MAC_B, 1500);
+    b.set_link(cb, true, T0);
+    let mut w = Wire { a, b, ca, cb, now: T0, crossed: 0 };
+    while w.now < T0 + Duration::secs(25) {
+        w.settle();
+        let next = w.a.poll(w.now).into_iter().chain(w.b.poll(w.now)).min().unwrap();
+        w.now = next.max(w.now + Duration::ms(1));
+        w.a.poll(w.now);
+        w.b.poll(w.now);
+    }
+    w.settle();
+    let b_addr = w.b.ipv4(cb).expect("B has one").addr;
+    assert!(linklocal::is_link_local(b_addr));
+    let id = w.a.ping(b_addr.into(), Duration::secs(1), w.now).unwrap();
+    w.settle();
+    assert!(
+        events(&mut w.a)
+            .iter()
+            .any(|e| matches!(e, Event::Ping { id: i, result: Ok(_) } if *i == id))
+    );
+}
