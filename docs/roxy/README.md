@@ -15,8 +15,11 @@ originals outside the repository.
   window sits off-centre, over the corner where the clock is, as if placed for a bigger screen
   (not reproduced in QEMU at 1024x768 or 1280x720). The loader now picks the largest mode up
   to 1920x1080 (note 0004, Changes), so the next visit shows whether that was all it was.
-- **Visit 2, 1 to 3 December 2026** (no photos kept here; Chris's videos and photos are on
-  Impala in `~/roxy-visit2/`). Through UEFI the kernel's report and the device manager's log
+- **Visit 2, 1 to 3 December 2026** (Chris's videos are on Impala in `~/roxy-visit2/`). Two
+  photos of the screen with `logscreen` are kept here: `2026-12-01-visit-2-usb-storage-a.jpg`,
+  where USB storage found the stick's three volumes but neither FAT32 nor RockFS could read
+  them, and `2026-12-02-visit-2-usb-storage-b.jpg`, the same with the stick's sense data for
+  the failed flush (DEVLOG has what was wrong and how it was fixed). Through UEFI the kernel's report and the device manager's log
   were read from the screen with the `logscreen` boot word, from video frames. The UEFI start
   is 1024x768: the firmware offers nothing larger. Through the BIOS, stage 1b's sticks restarted
   in a loop after the splash (the loader read ACPI tables near 3 GiB with only 2 GiB mapped;
