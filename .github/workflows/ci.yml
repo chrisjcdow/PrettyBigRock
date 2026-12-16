@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install QEMU and its UEFI firmware, the FAT32 tools, ACPICA, and the network clients the tests check with
         run: |
+          # The runner image lists Microsoft's package repository, which we never use; when it
+          # fails (as on 15 December, a 403) it would stop the whole update.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 dosfstools mtools acpica-tools
           sudo apt-get install -y busybox bind9-dnsutils curl iputils-ping ethtool iproute2 ntpsec-ntpdig
@@ -39,7 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the C build tools
-        run: sudo apt-get update && sudo apt-get install -y nasm gcc-multilib qemu-utils
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update && sudo apt-get install -y nasm gcc-multilib qemu-utils
       - name: Install the pinned Rust toolchain (for the build tool)
         run: rustup toolchain install && rustup show
       - name: Build and cross-check
