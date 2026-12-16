@@ -95,6 +95,9 @@ struct Sub {
     /// The TCP connection asking again, its buffers, and what of the answer has come.
     tcp: Option<(TcpId, SharedBuffers)>,
     tcp_pending: Vec<u8>,
+    /// A server answered with a failure (so running out of tries is "server failed", not
+    /// "timed out").
+    refused: bool,
     found: Option<Found>,
 }
 
@@ -154,6 +157,7 @@ impl Resolver {
                 deadline: None,
                 tcp: None,
                 tcp_pending: Vec::new(),
+                refused: false,
                 found: cached,
             });
         }
@@ -229,7 +233,8 @@ impl Resolver {
             return;
         }
         if sub.attempts >= ATTEMPTS.max(servers.len() as u32) {
-            sub.found = Some(Found::Failed(NameError::TimedOut));
+            let e = if sub.refused { NameError::ServerFailed } else { NameError::TimedOut };
+            sub.found = Some(Found::Failed(e));
             return;
         }
         // A fresh socket, port and ID for every attempt (RFC 5452).
@@ -424,6 +429,9 @@ impl Resolver {
             rcode::NXDOMAIN => Found::NoName(negative_ttl(r)),
             rcode::SERVFAIL | rcode::REFUSED => {
                 // Try the next server.
+                if let Some(q) = self.queries.get_mut(&id) {
+                    q.subs[i].refused = true;
+                }
                 self.send(stack, id, i, now);
                 self.check_done(stack, id);
                 return;
