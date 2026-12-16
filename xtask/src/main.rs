@@ -14,6 +14,7 @@
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
 //! cargo xtask microcode                       fetch Intel's microcode updates (note 0027)
+//! cargo xtask firmware                        fetch the RTL8168E's PHY patch (note 0037)
 //! cargo xtask acpidump                        save QEMU's ACPI tables for the AML tests (note 0028)
 //! cargo xtask doctor                          explain how the Rust toolchain was found
 //! ```
@@ -31,6 +32,7 @@ mod classicdisk;
 mod datadisk;
 mod desktop;
 mod elf;
+mod firmware;
 mod fuzz;
 mod image;
 mod microcode;
@@ -347,6 +349,7 @@ fn run(args: &[String]) -> Result {
             build_all(&root, &Toolchain::find(&root)?, opts.release, &cmdline_words()).map(|_| ())
         }
         "microcode" => microcode::fetch(&root),
+        "firmware" => firmware::fetch(&root),
         "fuzz" => fuzz::run(&root),
         "tzdata" => tzdata::run(&root),
         "acpidump" => {
@@ -430,6 +433,8 @@ PrettyBigRock build tool
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into
                                          build/microcode/intel-ucode
+  cargo xtask firmware                   fetch the RTL8168E's PHY patch, checked, into
+                                         build/firmware
   cargo xtask acpidump                   boot QEMU's machines and save their ACPI tables in
                                          tests/data/acpi (for lib/aml's tests)
   cargo xtask doctor                     show how the Rust toolchain was found
@@ -702,7 +707,13 @@ fn only_for_tests(package_or_path: &str) -> bool {
 }
 
 /// Builds every program for `arch` and packs the start-up archives (note 0009, section 1).
-fn build_archive(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Result<Archives> {
+fn build_archive(
+    root: &Path,
+    tc: &Toolchain,
+    arch: &Arch,
+    release: bool,
+    fw: &firmware::Firmware,
+) -> Result<Archives> {
     let profile = if release { "release" } else { "debug" };
     // Each file, with whether it is only for the tests.
     let mut files = Vec::new();
@@ -719,8 +730,8 @@ fn build_archive(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Res
         let bytes = fs::read(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
         files.push((*name, bytes, only_for_tests(path)));
     }
-    for (name, bytes) in firmware()? {
-        files.push((name, bytes, false));
+    for (name, bytes) in &fw.archive {
+        files.push((name.as_str(), bytes.clone(), false));
     }
     let archive = |with_tests: bool| -> Result<Vec<u8>> {
         let refs: Vec<(&str, &[u8])> = files
@@ -734,41 +745,6 @@ fn build_archive(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Res
     write_out(root, &format!("build/{}/{profile}/startup.arc", arch.name), &tests)?;
     write_out(root, &format!("build/{}/{profile}/startup-plain.arc", arch.name), &plain)?;
     Ok(Archives { tests, plain })
-}
-
-/// Firmware files drivers may use (note 0037, section 7, and DESIGN.md section 14): never in
-/// the repository, taken from the folder `PBR_FIRMWARE` names (such as `/lib/firmware`) when it
-/// holds them, plain or compressed with zstd as Linux distributions keep them.
-const FIRMWARE_FILES: &[&str] = &["rtl_nic/rtl8168e-2.fw"];
-
-/// The firmware files to put in the start-up archive, each under `firmware/`.
-fn firmware() -> Result<Vec<(&'static str, Vec<u8>)>> {
-    let Some(dir) = env::var_os("PBR_FIRMWARE") else { return Ok(Vec::new()) };
-    let dir = PathBuf::from(dir);
-    let mut out = Vec::new();
-    for name in FIRMWARE_FILES {
-        let plain = dir.join(name);
-        let packed = dir.join(format!("{name}.zst"));
-        let bytes = if plain.is_file() {
-            fs::read(&plain).map_err(|e| format!("{}: {e}", plain.display()))?
-        } else if packed.is_file() {
-            let o = Command::new("zstd").arg("-dc").arg(&packed).output().map_err(|e| {
-                format!("unpacking {} (is `zstd` installed?): {e}", packed.display())
-            })?;
-            if !o.status.success() {
-                return Err(format!("zstd couldn't unpack {}", packed.display()));
-            }
-            o.stdout
-        } else {
-            println!("firmware: {name} isn't in {}; the driver runs without it", dir.display());
-            continue;
-        };
-        println!("firmware: {name} ({} bytes) from {}", bytes.len(), dir.display());
-        // The archive's names live as long as the program: leak the few made here.
-        let archived: &'static str = Box::leak(format!("firmware/{name}").into_boxed_str());
-        out.push((archived, bytes));
-    }
-    Ok(out)
 }
 
 fn build_kernel(root: &Path, tc: &Toolchain, arch: &Arch, release: bool) -> Result<Vec<u8>> {
@@ -807,8 +783,9 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
     let mut kernels = Vec::new();
     let mut loaders = Vec::new();
     let mut archives = Vec::new();
+    let fw = firmware::from_env(root)?;
     for arch in ARCHES {
-        archives.push(build_archive(root, tc, arch, release)?);
+        archives.push(build_archive(root, tc, arch, release, &fw)?);
         let full = build_kernel(root, tc, arch, release)?;
         write_out(root, &format!("build/{}/{profile}/kernel.elf", arch.name), &full)?;
         // The image gets the kernel without what only debuggers need.
@@ -867,6 +844,7 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         if let Some(m) = &ucode {
             files.extend(microcode::esp_files(m));
         }
+        files.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), *d)).collect();
         let img = image::build(&image::Contents {
             mbr_code: &mbr,
