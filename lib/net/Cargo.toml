@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-net"
+description = "The network protocols, with no I/O: given frames and the time, answers frames and events (note 0038)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pbr-crypto = { path = "../crypto" }
+
+[lints]
+workspace = true

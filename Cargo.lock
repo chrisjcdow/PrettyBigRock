@@ -532,6 +532,13 @@ name = "pbr-mime"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-net"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
+]
+
+[[package]]
 name = "pbr-netdev"
 version = "0.0.0"
 dependencies = [
