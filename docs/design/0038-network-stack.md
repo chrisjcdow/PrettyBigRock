@@ -298,5 +298,13 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 16 December 2026 (stage 7, building `lib/net`): the stack's tables are **ordered maps**
+  (`BTreeMap`) rather than hash tables keyed with a secret (section 7 and decision 8). Both stop
+  a flood of chosen addresses from slowing lookups; an ordered map does it with no secret, its
+  worst case being its usual one. Keyed hashes remain where the RFCs call for them: TCP's first
+  sequence numbers and SYN cookies (RFC 6528, RFC 4987) and IPv6's stable addresses (RFC 7217),
+  from SHA-256. Frames waiting for a neighbour's address are bounded per neighbour (64) and per
+  card (256 KiB), enough for a large datagram's fragments.
+
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.
