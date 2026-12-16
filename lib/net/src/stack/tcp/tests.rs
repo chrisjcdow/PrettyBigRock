@@ -109,6 +109,8 @@ struct Wire {
     events_b: Vec<Event>,
     /// When set, frames from A are dropped (a cable pulled one way).
     cut_a: bool,
+    /// Frames longer than this are silently dropped (a path that loses large packets).
+    max_frame: usize,
 }
 
 impl Wire {
@@ -130,6 +132,7 @@ impl Wire {
             events_a: Vec::new(),
             events_b: Vec::new(),
             cut_a: false,
+            max_frame: usize::MAX,
         }
     }
 
@@ -151,7 +154,7 @@ impl Wire {
     }
 
     fn put(&mut self, to_b: bool, f: Vec<u8>) {
-        if self.dice.percent() < self.loss {
+        if self.dice.percent() < self.loss || f.len() > self.max_frame {
             return;
         }
         let extra =
@@ -674,4 +677,15 @@ fn paws_drops_segments_with_old_timestamps() {
     );
     assert_eq!(ba.0.borrow().readable(), 3);
     assert!(all_sent(&mut s).is_empty());
+}
+
+#[test]
+fn a_path_that_swallows_large_segments_is_found_out() {
+    let mut w = Wire::new();
+    let ((a, ba), (b, bb)) = open(&mut w, IP_B.into(), 64 * 1024);
+    // From now on nothing over 1,100 bytes gets through, and no router says why.
+    w.max_frame = 1100;
+    let data = pattern(100_000);
+    let got = transfer(&mut w, true, (a, &ba), (b, &bb), &data, Duration::secs(60));
+    assert!(got == data, "{} of {} bytes", got.len(), data.len());
 }

@@ -46,6 +46,11 @@ pub use udp::{Datagram, UdpId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CardId(pub u16);
 
+/// The loopback card, which every stack has: 127.0.0.1 (all of 127.0.0.0/8) and ::1. What is
+/// sent to it comes straight back in, through the same code as everything else, when the
+/// service takes frames with [`Stack::transmit`]. It is never one of the service's cards.
+pub const LOOPBACK: CardId = CardId(u16::MAX);
+
 /// What can go wrong with a request from a program (note 0038, section 6's `NetworkError`, less
 /// what only the service knows, such as the grant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +261,9 @@ pub struct Stack {
     tcp: tcp::Tcp,
     /// DNS servers given by hand (tests, fixed settings), asked before those learnt.
     fixed_dns: Vec<IpAddr>,
+    loopback: Card,
+    /// The latest time the stack was given (for frames looped back while being taken).
+    clock: Time,
 }
 
 impl Stack {
@@ -282,6 +290,23 @@ impl Stack {
             stable_secret,
             tcp,
             fixed_dns: Vec::new(),
+            loopback: Card {
+                mac: Mac([0; 6]),
+                mtu: 65535,
+                up: true,
+                ipv4: Some(Ipv4Config { addr: Ipv4Addr::LOCALHOST, prefix_len: 8, router: None }),
+                ipv6: alloc::vec![Ipv6Address {
+                    addr: Ipv6Addr::LOCALHOST,
+                    prefix_len: 128,
+                    state: AddressState::Preferred,
+                    temporary: false,
+                }],
+                routers_v6: Vec::new(),
+                neighbours: Neighbours::default(),
+                dhcp: dhcp::Client::default(),
+                slaac: slaac::Slaac::default(),
+            },
+            clock: Time(0),
         }
     }
 
@@ -406,7 +431,16 @@ impl Stack {
     /// The next frame to send, and the card to send it on. Give the buffer back with
     /// [`Stack::recycle`] once it is sent, so it is reused.
     pub fn transmit(&mut self) -> Option<(CardId, Vec<u8>)> {
-        self.outbox.pop_front()
+        loop {
+            let (card, f) = self.outbox.pop_front()?;
+            if card != LOOPBACK {
+                return Some((card, f));
+            }
+            // Looped back: in again at once.
+            let now = self.clock;
+            self.receive(LOOPBACK, &f, now);
+            self.recycle(f);
+        }
     }
 
     /// Whether frames are waiting to be taken with [`Stack::transmit`].
@@ -430,7 +464,11 @@ impl Stack {
     /// Handles a frame that arrived on `card` at `now`.
     pub fn receive(&mut self, card: CardId, frame: &[u8], now: Time) {
         self.counters.received += 1;
-        let Some(c) = self.cards.get(usize::from(card.0)) else { return };
+        self.clock = self.clock.max(now);
+        if card != LOOPBACK && usize::from(card.0) >= self.cards.len() {
+            return;
+        }
+        let c = self.card(card);
         let f = match ethernet::parse(frame) {
             Ok(f) => f,
             Err(d) => return self.discard(d),
@@ -457,6 +495,7 @@ impl Stack {
     /// Runs every timer due by `now`, and answers when to call again (`None`: nothing is
     /// waiting on time).
     pub fn poll(&mut self, now: Time) -> Option<Time> {
+        self.clock = self.clock.max(now);
         self.poll_neighbours(now);
         self.poll_dhcp(now);
         self.poll_slaac(now);
@@ -492,11 +531,11 @@ impl Stack {
     }
 
     fn card(&self, id: CardId) -> &Card {
-        &self.cards[usize::from(id.0)]
+        if id == LOOPBACK { &self.loopback } else { &self.cards[usize::from(id.0)] }
     }
 
     fn card_mut(&mut self, id: CardId) -> &mut Card {
-        &mut self.cards[usize::from(id.0)]
+        if id == LOOPBACK { &mut self.loopback } else { &mut self.cards[usize::from(id.0)] }
     }
 
     /// An empty buffer, reused if one is spare.
@@ -518,6 +557,10 @@ impl Stack {
 
     /// Whether `a` is one of `card`'s addresses (IPv6 ones only when no longer tentative).
     fn is_ours(&self, card: CardId, a: IpAddr) -> bool {
+        // On the loopback card, every loopback address (all of 127.0.0.0/8).
+        if card == LOOPBACK {
+            return a.is_loopback();
+        }
         let c = self.card(card);
         match a {
             IpAddr::V4(v4) => c.ipv4.as_ref().is_some_and(|i| i.addr == v4),

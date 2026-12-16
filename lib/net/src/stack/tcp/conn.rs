@@ -1223,6 +1223,15 @@ impl Conn {
                     self.close(Some(Error::TimedOut), out);
                     return;
                 }
+                // A path that swallowed a full-size segment twice may be dropping large packets,
+                // and the ICMP that would have said so (RFC 4821's "black hole"): fall back to
+                // a size every path carries (its section 7.2's floor of 1024 bytes for IPv4;
+                // IPv6's minimum MTU).
+                let floor = if self.remote.0.is_ipv6() { 1280 - 60 } else { 1024 - 40 };
+                if self.tries == 2 && self.path_mss > floor {
+                    self.path_mss = floor;
+                    self.cc.set_mss(self.mss());
+                }
                 // Everything unacknowledged is presumed lost: start again from one segment.
                 let flight = self.snd_max.since(self.snd_una);
                 self.cc.on_timeout(u64::from(flight));

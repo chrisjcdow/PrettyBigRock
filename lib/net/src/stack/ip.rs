@@ -13,7 +13,7 @@
 //! (RFC 1122, section 3.3.6): it is how some attacks reach machines behind a router.
 
 use super::neighbour::{Action, Lookup};
-use super::{AddressState, Card, CardId, Error, Stack, same_prefix_v6};
+use super::{AddressState, Card, CardId, Error, LOOPBACK, Stack, same_prefix_v6};
 use crate::time::{Duration, Time};
 use crate::wire::{arp, ethernet, icmp, icmpv6, ipv4, ipv6, protocol};
 use crate::{Discard, IpAddr, Ipv4Addr, Ipv6Addr, Mac};
@@ -38,6 +38,8 @@ pub(super) enum Next {
     Neighbour(IpAddr),
     /// To a group hardware address (broadcast or multicast).
     Group(Mac),
+    /// Back into this machine (the loopback card).
+    Loop,
 }
 
 /// How to send a packet to a destination.
@@ -116,17 +118,19 @@ impl Stack {
         let c = self.card(card);
         let (src, dst) = (pkt.src, pkt.dst);
         let config = c.ipv4.as_ref();
-        // Sources no other machine has.
-        if src.is_loopback()
-            || src.is_unspecified()
-            || src.octets()[0] >= 240
-            || config.is_some_and(|i| src == i.addr || src == i.broadcast())
+        let looped = card == LOOPBACK;
+        // Sources no other machine has (except on loopback, where they are the only ones).
+        if !looped
+            && (src.is_loopback()
+                || src.is_unspecified()
+                || src.octets()[0] >= 240
+                || config.is_some_and(|i| src == i.addr || src == i.broadcast()))
         {
             return Err(Discard::Martian);
         }
         let group =
             dst.is_broadcast() || dst == ALL_HOSTS || config.is_some_and(|i| dst == i.broadcast());
-        let ours = config.is_some_and(|i| dst == i.addr);
+        let ours = config.is_some_and(|i| dst == i.addr) || (looped && dst.is_loopback());
         // Before DHCP has given an address, DHCP's own answers may come addressed to the
         // address being offered; the DHCP client checks they are its own.
         let unconfigured_dhcp = config.is_none() && pkt.protocol == protocol::UDP && !link_group;
@@ -182,10 +186,9 @@ impl Stack {
         };
         let (src, dst) = (pkt.src, pkt.dst);
         let c = self.card(card);
-        if src.is_loopback()
-            || src.to_ipv4_mapped().is_some()
-            || c.ipv6.iter().any(|a| a.addr == src && a.state != AddressState::Tentative)
-        {
+        let from_ourselves = src.is_loopback()
+            || c.ipv6.iter().any(|a| a.addr == src && a.state != AddressState::Tentative);
+        if (from_ourselves && card != LOOPBACK) || src.to_ipv4_mapped().is_some() {
             return Err(Discard::Martian);
         }
         // From `::` only neighbour discovery's duplicate address checks and MLD may come.
@@ -293,6 +296,14 @@ impl Stack {
     /// link-local, as a socket address's scope says), and for answers, which leave by the
     /// card the question came in on.
     pub(super) fn route(&self, dst: IpAddr, only: Option<CardId>) -> Result<Route, Error> {
+        // Loopback, from a loopback address of the same family.
+        if dst.is_loopback() {
+            let src = match dst {
+                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            };
+            return Ok(Route { card: LOOPBACK, src, next: Next::Loop, mtu: self.loopback.mtu });
+        }
         match dst {
             IpAddr::V4(d) => self.route_v4(d, only),
             IpAddr::V6(d) => self.route_v6(d, only),
@@ -402,6 +413,7 @@ impl Stack {
         write: impl FnOnce(&mut Vec<u8>),
         now: Time,
     ) -> Result<(), Error> {
+        self.clock = self.clock.max(now);
         let header = if dst.is_ipv6() { ipv6::HEADER } else { ipv4::HEADER };
         let max = if dst.is_ipv6() { 65535 + ipv6::HEADER } else { ipv4::MAX_PACKET };
         if header + len > max {
@@ -484,6 +496,7 @@ impl Stack {
         match route.next {
             Next::Group(mac) => self.send_frame_to(route.card, mac, f),
             Next::Neighbour(ip) => self.send_to_neighbour(route.card, ip, f, now),
+            Next::Loop => self.send_frame_to(LOOPBACK, Mac([0; 6]), f),
         }
     }
 

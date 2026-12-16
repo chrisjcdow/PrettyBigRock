@@ -1167,3 +1167,58 @@ fn two_stacks_with_no_settings_find_each_other_over_ipv6() {
             .any(|e| matches!(e, Event::Ping { id: i, result: Ok(_) } if *i == id))
     );
 }
+
+// ---- loopback
+
+#[test]
+fn loopback_carries_pings_datagrams_and_connections() {
+    let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
+    for to in [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(127, 9, 9, 9)),
+    ] {
+        let id = s.ping(to, Duration::secs(1), T0).unwrap();
+        assert!(drain(&mut s).is_empty(), "nothing leaves the machine");
+        assert!(
+            events(&mut s)
+                .iter()
+                .any(|e| matches!(e, Event::Ping { id: i, result: Ok(_) } if *i == id)),
+            "{to}"
+        );
+    }
+    let a = s.udp_open(0).unwrap();
+    let b = s.udp_open(5000).unwrap();
+    s.udp_send(a, Ipv6Addr::LOCALHOST.into(), 5000, b"to myself", None, T0).unwrap();
+    assert!(drain(&mut s).is_empty());
+    assert_eq!(s.udp_receive(b).unwrap().data, b"to myself");
+    // A connection to a listener on 127.0.0.1, data both ways.
+    let l = s.tcp_listen(8080).unwrap();
+    let client = SharedBuffers::new(4096, 4096);
+    client.0.borrow_mut().write(b"ping");
+    let id = s.tcp_connect(Ipv4Addr::LOCALHOST.into(), 8080, None, client.boxed(), T0).unwrap();
+    drain(&mut s);
+    let server_id = s.tcp_accept(l).expect("accepted over loopback");
+    let server = SharedBuffers::new(4096, 4096);
+    server.0.borrow_mut().write(b"pong");
+    s.tcp_attach(server_id, server.boxed(), T0).unwrap();
+    for _ in 0..5 {
+        drain(&mut s);
+        s.poll(T0);
+    }
+    assert_eq!(server.0.borrow_mut().read_all(), b"ping");
+    assert_eq!(client.0.borrow_mut().read_all(), b"pong");
+    assert!(events(&mut s).contains(&Event::TcpConnected(id)));
+    let _ = c;
+}
+
+#[test]
+fn loopback_addresses_from_outside_are_refused() {
+    let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
+    let lo = Ipv4Addr::LOCALHOST;
+    s.receive(c, &frame_v4(MAC_A, IP_R, lo, protocol::ICMP, &echo_v4(false, 1, 1)), T0);
+    s.receive(c, &frame_v4(MAC_A, lo, IP_A, protocol::ICMP, &echo_v4(false, 1, 1)), T0);
+    assert!(drain(&mut s).is_empty());
+    let d = s.counters().discarded;
+    assert_eq!(d[Discard::NotForUs as usize] + d[Discard::Martian as usize], 2);
+}
