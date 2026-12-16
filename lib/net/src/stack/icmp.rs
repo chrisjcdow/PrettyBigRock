@@ -257,9 +257,13 @@ impl Stack {
                 ..
             } => {
                 let c = self.card(card);
+                if self.is_tentative(card, target) {
+                    // Someone has the address we were checking (RFC 4862, section 5.4.4).
+                    self.slaac_duplicate(card, target, now);
+                    return Ok(());
+                }
                 if c.ipv6.iter().any(|a| a.addr == target) {
-                    // Someone else claims one of our addresses (duplicate address detection is
-                    // SLAAC's; here it is simply refused).
+                    // Someone else claims an address we already use: refused.
                     return Err(Discard::Martian);
                 }
                 let answered = self.card_mut(card).neighbours.answer(
@@ -276,11 +280,16 @@ impl Stack {
                 }
                 Ok(())
             }
-            // Hosts don't answer router solicitations; router advertisements and MLD queries
-            // are SLAAC's and MLD's.
-            icmpv6::Message::RouterSolicitation
-            | icmpv6::Message::RouterAdvertisement(_)
-            | icmpv6::Message::MldQuery => Ok(()),
+            icmpv6::Message::RouterAdvertisement(ra) => {
+                self.slaac_advertisement(card, src, &ra, now);
+                Ok(())
+            }
+            icmpv6::Message::MldQuery => {
+                self.mld_query(card, now);
+                Ok(())
+            }
+            // Hosts don't answer router solicitations.
+            icmpv6::Message::RouterSolicitation => Ok(()),
         }
     }
 
@@ -299,7 +308,11 @@ impl Stack {
             return Err(Discard::NotForUs);
         };
         if ours.state == AddressState::Tentative {
-            // Someone else is checking or using the address we're checking: SLAAC's business.
+            // Someone else checking the same address at the same time: neither may have it
+            // (RFC 4862, section 5.4.3). From an ordinary address it is ignored.
+            if src.is_unspecified() {
+                self.slaac_duplicate(card, target, now);
+            }
             return Ok(());
         }
         let mac = c.mac;

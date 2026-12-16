@@ -21,6 +21,7 @@ mod icmp;
 mod ip;
 mod neighbour;
 mod reassembly;
+mod slaac;
 #[cfg(test)]
 mod tests;
 mod udp;
@@ -208,6 +209,7 @@ struct Card {
     routers_v6: Vec<(Ipv6Addr, Time)>,
     neighbours: Neighbours,
     dhcp: dhcp::Client,
+    slaac: slaac::Slaac,
 }
 
 /// The whole stack.
@@ -226,6 +228,8 @@ pub struct Stack {
     path_mtu: BTreeMap<IpAddr, (usize, Time)>,
     /// The next IPv4 identification (RFC 6864), started at random.
     ident_v4: u16,
+    /// The secret stable IPv6 addresses are made from (RFC 7217).
+    stable_secret: [u8; 32],
 }
 
 impl Stack {
@@ -234,6 +238,7 @@ impl Stack {
     pub fn new(seed: [u8; 32]) -> Stack {
         let mut rng = Rng::new(seed);
         let ident_v4 = rng.u16();
+        let stable_secret = rng.secret();
         Stack {
             cards: Vec::new(),
             rng,
@@ -247,6 +252,7 @@ impl Stack {
             udp: udp::Udp::default(),
             path_mtu: BTreeMap::new(),
             ident_v4,
+            stable_secret,
         }
     }
 
@@ -269,6 +275,7 @@ impl Stack {
             routers_v6: Vec::new(),
             neighbours,
             dhcp: dhcp::Client::default(),
+            slaac: slaac::Slaac::default(),
         });
         id
     }
@@ -281,10 +288,14 @@ impl Stack {
         let was = c.up;
         c.up = up;
         match (was, up) {
-            (false, true) => self.dhcp_start(card, now),
+            (false, true) => {
+                self.dhcp_start(card, now);
+                self.slaac_start(card, now);
+            }
             (true, false) => {
                 self.card_mut(card).neighbours.forget();
                 self.dhcp_stop(card);
+                self.slaac_stop(card);
             }
             _ => {}
         }
@@ -392,6 +403,7 @@ impl Stack {
     pub fn poll(&mut self, now: Time) -> Option<Time> {
         self.poll_neighbours(now);
         self.poll_dhcp(now);
+        self.poll_slaac(now);
         self.poll_reassembly(now);
         self.poll_pings(now);
         self.path_mtu.retain(|_, (_, until)| *until > now);
@@ -399,6 +411,7 @@ impl Stack {
         for c in &self.cards {
             next = earliest(next, c.neighbours.next_deadline());
             next = earliest(next, c.dhcp.next_deadline());
+            next = earliest(next, c.slaac.next_deadline(now));
         }
         next = earliest(next, self.reassembly.next_deadline());
         next = earliest(next, self.icmp.next_deadline());

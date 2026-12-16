@@ -723,7 +723,10 @@ fn dhcp_stack() -> (Stack, CardId) {
 fn run_until(s: &mut Stack, from: Time, until: Time) -> (Vec<Vec<u8>>, Time) {
     let mut now = from;
     let mut out = drain(s);
+    let mut turns = 0;
     while let Some(next) = s.poll(now) {
+        turns += 1;
+        assert!(turns < 100_000, "a timer that never clears, due at {next:?}");
         if next > until {
             break;
         }
@@ -892,4 +895,275 @@ fn a_second_claim_on_our_address_within_ten_seconds_gives_it_up() {
     s.receive(c, &arp_reply(MAC_B, OFFERED, Mac::BROADCAST, OFFERED), now + Duration::secs(3));
     assert!(s.ipv4(c).is_none());
     assert_eq!(sent_dhcp(&drain(&mut s)[0]).unwrap().kind, dhcp::kind::DISCOVER);
+}
+
+// ---- SLAAC and MLD
+
+const LL_R: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0x50, 0x42ff, 0xfe52, 0x1);
+const PREFIX: Ipv6Addr = Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 0);
+const DNS6: Ipv6Addr = Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 1);
+
+/// A router advertisement from the test router: the prefix fd77::/64 with the given lifetimes,
+/// an MTU of 1400 and a DNS server, router lifetime 1800 s.
+fn ra_frame(valid: u32, preferred: u32) -> Vec<u8> {
+    let mut b = Vec::from([64u8, 0, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0]);
+    b.extend_from_slice(&[1, 1]);
+    b.extend_from_slice(&MAC_R.0);
+    b.extend_from_slice(&[5, 1, 0, 0, 0, 0, 0x05, 0x78]);
+    b.extend_from_slice(&[3, 4, 64, 0xc0]);
+    b.extend_from_slice(&valid.to_be_bytes());
+    b.extend_from_slice(&preferred.to_be_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&PREFIX.octets());
+    b.extend_from_slice(&[25, 3, 0, 0]);
+    b.extend_from_slice(&3600u32.to_be_bytes());
+    b.extend_from_slice(&DNS6.octets());
+    let mut m = Vec::from([icmpv6::kind::ROUTER_ADVERTISEMENT, 0, 0, 0]);
+    m.extend_from_slice(&b);
+    let c =
+        pseudo(LL_R.into(), ip::ALL_NODES.into(), protocol::ICMPV6, m.len()).add_bytes(&m).finish();
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    frame_v6(Mac::for_ipv6_multicast(ip::ALL_NODES), LL_R, ip::ALL_NODES, protocol::ICMPV6, 255, &m)
+}
+
+/// What an IPv6 frame we sent is: (destination address, ICMPv6 type), if it is ICMPv6.
+fn icmpv6_sent(f: &[u8]) -> Option<(Ipv6Addr, Ipv6Addr, u8, Vec<u8>)> {
+    let e = ethernet::parse(f).ok()?;
+    if e.ethertype != ethernet::ethertype::IPV6 {
+        return None;
+    }
+    let p = ipv6::parse(e.payload).ok()?;
+    (p.next_header == protocol::ICMPV6).then(|| (p.src, p.dst, p.payload[0], p.payload.to_vec()))
+}
+
+/// A stack whose link has just come up, so SLAAC (and DHCP) have started.
+fn slaac_stack(seed: u8, mac: Mac) -> (Stack, CardId) {
+    let mut s = Stack::new([seed; 32]);
+    s.set_stable_secret([0x5e; 32]);
+    let c = s.add_card(mac, 1500);
+    s.set_link(c, true, T0);
+    (s, c)
+}
+
+fn addresses(s: &Stack, c: CardId) -> Vec<(Ipv6Addr, AddressState, bool)> {
+    s.ipv6(c).iter().map(|a| (a.addr, a.state, a.temporary)).collect()
+}
+
+#[test]
+fn slaac_starts_with_mld_then_checks_then_solicits_routers() {
+    let (mut s, c) = slaac_stack(1, MAC_A);
+    let [(ll, AddressState::Tentative, false)] = addresses(&s, c)[..] else {
+        panic!("{:?}", addresses(&s, c))
+    };
+    assert!(icmpv6::is_link_local(ll));
+    let (out, now) = run_until(&mut s, T0, T0 + Duration::secs(15));
+    let sent: Vec<(Ipv6Addr, Ipv6Addr, u8, Vec<u8>)> =
+        out.iter().filter_map(|f| icmpv6_sent(f)).collect();
+    let kinds: Vec<u8> = sent.iter().map(|x| x.2).collect();
+    // Two MLD reports (the second a second later), one check, three router solicitations.
+    assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::MLD2_REPORT).count(), 2);
+    assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::NEIGHBOUR_SOLICITATION).count(), 1);
+    assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::ROUTER_SOLICITATION).count(), 3);
+    // The first report precedes the check, and reports the address's group.
+    assert_eq!(kinds[0], icmpv6::kind::MLD2_REPORT);
+    assert_eq!(&sent[0].3[12..28], &icmpv6::solicited_node(ll).octets());
+    // The check is from `::`, for the address, to its group.
+    let ns = sent.iter().find(|x| x.2 == icmpv6::kind::NEIGHBOUR_SOLICITATION).unwrap();
+    assert_eq!((ns.0, ns.1), (Ipv6Addr::UNSPECIFIED, icmpv6::solicited_node(ll)));
+    assert_eq!(&ns.3[8..24], &ll.octets());
+    // Router solicitations come from the address once it is ours.
+    let rs = sent.iter().find(|x| x.2 == icmpv6::kind::ROUTER_SOLICITATION).unwrap();
+    assert_eq!(rs.0, ll);
+    assert_eq!(addresses(&s, c), [(ll, AddressState::Preferred, false)]);
+    assert!(now < T0 + Duration::secs(15));
+}
+
+#[test]
+fn stable_addresses_are_the_same_each_time_and_hide_the_hardware_address() {
+    let (a, ca) = slaac_stack(1, MAC_A);
+    let (b, cb) = slaac_stack(2, MAC_A); // another start, the same secret and card
+    assert_eq!(a.ipv6(ca)[0].addr, b.ipv6(cb)[0].addr);
+    let mut other = Stack::new([1; 32]);
+    other.set_stable_secret([0x77; 32]);
+    let co = other.add_card(MAC_A, 1500);
+    other.set_link(co, true, T0);
+    assert_ne!(a.ipv6(ca)[0].addr, other.ipv6(co)[0].addr, "another secret, another address");
+    // Not the old EUI-64 form, which carries the hardware address with ff:fe in the middle.
+    let seg = a.ipv6(ca)[0].addr.segments();
+    assert!(!(seg[5] & 0xff == 0xff && seg[6] >> 8 == 0xfe));
+}
+
+/// A stack past its link-local check, and the time.
+fn slaac_ready() -> (Stack, CardId, Time) {
+    let (mut s, c) = slaac_stack(1, MAC_A);
+    let (_, now) = run_until(&mut s, T0, T0 + Duration::secs(3));
+    assert_eq!(s.ipv6(c)[0].state, AddressState::Preferred);
+    events(&mut s);
+    (s, c, now)
+}
+
+#[test]
+fn a_router_advertisement_gives_addresses_routes_dns_and_mtu() {
+    let (mut s, c, now) = slaac_ready();
+    s.receive(c, &ra_frame(86400, 14400), now);
+    // A stable and a temporary address under fd77::/64, both being checked.
+    let new: Vec<_> =
+        addresses(&s, c).into_iter().filter(|a| !icmpv6::is_link_local(a.0)).collect();
+    assert_eq!(new.len(), 2);
+    assert!(new.iter().all(|a| same_prefix_v6(a.0, PREFIX, 64) && a.1 == AddressState::Tentative));
+    assert_eq!(new.iter().filter(|a| a.2).count(), 1);
+    let (_, now) = run_until(&mut s, now, now + Duration::secs(3));
+    assert!(addresses(&s, c).iter().all(|a| a.1 == AddressState::Preferred));
+    assert!(events(&mut s).contains(&Event::AddressesChanged(c)));
+    assert_eq!(s.dns_servers(), [IpAddr::V6(DNS6)]);
+    // Others under the prefix are on the link; anything else goes to the router.
+    let on = s.route(Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 0x99).into(), None).unwrap();
+    assert_eq!(on.next, ip::Next::Neighbour(Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 0x99).into()));
+    let far = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    let r = s.route(far.into(), None).unwrap();
+    assert_eq!(r.next, ip::Next::Neighbour(LL_R.into()));
+    assert_eq!(r.mtu, 1400);
+    // To the world, from the temporary address (RFC 8981).
+    let temp = s.ipv6(c).iter().find(|a| a.temporary).unwrap().addr;
+    assert_eq!(r.src, IpAddr::V6(temp));
+    let _ = now;
+}
+
+#[test]
+fn a_duplicate_stable_address_is_made_again() {
+    let (mut s, c) = slaac_stack(1, MAC_A);
+    let first = s.ipv6(c)[0].addr;
+    // Someone answers for it while we check.
+    let mut na = Vec::new();
+    icmpv6::write_advertisement(&mut na, LL_B, ip::ALL_NODES, first, MAC_B, false);
+    s.receive(
+        c,
+        &frame_v6(
+            Mac::for_ipv6_multicast(ip::ALL_NODES),
+            LL_B,
+            ip::ALL_NODES,
+            protocol::ICMPV6,
+            255,
+            &na,
+        ),
+        T0,
+    );
+    let now_addrs = addresses(&s, c);
+    assert_eq!(now_addrs.len(), 1);
+    assert_ne!(now_addrs[0].0, first);
+    assert_eq!(now_addrs[0].1, AddressState::Tentative);
+    // Someone else checking the same address at the same moment counts too.
+    let second = now_addrs[0].0;
+    let sn = icmpv6::solicited_node(second);
+    let mut ns = Vec::new();
+    icmpv6::write_solicitation(&mut ns, Ipv6Addr::UNSPECIFIED, sn, second, None);
+    s.receive(
+        c,
+        &frame_v6(
+            Mac::for_ipv6_multicast(sn),
+            Ipv6Addr::UNSPECIFIED,
+            sn,
+            protocol::ICMPV6,
+            255,
+            &ns,
+        ),
+        T0,
+    );
+    let third = addresses(&s, c);
+    assert_eq!(third.len(), 1);
+    assert!(third[0].0 != first && third[0].0 != second);
+}
+
+#[test]
+fn the_two_hour_rule_keeps_addresses_from_forged_advertisements() {
+    let (mut s, c, now) = slaac_ready();
+    s.receive(c, &ra_frame(86400, 14400), now);
+    let (_, now) = run_until(&mut s, now, now + Duration::secs(3));
+    let stable =
+        s.ipv6(c).iter().find(|a| !a.temporary && !icmpv6::is_link_local(a.addr)).unwrap().addr;
+    // A forged advertisement saying the prefix is valid for no time at all.
+    s.receive(c, &ra_frame(0, 0), now);
+    let info = s.card(c).slaac.valid_until(stable).unwrap();
+    assert_eq!(info, Some(now + Duration::secs(7200)), "cut to two hours, not to nothing");
+    // The address is deprecated at once, but stays usable for the two hours.
+    let (_, now) = run_until(&mut s, now, now + Duration::secs(10));
+    assert!(s.ipv6(c).iter().any(|a| a.addr == stable && a.state == AddressState::Deprecated));
+    run_until(&mut s, now, now + Duration::secs(7200));
+    assert!(s.ipv6(c).iter().all(|a| a.addr != stable));
+}
+
+#[test]
+fn temporary_addresses_are_replaced_within_a_day() {
+    let (mut s, c, now) = slaac_ready();
+    s.receive(c, &ra_frame(u32::MAX, u32::MAX), now);
+    let (_, now) = run_until(&mut s, now, now + Duration::secs(3));
+    let first = s.ipv6(c).iter().find(|a| a.temporary).unwrap().addr;
+    // Router advertisements keep coming, as they do every few minutes.
+    let mut t = now;
+    while t < now + Duration::secs(25 * 3600) {
+        let before = t;
+        t = t + Duration::secs(600);
+        run_until(&mut s, before, t);
+        s.receive(c, &ra_frame(u32::MAX, u32::MAX), t);
+    }
+    run_until(&mut s, t, t + Duration::secs(3));
+    let temps: Vec<_> = s.ipv6(c).iter().filter(|a| a.temporary).copied().collect();
+    assert!(temps.iter().any(|a| a.addr != first && a.state == AddressState::Preferred));
+    assert!(temps.iter().all(|a| a.addr != first || a.state == AddressState::Deprecated));
+}
+
+#[test]
+fn mld_queries_are_answered_within_a_second() {
+    let (mut s, c, now) = slaac_ready();
+    drain(&mut s);
+    let mut q = Vec::from([icmpv6::kind::MLD_QUERY, 0, 0, 0]);
+    q.extend_from_slice(&[0; 24]);
+    let cs =
+        pseudo(LL_R.into(), ip::ALL_NODES.into(), protocol::ICMPV6, q.len()).add_bytes(&q).finish();
+    q[2..4].copy_from_slice(&cs.to_be_bytes());
+    s.receive(
+        c,
+        &frame_v6(
+            Mac::for_ipv6_multicast(ip::ALL_NODES),
+            LL_R,
+            ip::ALL_NODES,
+            protocol::ICMPV6,
+            1,
+            &q,
+        ),
+        now,
+    );
+    let (out, _) = run_until(&mut s, now, now + Duration::secs(1));
+    let reports: Vec<_> = out
+        .iter()
+        .filter_map(|f| icmpv6_sent(f))
+        .filter(|x| x.2 == icmpv6::kind::MLD2_REPORT)
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].1, icmpv6::MLD_ROUTERS);
+}
+
+#[test]
+fn two_stacks_with_no_settings_find_each_other_over_ipv6() {
+    let (a, ca) = slaac_stack(1, MAC_A);
+    let (b, cb) = slaac_stack(2, MAC_B);
+    let mut w = Wire { a, b, ca, cb, now: T0, crossed: 0 };
+    // Let both finish checking their link-local addresses, passing frames between them.
+    while w.now < T0 + Duration::secs(3) {
+        w.settle();
+        let next = w.a.poll(w.now).into_iter().chain(w.b.poll(w.now)).min().unwrap();
+        w.now = next.max(w.now + Duration::ms(1));
+        w.a.poll(w.now);
+        w.b.poll(w.now);
+    }
+    w.settle();
+    let ll_b = w.b.ipv6(cb)[0];
+    assert_eq!(ll_b.state, AddressState::Preferred);
+    let id = w.a.ping(ll_b.addr.into(), Duration::secs(1), w.now).unwrap();
+    w.settle();
+    assert!(
+        events(&mut w.a)
+            .iter()
+            .any(|e| matches!(e, Event::Ping { id: i, result: Ok(_) } if *i == id))
+    );
 }

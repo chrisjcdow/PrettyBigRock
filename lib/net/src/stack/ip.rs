@@ -349,6 +349,7 @@ impl Stack {
                 return Ok(route(Next::Group(Mac::for_ipv6_multicast(d))));
             }
             let on_link = link_scope
+                || c.slaac.on_link(d)
                 || c.ipv6.iter().any(|a| !a.temporary && same_prefix_v6(a.addr, d, a.prefix_len));
             if on_link {
                 return Ok(route(Next::Neighbour(d.into())));
@@ -366,7 +367,9 @@ impl Stack {
     fn mtu_for(&self, c: &Card, dst: IpAddr) -> usize {
         let learnt = self.path_mtu.get(&dst).map_or(usize::MAX, |(m, _)| *m);
         let floor = if dst.is_ipv6() { ipv6::MIN_MTU } else { MIN_PATH_MTU_V4 };
-        c.mtu.min(learnt).max(floor.min(c.mtu))
+        // Routers may announce a smaller MTU for IPv6 on the link.
+        let link = if dst.is_ipv6() { c.slaac.mtu.unwrap_or(c.mtu) } else { c.mtu };
+        link.min(learnt).max(floor.min(link))
     }
 
     /// Remembers a smaller MTU for `dst` from an ICMP error (never below the floor, never
@@ -403,7 +406,8 @@ impl Stack {
         }
         if header + len <= route.mtu {
             let mut f = self.start_frame(route, dst);
-            self.write_ip_header(&mut f, route.src, dst, proto, len);
+            let hop = self.card(route.card).slaac.hop_limit.unwrap_or(ipv6::DEFAULT_HOP_LIMIT);
+            self.write_ip_header(&mut f, route.src, dst, proto, len, hop);
             write(&mut f);
             self.send_on(route, f, now);
             return Ok(());
@@ -425,7 +429,7 @@ impl Stack {
         f
     }
 
-    /// Writes an IP header for `len` bytes of `proto`.
+    /// Writes an IP header for `len` bytes of `proto`; `hop` is IPv6's hop limit.
     fn write_ip_header(
         &mut self,
         f: &mut Vec<u8>,
@@ -433,6 +437,7 @@ impl Stack {
         dst: IpAddr,
         proto: u8,
         len: usize,
+        hop: u8,
     ) {
         match (src, dst) {
             (IpAddr::V4(s), IpAddr::V4(d)) => {
@@ -455,7 +460,7 @@ impl Stack {
                     src: s,
                     dst: d,
                     next_header: proto,
-                    hop_limit: ipv6::DEFAULT_HOP_LIMIT,
+                    hop_limit: hop,
                     payload_len: len,
                     router_alert: false,
                 };
