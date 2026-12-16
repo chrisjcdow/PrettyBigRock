@@ -34,6 +34,9 @@
 extern crate alloc;
 
 pub mod checksum;
+pub mod rng;
+pub mod stack;
+pub mod time;
 pub mod wire;
 
 pub use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};

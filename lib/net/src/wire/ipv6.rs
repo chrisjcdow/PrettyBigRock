@@ -40,6 +40,11 @@ pub struct Fragment {
     pub ident: u32,
     /// The protocol of the reassembled payload.
     pub next_header: u8,
+    /// Where the fragment header starts in the packet: what comes before it is the
+    /// *unfragmentable part*, the same in every piece, which reassembly keeps from the first.
+    pub header_at: usize,
+    /// Where the field naming the fragment header is (byte 6, or an extension header's first).
+    pub named_at: usize,
 }
 
 /// A packet that arrived, with its extension headers walked.
@@ -62,6 +67,9 @@ pub struct Packet<'a> {
     pub packet: &'a [u8],
     /// Where in `packet` the payload starts.
     pub payload_start: usize,
+    /// Where in `packet` the field naming the payload's protocol is (6 with no extension
+    /// headers), for a parameter problem about an unknown one.
+    pub next_header_at: usize,
     /// The payload.
     pub payload: &'a [u8],
 }
@@ -116,6 +124,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
     }
     let dst_multicast = dst.is_multicast();
     let mut next = p[6];
+    let mut next_at = 6;
     let mut at = HEADER;
     let mut fragment = None;
     for n in 0..=MAX_EXTENSIONS {
@@ -136,6 +145,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
                 let len = extension_len(p, at)?;
                 options(&p[at..at + len], at, dst_multicast)?;
                 next = p[at];
+                next_at = at;
                 at += len;
             }
             protocol::ROUTING => {
@@ -150,6 +160,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
                     });
                 }
                 next = p[at];
+                next_at = at;
                 at += len;
             }
             protocol::FRAGMENT => {
@@ -162,6 +173,8 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
                     more: bits & 1 != 0,
                     ident: be32(p, at + 4),
                     next_header: p[at],
+                    header_at: at,
+                    named_at: next_at,
                 };
                 let piece = p.len() - (at + 8);
                 // Every piece but the last is a multiple of 8 bytes (RFC 8200, section 4.5).
@@ -179,6 +192,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
                 }
                 // A fragment that is in fact the whole packet (offset 0, no more): RFC 8200
                 // says to treat it as reassembled at once.
+                next_at = at;
                 at += 8;
                 if f.offset == 0 && !f.more {
                     next = f.next_header;
@@ -200,6 +214,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
         fragment,
         packet: p,
         payload_start: at,
+        next_header_at: next_at,
         payload: &p[at..],
     })
 }
