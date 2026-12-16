@@ -231,12 +231,56 @@ impl Producer {
             }
             return self.write(data);
         }
-        for (i, b) in data[..n].iter().enumerate() {
-            self.put(self.head.wrapping_add(i as u32), core::slice::from_ref(b));
-        }
+        self.copy_in(self.head, &data[..n]);
         self.head = self.head.wrapping_add(n as u32);
         self.s.set(OFF_HEAD, self.head);
         Ok((n, self.s.get(OFF_CONSUMER_WAITING) == 1))
+    }
+
+    /// Copies `data` into a byte ring from index `index` on, in at most two pieces (the ring
+    /// wraps at most once in a copy no longer than it).
+    fn copy_in(&self, index: u32, data: &[u8]) {
+        let count = self.g.count as usize;
+        let start = (index as usize) & (count - 1);
+        let first = data.len().min(count - start);
+        // SAFETY: both pieces lie inside the entries area of the checked geometry (an entry is a
+        // byte here), and only this side writes entries.
+        unsafe {
+            let entries = self.s.base.add(ENTRIES_AT);
+            core::ptr::copy_nonoverlapping(data.as_ptr(), entries.add(start), first);
+            core::ptr::copy_nonoverlapping(data[first..].as_ptr(), entries, data.len() - first);
+        }
+    }
+
+    /// A byte ring: writes `data` at `offset` bytes past what is published, without publishing
+    /// it, as far as there is room. TCP puts data that arrived out of order here until the gap
+    /// before it fills (note 0038, section 6.1). The consumer sees none of it until
+    /// [`Producer::commit`]. Returns how many bytes fitted.
+    pub fn write_at(&mut self, offset: usize, data: &[u8]) -> Result<usize, RingError> {
+        if self.g.kind != Kind::Bytes {
+            return Err(RingError::Invalid);
+        }
+        let free = self.free()? as usize;
+        if offset >= free {
+            return Ok(0);
+        }
+        let n = data.len().min(free - offset);
+        self.copy_in(self.head.wrapping_add(offset as u32), &data[..n]);
+        Ok(n)
+    }
+
+    /// A byte ring: publishes the next `n` bytes, written with [`Producer::write_at`]. Returns
+    /// whether the consumer asked for the doorbell.
+    pub fn commit(&mut self, n: usize) -> Result<bool, RingError> {
+        if self.g.kind != Kind::Bytes {
+            return Err(RingError::Invalid);
+        }
+        if n > self.free()? as usize {
+            return Err(RingError::Invalid);
+        }
+        self.head = self.head.wrapping_add(n as u32);
+        self.s.set(OFF_HEAD, self.head);
+        Ok(self.s.get(OFF_CONSUMER_WAITING) == 1)
     }
 }
 
@@ -301,12 +345,55 @@ impl Consumer {
             }
             return self.read(out);
         }
-        for i in 0..n {
-            self.get(self.tail.wrapping_add(i as u32), &mut out[i..=i]);
-        }
+        self.copy_out(self.tail, &mut out[..n]);
         self.tail = self.tail.wrapping_add(n as u32);
         self.s.set(OFF_TAIL, self.tail);
         Ok((n, self.s.get(OFF_PRODUCER_WAITING) == 1))
+    }
+
+    /// Copies a byte ring's bytes from index `index` on into `out`, in at most two pieces.
+    fn copy_out(&self, index: u32, out: &mut [u8]) {
+        let count = self.g.count as usize;
+        let start = (index as usize) & (count - 1);
+        let first = out.len().min(count - start);
+        // SAFETY: both pieces lie inside the entries area of the checked geometry. The producer
+        // could be scribbling on it; we only copy it out, never look at it in place.
+        unsafe {
+            let entries = self.s.base.add(ENTRIES_AT);
+            core::ptr::copy_nonoverlapping(entries.add(start), out.as_mut_ptr(), first);
+            let rest = out.len() - first;
+            core::ptr::copy_nonoverlapping(entries, out[first..].as_mut_ptr(), rest);
+        }
+    }
+
+    /// A byte ring: copies bytes from `offset` past the oldest unread one into `out`, without
+    /// consuming them, as far as there are bytes. TCP reads what it sends this way, and keeps it
+    /// until the other end has it (note 0038, section 6.1). Returns how many bytes it copied.
+    pub fn peek(&self, offset: usize, out: &mut [u8]) -> Result<usize, RingError> {
+        if self.g.kind != Kind::Bytes {
+            return Err(RingError::Invalid);
+        }
+        let available = self.available()? as usize;
+        if offset >= available {
+            return Ok(0);
+        }
+        let n = out.len().min(available - offset);
+        self.copy_out(self.tail.wrapping_add(offset as u32), &mut out[..n]);
+        Ok(n)
+    }
+
+    /// A byte ring: consumes the oldest `n` bytes (read with [`Consumer::peek`]), making room
+    /// for the producer. Returns whether the producer asked for the doorbell.
+    pub fn release(&mut self, n: usize) -> Result<bool, RingError> {
+        if self.g.kind != Kind::Bytes {
+            return Err(RingError::Invalid);
+        }
+        if n > self.available()? as usize {
+            return Err(RingError::Invalid);
+        }
+        self.tail = self.tail.wrapping_add(n as u32);
+        self.s.set(OFF_TAIL, self.tail);
+        Ok(self.s.get(OFF_PRODUCER_WAITING) == 1)
     }
 }
 
@@ -384,6 +471,43 @@ mod tests {
             }
         }
         assert_eq!(got, msg);
+    }
+
+    #[test]
+    fn peeking_and_releasing_and_writing_ahead_across_the_wrap() {
+        // A 32-byte ring, moved on 20 bytes so that what follows wraps.
+        let m = Mem::new(300);
+        ring(m.ptr(), 300, Kind::Bytes, 1).unwrap();
+        let (mut p, mut c) = (producer(m.ptr(), 300).unwrap(), consumer(m.ptr(), 300).unwrap());
+        p.write(&[0; 20]).unwrap();
+        c.read(&mut [0; 20]).unwrap();
+        // Writing ahead: bytes 10..20 first (out of order), then 0..10; nothing is seen until
+        // they are committed.
+        let data: Vec<u8> = (100..120u8).collect();
+        assert_eq!(p.write_at(10, &data[10..]), Ok(10));
+        assert_eq!(c.available(), Ok(0));
+        assert_eq!(p.write_at(0, &data[..10]), Ok(10));
+        assert_eq!(p.commit(20), Ok(false));
+        // Peeking at an offset, twice, consumes nothing.
+        let mut out = [0u8; 8];
+        assert_eq!(c.peek(5, &mut out), Ok(8));
+        assert_eq!(out, data[5..13]);
+        assert_eq!(c.peek(5, &mut out), Ok(8));
+        assert_eq!(c.available(), Ok(20));
+        // Past the end, only what there is.
+        assert_eq!(c.peek(16, &mut out), Ok(4));
+        assert_eq!(c.peek(20, &mut out), Ok(0));
+        // Releasing makes room; releasing more than there is, or committing more than fits,
+        // is refused.
+        assert_eq!(c.release(21), Err(RingError::Invalid));
+        assert_eq!(c.release(12), Ok(false));
+        assert_eq!(c.peek(0, &mut out), Ok(8));
+        assert_eq!(out, data[12..20]);
+        assert_eq!(p.commit(25), Err(RingError::Invalid));
+        // Writing ahead beyond the room fits what it can.
+        assert_eq!(p.free(), Ok(24));
+        assert_eq!(p.write_at(20, &[1; 10]), Ok(4));
+        assert_eq!(p.write_at(24, &[1; 10]), Ok(0));
     }
 
     #[test]
