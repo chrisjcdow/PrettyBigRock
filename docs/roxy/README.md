@@ -31,6 +31,8 @@ originals outside the repository.
     start declined the card as XID 0xfcf, a chip read before it was switched on.
   - `m8-visit-1b-patch-logs/` (14 and 16 December, the patched stick built from `ec05b67`):
     starts 1 to 5 through the BIOS, 6 to 10 through UEFI; the link at 1000 Mbit/s every time.
+  - `m8-visit-1b-nopatch-logs/` (16 December, the stick without the PHY patch, also from
+    `ec05b67`): the same order of starts; the link at 1000 Mbit/s every time as well.
   - `2026-12-12-m8-visit-1a-desktop.webp`: Chris's screenshot of a visit 1a start through UEFI
     (1024x768, the firmware's largest mode): the photo wallpaper, the Mars clocks (MTC and
     Jezero) beside the local time, 11:48 on 12 December, all as they should be.

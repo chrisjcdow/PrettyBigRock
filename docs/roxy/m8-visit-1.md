@@ -46,7 +46,31 @@ All ten patched starts came up the same way, through the BIOS and through UEFI: 
 each time (980 instructions, 964 steps, about 1 s), and the link came up at 1000 Mbit/s full
 duplex on the first try, about 3 s after auto-negotiation started (a gigabit link needs that
 long to agree its speed and train). No start logged an ASPM line, so the firmware leaves PCI
-Express power saving off either way. Still to come: the unpatched stick's ten starts.
+Express power saving off either way.
+
+Results, the unpatched stick (`roxy-m8-1b-nopatch.img`, 16 December); its logs are in
+`m8-visit-1b-nopatch-logs/`. Every start logged `no PHY patch given; starting without it`:
+
+| Start | Way in | XID | Interrupts | Link | Tries | Driver start → link | Auto-negotiation |
+|---|---|---|---|---|---|---|---|
+| 1 (16 Dec) | BIOS | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.3 s | 3.2 s |
+| 2 | BIOS | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.4 s | 3.3 s |
+| 3 | BIOS | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.3 s | 3.2 s |
+| 4 | BIOS | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.9 s | 3.8 s |
+| 5 | BIOS | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.4 s | 3.3 s |
+| 6 | UEFI | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.3 s | 3.3 s |
+| 7 | UEFI | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.4 s | 3.3 s |
+| 8 | UEFI | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.8 s | 3.7 s |
+| 9 | UEFI | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.7 s | 3.7 s |
+| 10 | UEFI | 0x2c2 | MSI | 1000 Mbit/s, full duplex | 1 | 3.4 s | 3.3 s |
+
+**With and without the patch, side by side.** All twenty starts linked at 1000 Mbit/s full
+duplex on the first try, through both ways in, with no warnings. Without the patch the link was
+up sooner after the driver started (3.3 to 3.9 s, against 3.8 to 4.1 s), because the patch
+itself takes about a second to load. But auto-negotiation alone, from starting it to the link
+coming up, was quicker and steadier with the patch: 2.75 to 3.02 s (median 3.0) with it, 3.2 to
+3.76 s (median 3.3) without, three of those ten near 3.7 s. Either way the link was up before
+the desktop was ready (about 6 s after start).
 
 **Roxy's network**: this visit needs no network at all, only something at the other end of the
 cable to agree a speed with: a cable straight to **PItato**'s Ethernet port (Chris's Raspberry

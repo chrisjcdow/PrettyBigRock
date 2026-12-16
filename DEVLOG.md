@@ -1992,3 +1992,10 @@ through UEFI matched the first exactly. XID 0x2c2, the PHY patch run, MSI, and t
 Mbit/s full duplex on the first try every time, 3.8 to 4.1 s after the driver started (about 3 s
 of it auto-negotiation); no ASPM to switch off. Ten of ten. The unpatched stick's ten starts
 decide whether release images need the patch.
+
+Visit 1b, the unpatched stick (16 December): ten of ten as well, five through each way in, the
+link at 1000 Mbit/s full duplex on the first try, 3.3 to 3.9 s after the driver started (the
+patched stick's 3.8 to 4.1 s includes the second the patch takes to load). Auto-negotiation on
+its own was a little slower and less even without the patch: median 3.3 s, up to 3.76 s, against
+3.0 s and at most 3.02 s with it. Twenty starts, no warnings. Whether release images carry the
+patch (note 0037's open question) is Chris's to decide from these.
