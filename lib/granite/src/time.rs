@@ -21,13 +21,11 @@ pub fn after_ms(ms: u64) -> u64 {
 }
 
 /// The wall-clock time now, in nanoseconds since 1 January 1970 UTC, or `None` if the
-/// machine didn't say (docs/design/0013-kernel-1.2.md, section 4). It's only as right as the
-/// machine's battery clock; time zones are for programs to apply.
+/// machine didn't say (docs/design/0013-kernel-1.2.md, section 4). It starts as right as the
+/// machine's battery clock, and the network service corrects it from NTP (interface 1.7);
+/// time zones are for programs to apply.
 pub fn wall_now() -> Option<u64> {
-    match sys::wall_clock_start() {
-        0 => None,
-        start => Some(start.saturating_add(now())),
-    }
+    sys::wall_clock_at(now())
 }
 
 /// The wall-clock time now in whole seconds since 1970 UTC (what filesystems store), or 0 if

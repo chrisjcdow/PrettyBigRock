@@ -195,6 +195,9 @@ pub mod rights {
     /// The machine: add bytes from a hardware generator to the kernel's random pool
     /// (interface 1.6; docs/design/0036-kernel-1.6-random-numbers.md).
     pub const ENTROPY: u32 = 1 << 9;
+    /// The machine: adjust the wall clock (interface 1.7; docs/design/0038-network-stack.md,
+    /// section 8). The network service's alone.
+    pub const CLOCK: u32 = 1 << 10;
     /// Every right.
     pub const ALL: u32 = 0x07FF;
 }
@@ -258,6 +261,8 @@ pub mod num {
     pub const NOTIFICATION_WAIT: u64 = 62;
     pub const RANDOM: u64 = 3;
     pub const RANDOM_ADD: u64 = 4;
+    pub const CLOCK_ADJUST: u64 = 5;
+    pub const CLOCK_WATCH: u64 = 6;
     pub const LOG_WRITE: u64 = 70;
     pub const LOG_READ: u64 = 71;
     pub const LOG_WATCH: u64 = 73;
@@ -282,7 +287,7 @@ pub mod num {
 
 /// The interface version this `granite` is built for, recorded in every program's
 /// PrettyBigRock note.
-pub const VERSION: (u16, u16) = (1, 6);
+pub const VERSION: (u16, u16) = (1, 7);
 
 static CALL: AtomicU64 = AtomicU64::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(0);
@@ -412,6 +417,90 @@ pub fn random(buf: &mut [u8]) -> Result<()> {
 pub fn random_add(machine: u32, bytes: &[u8]) -> Result<()> {
     call(num::RANDOM_ADD, [machine.into(), bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0])
         .map(|_| ())
+}
+
+/// Moves the wall clock by `offset_ns`, at once (`step`) or by slewing it at most 500 µs a
+/// second, through `machine` (the machine object with the `CLOCK` right; interface 1.7). A slew
+/// of more than half a second is refused: step instead.
+pub fn clock_adjust(machine: u32, offset_ns: i64, step: bool) -> Result<()> {
+    call(num::CLOCK_ADJUST, [machine.into(), offset_ns as u64, u64::from(step), 0, 0, 0])
+        .map(|_| ())
+}
+
+/// From now on, `bits` are signalled on notification `note` whenever the wall clock steps
+/// (interface 1.7). Watching again with the same notification changes the bits.
+pub fn clock_watch(note: u32, bits: u64) -> Result<()> {
+    call(num::CLOCK_WATCH, [note.into(), bits, 0, 0, 0, 0]).map(|_| ())
+}
+
+/// The wall clock, read from the system data page: nanoseconds since 1970 UTC at monotonic time
+/// `mono`, or `None` if the kernel doesn't know the time of day. From interface 1.7 the
+/// kernel can correct it while we run, so it is read under the page's sequence number (see
+/// `kernel/src/syspage.rs`): read the number, the fields, the number again, and try again if
+/// the kernel was writing. Older kernels keep only a start time at offset 24.
+pub fn wall_clock_at(mono: u64) -> Option<u64> {
+    let data = DATA.load(Ordering::Acquire);
+    if data == 0 {
+        return None;
+    }
+    let word = |offset: u64| {
+        // SAFETY: the kernel maps the data page readable after the code page, and every offset
+        // read here is inside it and 8-byte aligned.
+        unsafe { core::ptr::read_volatile((data + offset) as *const u64) }
+    };
+    let (major, minor) = version_cached();
+    if (major, minor) < (1, 7) {
+        return match word(24) {
+            0 => None,
+            start => Some(start.saturating_add(mono)),
+        };
+    }
+    loop {
+        let before = word(32);
+        if before & 1 != 0 {
+            core::hint::spin_loop();
+            continue;
+        }
+        core::sync::atomic::fence(Ordering::Acquire);
+        let (base_wall, base_mono, rate, slew_end) =
+            (word(40) as i64, word(48), word(56) as i64, word(64));
+        core::sync::atomic::fence(Ordering::Acquire);
+        if word(32) != before {
+            continue;
+        }
+        if base_wall == 0 {
+            return None;
+        }
+        let gone = mono.saturating_sub(base_mono);
+        let slewing = mono.min(slew_end).saturating_sub(base_mono);
+        let wall = base_wall
+            .saturating_add(gone as i64)
+            .saturating_add(rate * (slewing / 1_000) as i64 / 1_000);
+        return u64::try_from(wall).ok();
+    }
+}
+
+/// How many times the wall clock has stepped since start-up (interface 1.7; 0 before), so a
+/// program that only looks now and then can tell it moved.
+pub fn wall_clock_steps() -> u64 {
+    let data = DATA.load(Ordering::Acquire);
+    if data == 0 || version_cached() < (1, 7) {
+        return 0;
+    }
+    // SAFETY: as in `wall_clock_at`.
+    unsafe { core::ptr::read_volatile((data + 72) as *const u64) }
+}
+
+/// The kernel's interface version, asked once.
+fn version_cached() -> (u64, u64) {
+    static KNOWN: AtomicU64 = AtomicU64::new(0);
+    let v = KNOWN.load(Ordering::Relaxed);
+    if v != 0 {
+        return (v >> 32, v & 0xffff_ffff);
+    }
+    let (major, minor) = version();
+    KNOWN.store(major << 32 | minor, Ordering::Relaxed);
+    (major, minor)
 }
 
 /// Writes `text` to the kernel log through `log` (a handle with the write right), at `level`

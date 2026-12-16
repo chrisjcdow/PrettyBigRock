@@ -75,6 +75,11 @@ pub enum Level {
     /// The random pool and each core's generator (note 0036): taken last, never two at once,
     /// and nothing is taken while one is held.
     Random = 22,
+    /// The wall clock (note 0038, section 8): taken alone, while the system data page's copy
+    /// of it is rewritten.
+    WallClock = 23,
+    /// Who is told when the wall clock steps: taken alone, where no lock is held.
+    ClockWatch = 24,
     // Interrupt-masking spin locks.
     /// The list of every thread, for diagnostics (taken before anything else).
     ThreadList = 32,

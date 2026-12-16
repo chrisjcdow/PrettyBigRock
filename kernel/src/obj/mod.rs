@@ -136,6 +136,9 @@ pub mod rights {
     /// The machine: add bytes from a hardware generator to the kernel's random pool (note
     /// 0036, section 3).
     pub const ENTROPY: u32 = 1 << 9;
+    /// The machine: adjust the wall clock (note 0038, section 8), which the root program gives
+    /// only the network service.
+    pub const CLOCK: u32 = 1 << 10;
 
     /// The rights every type shares.
     pub const COMMON: u32 = DUPLICATE | TRANSFER | REVOKE | INSPECT;
@@ -220,7 +223,7 @@ impl Object {
             Object::Interrupts(_) => COMMON | BIND | ACKNOWLEDGE | CONFIGURE,
             Object::DeviceMemory(_) => COMMON | READ | WRITE | MAP | DMA,
             Object::IoPorts(_) => COMMON | READ | WRITE,
-            Object::Machine => COMMON | POWER | ENTROPY,
+            Object::Machine => COMMON | POWER | ENTROPY | CLOCK,
         }
     }
 }

@@ -63,6 +63,9 @@ pub mod role {
     /// generators (the device manager, which passes it on; docs/design/
     /// 0036-kernel-1.6-random-numbers.md, section 3).
     pub const ENTROPY: u32 = 15;
+    /// The machine capability with only the `CLOCK` right, for correcting the wall clock (the
+    /// network service only; docs/design/0038-network-stack.md, section 8).
+    pub const CLOCK: u32 = 16;
     /// The role of the file tree's first entry's capability.
     pub const FILE_TREE_FIRST: u32 = 100;
     /// The first role a launcher and its program agree between themselves.

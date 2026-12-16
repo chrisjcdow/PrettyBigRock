@@ -22,8 +22,8 @@ use alloc::sync::Arc;
 use alloc::vec;
 
 /// The interface version (note 0007, section 7; 1.2 is note 0013, 1.3 note 0019, 1.4
-/// note 0027).
-pub const VERSION: (u64, u64) = (1, 6);
+/// note 0027, 1.6 note 0036, 1.7 note 0038 section 8).
+pub const VERSION: (u64, u64) = (1, 7);
 
 type R = Result<(u64, u64), Error>;
 
@@ -190,6 +190,31 @@ fn dispatch(me: &Arc<Thread>, p: &Arc<Process>, num: u64, a: [u64; 6]) -> R {
             p.space.lock().copy_in(a[1], &mut bytes)?;
             crate::rng::add_from_driver(p.id, &bytes);
             Ok((0, 0))
+        }
+
+        // The wall clock (note 0038, section 8): `clock_adjust` (`CLOCK` on the machine object
+        // a[0]) moves it by a[1] nanoseconds, a signed number, at once if a[2] is 1 or by
+        // slewing if 0; `clock_watch` has a[1]'s bits signalled on notification a[0] whenever
+        // it steps, and needs no other capability.
+        5 => {
+            let e = get(p, a[0])?;
+            if !matches!(e.object, Object::Machine) {
+                return Err(Error::WrongType);
+            }
+            require(e.rights, rights::CLOCK)?;
+            let step = match a[2] {
+                0 => false,
+                1 => true,
+                _ => return Err(Error::InvalidArgument),
+            };
+            time::clock_adjust(a[1] as i64, step).map(|()| (0, 0))
+        }
+        6 => {
+            if a[1] == 0 {
+                return Err(Error::InvalidArgument);
+            }
+            let n = notification(p, a[0], rights::SIGNAL)?;
+            time::clock_watch(&n, a[1]).map(|()| (0, 0))
         }
 
         // Handles.

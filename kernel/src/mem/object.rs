@@ -117,6 +117,21 @@ impl MemoryObject {
         Ok(())
     }
 
+    /// The 64-bit word at `offset` (a multiple of 8) as an atomic, for memory the kernel shares
+    /// with programs and must update in an order they can rely on (the system data page's
+    /// wall clock, note 0038 section 8). `None` if the offset is out of range or unaligned.
+    pub fn atomic_u64(&self, offset: u64) -> Option<&core::sync::atomic::AtomicU64> {
+        if !offset.is_multiple_of(8) || self.check(offset, 8).is_err() {
+            return None;
+        }
+        let at = self.pages[(offset / PAGE) as usize] + offset % PAGE;
+        // SAFETY: the page is this object's, reached through the direct map; the word is
+        // aligned and inside it, and the reference lives no longer than `self`, which keeps
+        // the page. An `AtomicU64` has the same layout as a `u64`, and everyone else (programs
+        // reading the page) only reads it.
+        Some(unsafe { &*phys_ptr::<core::sync::atomic::AtomicU64>(at) })
+    }
+
     /// Copies `data` into the object at `offset`.
     pub fn write(&self, offset: u64, data: &[u8]) -> Result<(), Error> {
         self.check(offset, data.len() as u64)?;

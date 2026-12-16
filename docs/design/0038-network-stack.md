@@ -298,6 +298,19 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 16 December 2026 (stage 7, kernel interface 1.7 built): how section 8's clock works in detail.
+  The system data page holds the wall clock in full from offset 32: a sequence number (odd while
+  the kernel rewrites the rest), the wall time at a moment of the monotonic clock, that moment,
+  the slew's rate in parts per million, when the slew ends, and how many times the clock has
+  stepped. Programs read it under the sequence number and add the monotonic clock's progress,
+  plus the slew's share while it lasts; offset 24 is still kept as a start time for programs
+  built before 1.7. A slew runs the clock 500 parts per million fast or slow until the offset is
+  made up, and is refused above half a second (the network service steps anything larger); a
+  step before 1970 is refused. The clock-change notification is **call 6, `clock_watch`
+  (notification, bits)**, which any program may make (watching the clock needs no right): at
+  most 64 watchers, held weakly so a program that has gone drops out, each signalled when the
+  clock steps.
+
 - 16 December 2026 (stage 7, building `lib/net`): the stack's tables are **ordered maps**
   (`BTreeMap`) rather than hash tables keyed with a secret (section 7 and decision 8). Both stop
   a flood of chosen addresses from slowing lookups; an ordered map does it with no secret, its
