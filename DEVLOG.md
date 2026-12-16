@@ -2026,4 +2026,17 @@ only, which the first try at `LICENSE.r8169` found).
 - SLAAC and MLD (`73f83a7`). A timer whose moment had passed (an address's preferred lifetime)
   stayed in `poll`'s answer and made a test spin until the runner's time limit; deadlines now
   count only what is still to come, and the test helper fails on a timer that never clears.
+- TCP (`a6352bc`): RFC 9293's machine with RFC 7323, SACK, RFC 6298's timer, CUBIC in whole
+  numbers, SACK-guided NewReno recovery, RFC 5961's challenge ACKs, RFC 6528's sequence numbers
+  and SYN cookies past 1024 half-open. A connection not yet accepted offers a zero window, so
+  nothing is held for it. Its tests found a real gap: with a little room left in the receiver's
+  window and nothing in flight, silly-window avoidance held the sender back with nothing to wake
+  it; RFC 1122's override timeout (200 ms) now sends what fits. They also found the CUBIC test
+  wrong rather than CUBIC: on a 50 ms path the Reno-friendly window leads, as RFC 9438 means it to.
+- DNS (`d5dd0f9`) and NTP (`0be6b81`). The NTP tests' first failures were the test bus moving its
+  clock before delivering what the client had just sent, which made every answer seem a second
+  or two late; the client was right.
+- The cross-check (`e22b780`): `lib/net` against `tools/testnet.py` over QEMU's stream link, in
+  real time: DHCP, SLAAC, pings both ways, five kinds of name (one over TCP), 10 MiB and 1 MiB
+  pages checked byte by byte, NTP's slew. Everything agreed the first time it ran.
 
