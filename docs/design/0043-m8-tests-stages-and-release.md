@@ -188,8 +188,10 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   his passphrase; the signed files are published as a pre-release.
 - **The release notes** say what a beta means (ready to be tried by others, not yet for
   important data), what is new, how to enroll the Secure Boot key, that sticks from alpha.2 must
-  be written again with the writer, and Intel's microcode and the RTL8168E patch (if carried)
-  are under their own licences.
+  be written again with the writer, and Intel's microcode and the RTL8168E patch are under
+  their own licences. Both are put in by the build from pinned, checked copies
+  (`PBR_MICROCODE=build/microcode/intel-ucode` and `PBR_FIRMWARE=build/firmware`, after `cargo
+  xtask microcode` and `cargo xtask firmware`), so CI's build and Impala's match.
 
 ## Testing this note's own parts
 

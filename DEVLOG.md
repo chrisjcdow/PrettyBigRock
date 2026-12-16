@@ -1999,3 +1999,13 @@ patched stick's 3.8 to 4.1 s includes the second the patch takes to load). Auto-
 its own was a little slower and less even without the patch: median 3.3 s, up to 3.76 s, against
 3.0 s and at most 3.02 s with it. Twenty starts, no warnings. Whether release images carry the
 patch (note 0037's open question) is Chris's to decide from these.
+
+Chris decided release images carry the patch (note 0037, Changes): it costs nothing that shows,
+and Realtek ships it for faults a test with one cable can't find. Like Intel's microcode, it is
+now fetched and checked rather than taken from whatever the building machine has:
+`xtask/src/firmware.rs` pins the file by its SHA-256 sum (the same bytes in linux-firmware's
+`20261124` tag, in Ubuntu's `/lib/firmware` and on Roxy's sticks), `cargo xtask firmware` fetches
+it into `build/firmware`, and a build given `PBR_FIRMWARE` refuses another version or a missing
+file. Realtek's licence asks for its notice to go with the file, so it does, in the archive and
+on the boot partition as `PBR/firmware/rtl_nic/r8169.txt` (the boot partition keeps 8.3 names
+only, which the first try at `LICENSE.r8169` found).

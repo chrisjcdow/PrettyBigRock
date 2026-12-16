@@ -12,7 +12,7 @@ two release sticks with `log=debug`, with and without the PHY patch; visit 1a (1
 found the driver reading the chip before switching it on (XID 0xfcf, fixed in `ec05b67`), so
 visit 1b uses `build/release/roxy-m8-visit1b.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed; the patched stick's ten starts,
 14 and 16 December, all had the link at 1000 Mbit/s on the first try, and so did the unpatched stick's ten
-(16 December); whether release images carry the patch is to be decided), then stage 7 (the stack, note 0038).
+(16 December); release images carry the patch, pinned and fetched by `cargo xtask firmware`), then stage 7 (the stack, note 0038).
 `tools/testnet.py` is written ahead of it (`a9502b2`): the test network's router, from QEMU's
 `-netdev stream` or a real port (`--raw eth0` on PItato, so that it is Roxy's whole network;
 Chris doesn't want PrettyBigRock on the home network yet), with `tools/test_testnet.py`, whose
@@ -155,7 +155,7 @@ on Impala, release builds):
   system call measured, and the lock-order checker for every spin lock.
 
 Working notes: build Roxy's images with `PBR_MICROCODE=build/microcode/intel-ucode` after
-`cargo xtask microcode`; KVM's Intel processor on Impala reports microcode 0xf8 with no newer
+`cargo xtask microcode`, and `PBR_FIRMWARE=build/firmware` after `cargo xtask firmware`; KVM's Intel processor on Impala reports microcode 0xf8 with no newer
 update, so the update itself is only seen working on Roxy. CI passed on `8fd296d` and Stress
 46038702997 passed (30 rounds, every configuration).
 

@@ -229,11 +229,17 @@ length within bounds; and then runs it with a bound on instructions carried out 
 since Realtek's own file loops to poll a register (Changes).
 It is fuzzed (note 0033), since it comes from outside. The device manager gives it to the driver
 as a read-only memory object when the manifest says `firmware rtl_nic/rtl8168e-2.fw` and the
-start-up archive holds it. The build tool puts it there only when `PBR_FIRMWARE` names a folder
-containing it (Impala's `/lib/firmware`); otherwise the driver runs without it and logs that it
-did. It is never in the repository. Its licence is in linux-firmware's `WHENCE` file, which lets
-it be redistributed unchanged; it is listed in DESIGN.md section 14 under firmware. Whether
-release images carry it is decided on Roxy (the open question below).
+start-up archive holds it. **Release images carry it** (decided on Roxy, Changes). It is never
+in the repository: `cargo xtask firmware` fetches it from linux-firmware into `build/firmware`,
+and the build tool puts it in the archive when `PBR_FIRMWARE` names a folder holding it (that
+one, or a Linux distribution's `/lib/firmware`, plain or compressed with zstd). The build
+accepts only the bytes tested on Roxy, pinned by their SHA-256 sum in `xtask/src/firmware.rs`,
+so CI's build of a release and Impala's match; a folder without it, or with another version, is
+an error. Without `PBR_FIRMWARE` the driver runs without the patch and logs that it did. Its
+licence (linux-firmware's `LICENSES/LICENSE.r8169`) lets it be redistributed with Realtek's
+copyright notice accompanying it, so the notice goes beside it in the archive and on the boot
+partition (`PBR/firmware/rtl_nic/r8169.txt`); it is listed in DESIGN.md section 14 under
+firmware.
 
 ### 7. In the device manager
 
@@ -275,14 +281,23 @@ release images carry it is decided on Roxy (the open question below).
 
 ## Open questions
 
-- Whether release images carry the RTL8168E's PHY patch, decided when Roxy has run with it and
-  without.
 - Jumbo frames (up to 9000 bytes), for home servers (M14): slots of 2 KiB won't hold them; a
   chained form or larger slots.
 - A random hardware address per network, for privacy (for Wi-Fi especially, Beyond).
 - Several queues and cores for one card, at speeds beyond a gigabit (M14).
 
 ## Changes
+
+- 16 December 2026: **release images carry the RTL8168E's PHY patch** (Chris's decision, on my
+  recommendation, after Roxy's visit 1b, `docs/roxy/m8-visit-1.md`). Twenty starts, ten with
+  the patch and ten without, through the BIOS and UEFI, all linked at 1000 Mbit/s full duplex on
+  the first try. With the patch, auto-negotiation was a little quicker and steadier (2.75 to
+  3.02 s against 3.2 to 3.76 s); loading it costs about a second, while the rest of the system
+  starts, so the link is still up before the desktop. Realtek ships the patch to correct the
+  PHY's behaviour in ways one cable and one partner can't show, and the test found no cost that
+  matters. So the build now pins the file by its SHA-256 sum, fetches it with `cargo xtask
+  firmware`, refuses any other version, treats a missing file as an error when `PBR_FIRMWARE`
+  is given, and puts Realtek's notice beside it as its licence asks (section 6).
 
 - 11 December 2026: Chris accepted stage 6's changes below (open taking over on my
   recommendation, and the patch's bounded loops, the PHY settings and multicast), and asked
