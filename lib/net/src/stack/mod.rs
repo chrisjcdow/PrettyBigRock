@@ -38,7 +38,7 @@ use reassembly::Reassembly;
 
 pub use dhcp::Lease;
 pub use icmp::PingId;
-pub use tcp::buffers::{Buffers, VecBuffers};
+pub use tcp::buffers::{Buffers, SharedBuffers, VecBuffers};
 pub use tcp::{ListenerId, TcpId, TcpState};
 pub use udp::{Datagram, UdpId};
 
@@ -254,6 +254,8 @@ pub struct Stack {
     /// The secret stable IPv6 addresses are made from (RFC 7217).
     stable_secret: [u8; 32],
     tcp: tcp::Tcp,
+    /// DNS servers given by hand (tests, fixed settings), asked before those learnt.
+    fixed_dns: Vec<IpAddr>,
 }
 
 impl Stack {
@@ -279,6 +281,7 @@ impl Stack {
             ident_v4,
             stable_secret,
             tcp,
+            fixed_dns: Vec::new(),
         }
     }
 
@@ -371,6 +374,28 @@ impl Stack {
                 c.routers_v6.push((router, until));
             }
         }
+    }
+
+    /// Sets DNS servers by hand, asked before those DHCP and routers name.
+    pub fn set_dns_servers(&mut self, servers: &[IpAddr]) {
+        self.fixed_dns = servers.to_vec();
+    }
+
+    /// A random number from the stack's generator, for protocols built on it (DNS's IDs).
+    pub fn random_u16(&mut self) -> u16 {
+        self.rng.u16()
+    }
+
+    /// Whether some card can reach beyond its own link over IPv6: an address that is
+    /// preferred and not link-local, and a router (RFC 6724's reason to prefer IPv6).
+    pub fn has_ipv6_beyond_link(&self) -> bool {
+        self.cards.iter().any(|c| {
+            c.up && !c.routers_v6.is_empty()
+                && c.ipv6.iter().any(|a| {
+                    a.state == AddressState::Preferred
+                        && !crate::wire::icmpv6::is_link_local(a.addr)
+                })
+        })
     }
 
     /// The counters.

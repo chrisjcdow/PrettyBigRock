@@ -116,3 +116,44 @@ impl Buffers for VecBuffers {
         self.received.extend(self.room.drain(..n));
     }
 }
+
+/// [`VecBuffers`] shared between the stack and whoever plays the app: for the resolver's TCP
+/// questions, and for tests. (In the system the app's rings are shared memory instead.)
+#[derive(Clone)]
+pub struct SharedBuffers(pub alloc::rc::Rc<core::cell::RefCell<VecBuffers>>);
+
+impl SharedBuffers {
+    /// Buffers of `send` and `recv` bytes.
+    pub fn new(send: usize, recv: usize) -> SharedBuffers {
+        SharedBuffers(alloc::rc::Rc::new(core::cell::RefCell::new(VecBuffers::new(send, recv))))
+    }
+
+    /// A handle for the stack.
+    pub fn boxed(&self) -> alloc::boxed::Box<dyn Buffers> {
+        alloc::boxed::Box::new(self.clone())
+    }
+}
+
+impl Buffers for SharedBuffers {
+    fn send_len(&self) -> usize {
+        self.0.borrow().send_len()
+    }
+    fn send_read(&self, offset: usize, out: &mut [u8]) -> usize {
+        self.0.borrow().send_read(offset, out)
+    }
+    fn send_release(&mut self, n: usize) {
+        self.0.borrow_mut().send_release(n)
+    }
+    fn recv_room(&self) -> usize {
+        self.0.borrow().recv_room()
+    }
+    fn recv_capacity(&self) -> usize {
+        self.0.borrow().recv_capacity()
+    }
+    fn recv_write(&mut self, offset: usize, data: &[u8]) {
+        self.0.borrow_mut().recv_write(offset, data)
+    }
+    fn recv_commit(&mut self, n: usize) {
+        self.0.borrow_mut().recv_commit(n)
+    }
+}

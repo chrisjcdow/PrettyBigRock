@@ -691,9 +691,10 @@ impl Stack {
         s.report_at = (left > 0).then(|| now + Duration::secs(1));
     }
 
-    /// The DNS servers every card has learnt, DHCP's first (IPv4 then IPv6, each card in turn).
+    /// The DNS servers to ask: any set by hand, then what each card has learnt (DHCP's, then
+    /// router advertisements').
     pub fn dns_servers(&self) -> Vec<IpAddr> {
-        let mut out: Vec<IpAddr> = Vec::new();
+        let mut out: Vec<IpAddr> = self.fixed_dns.clone();
         for (i, c) in self.cards.iter().enumerate() {
             if !c.up {
                 continue;
