@@ -38,6 +38,7 @@ pbr-jpeg = { path = "../lib/jpeg" }
 pbr-keymap = { path = "../lib/keymap" }
 pbr-logring = { path = "../lib/logring" }
 pbr-manifest = { path = "../lib/manifest" }
+pbr-net = { path = "../lib/net" }
 pbr-netdev = { path = "../lib/netdev" }
 pbr-partition = { path = "../lib/partition" }
 pbr-png = { path = "../lib/png" }
@@ -190,6 +191,20 @@ bench = false
 [[bin]]
 name = "rtl8168_patch"
 path = "fuzz_targets/rtl8168_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_parsers"
+path = "fuzz_targets/net_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_stack"
+path = "fuzz_targets/net_stack.rs"
 test = false
 doc = false
 bench = false

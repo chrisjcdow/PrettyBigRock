@@ -39,7 +39,7 @@ use reassembly::Reassembly;
 pub use dhcp::Lease;
 pub use icmp::PingId;
 pub use tcp::buffers::{Buffers, SharedBuffers, VecBuffers};
-pub use tcp::{ListenerId, TcpId, TcpState};
+pub use tcp::{ListenerId, MAX_CONNECTIONS as MAX_TCP_CONNECTIONS, TcpId, TcpState};
 pub use udp::{Datagram, UdpId};
 
 /// A card the stack was given, by the order cards were added.
