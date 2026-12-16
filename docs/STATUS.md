@@ -10,8 +10,8 @@ patch) and `drivers/rtl8168`, `firmware PATH` and `PBR_FIRMWARE`; the self-test'
 test passes on all four configurations, and CI is green on `c5f6709`. **Next**: Roxy visit 1 (`docs/roxy/m8-visit-1.md`:
 two release sticks with `log=debug`, with and without the PHY patch; visit 1a (12 December)
 found the driver reading the chip before switching it on (XID 0xfcf, fixed in `ec05b67`), so
-visit 1b uses `build/release/roxy-m8-visit1b.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed; its first start, 14 December,
-had the link at 1000 Mbit/s on the first try), then stage 7 (the stack, note 0038).
+visit 1b uses `build/release/roxy-m8-visit1b.zip`; a cable to PItato, Chris's Pi 5, is enough, no network needed; the patched stick's ten starts,
+14 and 16 December, all had the link at 1000 Mbit/s on the first try; the unpatched stick's ten are next), then stage 7 (the stack, note 0038).
 `tools/testnet.py` is written ahead of it (`a9502b2`): the test network's router, from QEMU's
 `-netdev stream` or a real port (`--raw eth0` on PItato, so that it is Roxy's whole network;
 Chris doesn't want PrettyBigRock on the home network yet), with `tools/test_testnet.py`, whose

@@ -1986,3 +1986,9 @@ written at UDP's offset, on top of the sequence number (a ones'-complement check
 wherever it sits, so the test now checks its field too), and DHCP's `ACK` (5) overwritten by
 TCP's `ACK` flag (0x10). The check against Linux's own clients in a network namespace needs root,
 which Impala's AppArmor and `sudo` don't give a session, so it runs first on GitHub's runners.
+
+Visit 1b, the rest of the patched stick (16 December): starts 2 to 5 through the BIOS and 6 to 10
+through UEFI matched the first exactly. XID 0x2c2, the PHY patch run, MSI, and the link at 1000
+Mbit/s full duplex on the first try every time, 3.8 to 4.1 s after the driver started (about 3 s
+of it auto-negotiation); no ASPM to switch off. Ten of ten. The unpatched stick's ten starts
+decide whether release images need the patch.

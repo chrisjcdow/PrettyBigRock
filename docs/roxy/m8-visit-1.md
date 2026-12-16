@@ -27,13 +27,26 @@ else went wrong in those starts. The time zone, extra clocks and photo wallpaper
 on Impala, `roxy-m8-1b-patch.img` (SHA-256 `e34a3c1a…52d1df52`) and `roxy-m8-1b-nopatch.img`
 (`1a900d19…f18c422`).
 
-Results so far (the patched stick):
+Results, the patched stick (`roxy-m8-1b-patch.img`):
 
 | Start | Way in | XID | Patch | Interrupts | Link | Tries | Driver start → link |
 |---|---|---|---|---|---|---|---|
 | 1 (14 Dec) | BIOS | 0x2c2 | ran, 980 instructions, 964 steps, about 1 s | MSI | 1000 Mbit/s, full duplex | 1 | 3.8 s |
+| 2 (16 Dec) | BIOS | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
+| 3 | BIOS | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
+| 4 | BIOS | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
+| 5 | BIOS | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.1 s |
+| 6 | UEFI | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
+| 7 | UEFI | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.1 s |
+| 8 | UEFI | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
+| 9 | UEFI | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
+| 10 | UEFI | 0x2c2 | ran | MSI | 1000 Mbit/s, full duplex | 1 | 4.0 s |
 
-No ASPM line, so the firmware had left PCI Express power saving off.
+All ten patched starts came up the same way, through the BIOS and through UEFI: the patch ran
+each time (980 instructions, 964 steps, about 1 s), and the link came up at 1000 Mbit/s full
+duplex on the first try, about 3 s after auto-negotiation started (a gigabit link needs that
+long to agree its speed and train). No start logged an ASPM line, so the firmware leaves PCI
+Express power saving off either way. Still to come: the unpatched stick's ten starts.
 
 **Roxy's network**: this visit needs no network at all, only something at the other end of the
 cable to agree a speed with: a cable straight to **PItato**'s Ethernet port (Chris's Raspberry
