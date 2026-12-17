@@ -8,11 +8,12 @@
 ///
 /// **A TCP connection's data** moves through two byte rings (note 0008, kind 1) in the memory
 /// the app gave with `connect` or `accept`: the first half holds what the app sends, the second
-/// what it receives (note 0038, section 6.1). The app writes into its send ring and rings
-/// `to_service`; it reads from its receive ring and rings `to_service` again, which opens the
-/// window. The service rings `to_app` when it has put data in, freed room, or the state
-/// changed (ask `state`). The window the other end is offered is exactly the room left in the
-/// receive ring, so a slow app slows the sender and nothing piles up in the service.
+/// what it receives, each a 4096-byte header page and then the ring's data (note 0038, section
+/// 6.1). The app writes into its send ring and rings `to_service` with the bits `rings` named;
+/// it reads from its receive ring and rings again, which opens the window. The service signals
+/// `to_app` (bit 1) when it has put data in, freed room, or the state changed (ask `state`).
+/// The window the other end is offered is exactly the room left in the receive ring, so a slow
+/// app slows the sender and nothing piles up in the service.
 interface pbr.socket version 1;
 
 /// What a socket is.
@@ -28,7 +29,8 @@ enum State {
     Connecting @1,
     /// Open both ways.
     Open @2,
-    /// The other end has finished sending (everything in the receive ring is all there is).
+    /// The other end has finished sending (everything in the receive ring is all there is),
+    /// whether or not we have.
     Finished @3,
     /// We have finished sending; the other end may still send.
     Closing @4,
@@ -45,8 +47,9 @@ struct Address {
     scope: u32,
 }
 
-/// TCP: the two doorbells. `to_service` is rung by the app; `to_app` by the service.
-@1 fn rings() -> (to_service: handle<notification>, to_app: handle<notification>)
+/// TCP: the two doorbells. `to_service` is rung by the app, with `bits` (it is shared by an
+/// app's sockets, and the bits say which to look at); `to_app` by the service, with bit 1.
+@1 fn rings() -> (to_service: handle<notification>, bits: u64, to_app: handle<notification>)
     error SocketError;
 
 /// TCP: nothing more will be sent; a FIN follows what is in the send ring.

@@ -160,6 +160,17 @@ fn all(
     }
     step("network card", network.as_ref().map(|_| ()).map_err(Clone::clone))?;
     done.push("a network card");
+    // The network service takes the card over now that its own test has finished with it.
+    sup.start(Kind::Network, "")?;
+    let card = network.as_ref().is_ok_and(|s| s != "no network card");
+    let service = crate::netservicetest::run(&sup, card);
+    if let Ok(summary) = &service {
+        granite::println!("Network service self-test passed: {summary}");
+    }
+    step("the network service", service.as_ref().map(|_| ()).map_err(Clone::clone))?;
+    done.push("the network service");
+    // Its budget is needed for the sessions the sandbox test starts.
+    sup.retire(Kind::Network).map_err(|e| format!("stopping the network service: {e}"))?;
     sup.start(Kind::Storage, "")?;
     let storage = crate::storagetest::connect(&sup)?;
     let st = crate::storagetest::run(&storage, &devmgr);

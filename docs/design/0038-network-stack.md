@@ -187,9 +187,10 @@ doorbell for when one is waiting). `NetworkError` names what went wrong in terms
 be told: `NotAllowed` (the grant), `NoNetwork` (no address yet), `NameNotFound`, `Refused`,
 `TimedOut`, `Unreachable`, `Reset`, `Gone`, `PortInUse`, `TooMany`.
 
-**6.1 TCP's rings.** The app creates one memory object (64 KiB to 4 MiB, a power of two) and gives
-it with `connect` or `accept`, moving its original capability so that only the service can unmap
-it (Changes, 17 December); the service maps it and sets the rings up. It holds two byte-stream rings (note 0008,
+**6.1 TCP's rings.** The app creates one memory object (`2 × (C + 4096)` bytes, `C` a power of
+two from 32 KiB to 2 MiB: each half a header page and a ring of `C` bytes) and gives it with
+`connect` or `accept`, moving its original capability so that only the service can unmap it
+(Changes, 17 December); the service maps it and sets the rings up. It holds two byte-stream rings (note 0008,
 kind 1): what the app sends, and what it receives, each half the memory. The app writes into its
 send ring and rings the doorbell; the service sends as the window allows. Received data in order
 goes into the receive ring; the window the service advertises to the other end is exactly the
@@ -316,6 +317,12 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
     looks it up from the supervisor as `network` and hands it to each sandbox manager, which
     asks for each app's grant, keeps the capability, and gives the app a copy. Taking it back is
     revoking the kept one. The self-test holds it too.
+  - **Where grants go.** The users service gives each sandbox manager `pbr.network.control` at
+    its role 1010, looked up afresh for each session; an app granted the network finds its
+    `pbr.network` at role 1006 (note 0024, section 10). Like a place, `network` and each `listen`
+    port are a system app's for the asking unless a rule says `deny APP network`, and another
+    app's only by `allow APP network local|internet` (at most at that level) and `allow APP
+    listen PORT`. Stopping an app revokes its grant at once, as its windows are.
   - **Sockets are derived capabilities** (note 0013, section 2): each socket an app opens is a
     child of the capability it was opened through (a connection accepted, of its listener), with
     a watched badge. Revoking a grant takes every socket made under it, in the kernel; the
@@ -323,10 +330,15 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
   - **Doorbells into one thread** (section 9). An endpoint has one bound notification, so: each
     card has a small thread of its own that waits for the driver's doorbell and makes the calls
     to the driver (`link`, `set_multicast`), so a driver that stops answering can never stop
-    the stack, and wakes the main thread. Every socket's `to_service` doorbell is that same bound
+    the stack, and wakes the main thread. The thread waits on the card's own doorbell, which the
+    driver now hands over with the right to signal it too: the main thread rings it with
+    requests, and the kernel when the driver goes (`endpoint_watch_receiver`, note 0019). Every socket's `to_service` doorbell is that same bound
     notification (each grant through its own copy, revoked with it); the bit an app rings is its
     socket's number modulo 60, and the main thread looks at the rings of the sockets under the
     bits rung. An app ringing other bits only makes the service look at rings with nothing new.
+  - **The rings' memory** is `2 × (C + 4096)` bytes rather than a power of two: a ring's data
+    must be a power of two in size, and its header comes before it, so halves of a power of two
+    would each hold a ring of only a quarter of the memory.
 
 - 16 December 2026 (stage 7, kernel interface 1.7 built): how section 8's clock works in detail.
   The system data page holds the wall clock in full from offset 32: a sequence number (odd while

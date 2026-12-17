@@ -82,6 +82,7 @@ members = [
     "lib/sandstone",
     "lib/seat",
     "lib/shell",
+    "lib/socket",
     "lib/snake",
     "lib/supervise",
     "lib/terminal",
@@ -98,6 +99,7 @@ members = [
     "services/display",
     "services/fat",
     "services/input",
+    "services/net",
     "services/power",
     "services/root",
     "services/rockfs",
@@ -169,6 +171,12 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.pbr-png]
+opt-level = 2
+
+# The network stack checksums and copies every byte it moves, and the self-test sends hundreds
+# of kilobytes through TCP on emulated machines (note 0038). Optimised, it is also a fraction of
+# the size, which the EFI system partition's room for debug builds needs.
+[profile.dev.package.pbr-net]
 opt-level = 2
 
 # Sandstone builds, lays out and compares every window's view after each event, and its text

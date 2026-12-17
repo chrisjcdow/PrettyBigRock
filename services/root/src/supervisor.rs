@@ -3,8 +3,8 @@
 
 //! The root program as supervisor (docs/design/0018-supervision-shell-and-m5-tests.md,
 //! sections 1 to 4): it starts the system services (the device manager, the storage service,
-//! the input service, the console or the display server, the power service and the users
-//! service), watches them, and starts one again when it ends, with the restart policy every
+//! the input service, the console or the display server, the power service, the network service
+//! and the users service), watches them, and starts one again when it ends, with the restart policy every
 //! supervisor uses (`lib/supervise`).
 //!
 //! **Falling back to text** (docs/design/0024-the-session-desktop.md, section 8): if the
@@ -61,9 +61,11 @@ pub enum Kind {
     Power,
     /// The ACPI service (note 0028).
     Acpi,
+    /// The network service (note 0038).
+    Network,
 }
 
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 9] = [
     Kind::Devmgr,
     Kind::Storage,
     Kind::Users,
@@ -72,6 +74,7 @@ const KINDS: [Kind; 8] = [
     Kind::Display,
     Kind::Power,
     Kind::Acpi,
+    Kind::Network,
 ];
 
 impl Kind {
@@ -86,6 +89,7 @@ impl Kind {
             Kind::Display => "display",
             Kind::Power => "power",
             Kind::Acpi => "acpi",
+            Kind::Network => "net",
         }
     }
 
@@ -99,6 +103,7 @@ impl Kind {
             Kind::Display => 5,
             Kind::Power => 6,
             Kind::Acpi => 7,
+            Kind::Network => 8,
         }
     }
 
@@ -130,6 +135,7 @@ impl Kind {
             Kind::Display => 240 * MIB,
             Kind::Power => MIB,
             Kind::Acpi => 24 * MIB,
+            Kind::Network => 64 * MIB,
         }
     }
 }
@@ -167,6 +173,9 @@ pub const POWER_USERS: u64 = 1;
 /// `watch_button` (note 0028, section 6).
 pub const ACPI_DEVICES: u64 = 1;
 pub const ACPI_POWER: u64 = 2;
+/// The badge of `pbr.network.control` (`services/net`'s `CONTROL`): it makes grants of the
+/// network, so only the users service (for the sandbox managers) has it, and the self-test.
+pub const NETWORK_CONTROL: u64 = 1;
 
 /// Who may look up what (note 0018, section 2; the input service: note 0021, section 1; the
 /// display server: note 0024, section 1): the service, and the badge the capability carries
@@ -193,6 +202,8 @@ pub(crate) fn rule(child: Kind, name: &str) -> Option<(Kind, u64)> {
         (Kind::Users, "power") => Some((Kind::Power, POWER_USERS)),
         (Kind::Devmgr, "acpi") => Some((Kind::Acpi, ACPI_DEVICES)),
         (Kind::Power, "acpi") => Some((Kind::Acpi, ACPI_POWER)),
+        (Kind::Network, "devices") => Some((Kind::Devmgr, ANY_CLIENT)),
+        (Kind::Users, "network") => Some((Kind::Network, NETWORK_CONTROL)),
         _ => None,
     }
 }
@@ -242,6 +253,8 @@ struct Inner {
     archive_mem: u32,
     /// The root program's own copies of the device capabilities, for each device manager.
     devices: Vec<(u32, Handle)>,
+    /// The machine capability reduced to `CLOCK`, for each network service.
+    clock: Option<Handle>,
     /// What the power service is started with: (role, capability, rights), and its arguments
     /// (`power::caps`).
     power: Vec<(u32, Handle, u32)>,
@@ -306,6 +319,12 @@ impl Supervisor {
                 Err(e) => granite::warn!("supervisor: no ENTROPY capability for drivers: {e}"),
             }
         }
+        // The machine capability reduced to `CLOCK` (and what's needed to pass on copies), for
+        // the network service's NTP client.
+        let clock = start.peek(role::POWER).and_then(|m| {
+            let original = ManuallyDrop::new(Handle::from_raw(m));
+            original.duplicate(rights::CLOCK | rights::DUPLICATE | rights::TRANSFER).ok()
+        });
         let endpoint = Endpoint::create().map_err(|e| format!("an endpoint: {e}"))?;
         let ended = Notification::create().map_err(|e| format!("a notification: {e}"))?;
         endpoint.bind(&ended).map_err(|e| format!("binding: {e}"))?;
@@ -315,6 +334,7 @@ impl Supervisor {
             archive,
             archive_mem,
             devices,
+            clock,
             power: Vec::new(),
             power_args: String::new(),
             acpi: Vec::new(),
@@ -544,6 +564,8 @@ impl Inner {
             Kind::Display => (rights::ALL, None),
             // Nor do the power and ACPI services.
             Kind::Power | Kind::Acpi => (rights::ALL, None),
+            // Nor does the network service.
+            Kind::Network => (rights::ALL, None),
         };
         let mut caps = vec![
             (role::OWN, own.0.into_raw(), own_rights, true),
@@ -575,6 +597,12 @@ impl Inner {
             for (r, h, mask) in &self.power {
                 caps.push((*r, h.raw(), *mask, false));
             }
+        }
+        // The network service alone may adjust the wall clock (note 0038, section 8).
+        if kind == Kind::Network
+            && let Some(h) = &self.clock
+        {
+            caps.push((role::CLOCK, h.raw(), rights::CLOCK, false));
         }
         if kind == Kind::Acpi {
             for (r, h, mask) in &self.acpi {

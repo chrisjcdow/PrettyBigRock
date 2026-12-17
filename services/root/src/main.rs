@@ -37,6 +37,7 @@ mod kernel12;
 mod kernel13;
 mod kernel16;
 mod kernel17;
+mod netservicetest;
 mod nettest;
 #[cfg(target_arch = "x86_64")]
 mod phys;
@@ -174,6 +175,8 @@ pub fn start_system(
         // (`logscreen` keeps the framebuffer driver from taking the screen from the log.)
         (Kind::Devmgr, if log { "logscreen" } else { "" }),
         (Kind::Storage, ""),
+        // The network service finds its cards through the device manager (note 0038).
+        (Kind::Network, ""),
         (Kind::Input, ""),
         // (The console mirrors the screen to the serial port in the test, for the runner.)
         (

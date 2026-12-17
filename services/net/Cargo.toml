@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-netservice"
+description = "The network service: the cards, lib/net's protocols over them, and the network served to apps as capabilities (note 0038)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "net"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+pbr-granite = { path = "../../lib/granite" }
+pbr-interfaces = { path = "../../lib/interfaces" }
+pbr-net = { path = "../../lib/net" }
+pbr-netdev = { path = "../../lib/netdev" }
+
+[lints]
+workspace = true

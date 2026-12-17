@@ -28,8 +28,10 @@ struct Address {
 @1 fn resolve(name: string<253>) -> (addresses: list<Address, 16>) error NetworkError;
 
 /// A TCP connection to `host` (a name, or an address as text) on `port`, trying its addresses as
-/// Happy Eyeballs says (RFC 8305) within `timeout_ms`. `rings` is memory the app made (64 KiB to
-/// 4 MiB, a power of two) for the connection's two byte rings (note 0038, section 6.1).
+/// Happy Eyeballs says (RFC 8305) within `timeout_ms`. `rings` is memory the app made for the
+/// connection's two byte rings, `2 × (C + 4096)` bytes for a power of two `C` from 32 KiB to
+/// 2 MiB, mapped by the app first and then given as its original capability, moved (note 0038,
+/// section 6.1). The service sets the rings up; they are the app's to use once this answers.
 @2 fn connect(host: string<253>, port: u16, timeout_ms: u32, rings: handle<memory>)
     -> (socket: handle<pbr.socket>, remote: Address) error NetworkError;
 

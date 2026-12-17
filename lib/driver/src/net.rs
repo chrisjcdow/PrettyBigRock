@@ -244,11 +244,14 @@ impl<C: Card> Net<C> {
             .0
             .duplicate(rights::READ | rights::WRITE | rights::MAP | rights::TRANSFER)
             .map_err(|_| NetError::DeviceError)?;
-        // The service may wait on its doorbell, and only ring ours.
+        // The service may wait on its doorbell, and only ring ours. It may ring its own too
+        // (and copy it to do so): its card thread is woken through it by the service's main
+        // thread, and by the kernel when this driver goes (note 0038, Changes, 17 December).
+        // Only the service waits on it, so that wakes nobody else.
         let to_service = self
             .to_service_shared
             .0
-            .duplicate(rights::WAIT | rights::TRANSFER)
+            .duplicate(rights::WAIT | rights::SIGNAL | rights::DUPLICATE | rights::TRANSFER)
             .map_err(|_| NetError::DeviceError)?;
         let to_driver = self
             .to_driver_shared

@@ -87,6 +87,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("pbr-devmgr", "devmgr", "devmgr"),
     ("pbr-storage", "storage", "storage"),
     ("pbr-input", "input", "input"),
+    ("pbr-netservice", "net", "net"),
     ("pbr-power", "power", "power"),
     ("pbr-console", "console", "console"),
     ("pbr-display-server", "display", "display"),
@@ -205,6 +206,7 @@ const PROGRAM_CRATES: &[&str] = &[
     "pbr-storage",
     "pbr-console",
     "pbr-input",
+    "pbr-netservice",
     "pbr-power",
     "pbr-rockfs-server",
     "pbr-users",
@@ -1302,6 +1304,7 @@ fn licence_for(rel: &Path) -> &'static str {
         || under("lib/bmp/")
         || under("lib/tz/")
         || under("lib/mime/")
+        || under("lib/socket/")
         || under("targets/")
     {
         "MPL-2.0"
