@@ -144,6 +144,9 @@ struct Card {
     flags: Arc<cards::Flags>,
     /// The multicast addresses last asked of the card.
     multicast: Vec<Mac>,
+    /// Its addresses as last written to the log, so news that changes nothing (a router's
+    /// advertisement repeating what it said, a lease renewed) isn't logged again.
+    logged: String,
 }
 
 /// One app's grant (`pbr.network`).
@@ -399,6 +402,7 @@ impl Service {
             to_thread: o.to_thread,
             flags: o.flags,
             multicast: Vec::new(),
+            logged: String::new(),
         });
         self.stack.set_link(id, o.up, Self::now());
         self.set_multicast(id);
@@ -542,11 +546,16 @@ impl Service {
         for a in self.stack.ipv6(card) {
             text += &format!(" {}/{}", a.addr, a.prefix_len);
         }
-        let model = self.cards.iter().find(|c| c.id == card).map_or("a card", |c| c.model.as_str());
-        granite::info!(
-            "net: {model} has{}.",
-            if text.is_empty() { " no addresses" } else { &text }
-        );
+        if let Some(c) = self.cards.iter_mut().find(|c| c.id == card)
+            && c.logged != text
+        {
+            granite::info!(
+                "net: {} has{}.",
+                c.model,
+                if text.is_empty() { " no addresses" } else { &text }
+            );
+            c.logged = text;
+        }
         self.set_multicast(card);
 
         let mut servers: Vec<IpAddr> = Vec::new();
