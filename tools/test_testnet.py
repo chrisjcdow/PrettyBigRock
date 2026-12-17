@@ -177,6 +177,11 @@ def test_arp():
     assert struct.unpack("!HHBBH", b[:8]) == (1, 0x0800, 6, 4, 2)
     assert b[8:14] == ROUTER_MAC and b[14:18] == R4 and b[18:24] == CLIENT_MAC and \
         b[24:28] == me
+    # The two extra NTP addresses are the router's too.
+    for n in (2, 3):
+        w.put(eth(b"\xff" * 6, 0x0806, req[:24] + socket.inet_aton("192.168.77.%d" % n)))
+        b = only(w.take())["body"]
+        assert b[8:14] == ROUTER_MAC and b[14:18] == socket.inet_aton("192.168.77.%d" % n)
     # Asking about anyone else gets no answer.
     w.put(eth(b"\xff" * 6, 0x0806, req[:24] + socket.inet_aton("192.168.77.9")))
     assert not w.take()
@@ -242,6 +247,7 @@ def test_dhcp():
     assert d["dst"] == first and d["dmac"] == CLIENT_MAC
     assert o[54] == R4 and o[1] == b"\xff\xff\xff\0" and o[3] == R4 and o[6] == R4
     assert o[15] == b"test.pbr" and o[51] == (600).to_bytes(4, "big")
+    assert o[42] == R4 + socket.inet_aton("192.168.77.2") + socket.inet_aton("192.168.77.3")
     assert o[58] == (300).to_bytes(4, "big") and o[59] == (525).to_bytes(4, "big")
     assert len(m) >= 300 - 8
     # REQUEST (selecting) -> ACK, broadcast when the client asks for it.
@@ -506,6 +512,14 @@ def test_ntp():
     secs = int.from_bytes(m[40:44], "big")
     frac = int.from_bytes(m[44:48], "big") / 2 ** 32
     assert secs - 2208988800 == 1_800_000_000 + 3600 and abs(frac - 0.75) < 1e-6
+    # .2 and .3 answer NTP too (and are found by ARP), but nothing else.
+    for n in (2, 3):
+        extra = socket.inet_aton("192.168.77.%d" % n)
+        w.put(udp4_frame(me, extra, 40000, 123, req))
+        d = only(w.take())
+        assert d["src"] == extra and d["l4"][8:][24:32] == b"ORIGINTS"
+        w.put(udp4_frame(me, extra, 40000, 53, b"not DNS"))
+        assert not w.take()
     # Not a client's request: no answer.
     w.put(udp4_frame(me, R4, 40000, 123, bytes([0x24]) + req[1:]))
     assert not w.take()

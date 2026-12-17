@@ -6,7 +6,7 @@
 //! Unix-socket link QEMU uses (each frame after its length in four bytes). The stack runs in
 //! real time, as it will in the service: it gets an address by DHCP and SLAAC, pings the router
 //! both ways, looks up names (one needing TCP), fetches pages over TCP checking every byte, and
-//! slews to the router's NTP clock.
+//! steps to the router's NTP clock, which three addresses answer for.
 //!
 //! It needs `python3` (every machine that builds PrettyBigRock has it) and takes about twenty
 //! seconds, most of it DHCP's ARP probes and NTP's first burst.
@@ -174,7 +174,7 @@ fn lib_net_against_testnet() {
     let sock = std::env::temp_dir().join(format!("pbr-net-testnet-{}.sock", std::process::id()));
     let child = Command::new("python3")
         .arg(root.join("tools/testnet.py"))
-        .args(["--stream", sock.to_str().unwrap(), "--ntp-offset", "0.05", "--ra-interval", "2"])
+        .args(["--stream", sock.to_str().unwrap(), "--ntp-offset", "5", "--ra-interval", "2"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -244,10 +244,11 @@ fn lib_net_against_testnet() {
     eprintln!("10 MiB from testnet over IPv4 in {secs:.2} s");
     assert!(m.fetch(IpAddr::V6(ROUTER6), "/1mb") == big_page(1024 * 1024));
 
-    // NTP: the router's clock is 50 ms ahead; one server can slew us, not step us.
+    // NTP: the router's clock is 5 s ahead, on three addresses (one clock, three servers as
+    // far as we can tell): enough to agree on a step.
     let now = m.now();
     let servers: Vec<IpAddr> = lease.ntp.iter().map(|a| IpAddr::V4(*a)).collect();
-    assert!(!servers.is_empty(), "DHCP names an NTP server");
+    assert_eq!(servers.len(), 3, "DHCP names three NTP servers");
     m.ntp.set_servers(&mut m.stack, &servers, now);
     let mut adjustment = None;
     m.until("NTP's first adjustment", 20, |m| {
@@ -255,5 +256,5 @@ fn lib_net_against_testnet() {
         adjustment.is_some()
     });
     let a = adjustment.unwrap();
-    assert!(!a.step && (a.offset_ns - 50_000_000).abs() < 20_000_000, "{a:?}");
+    assert!(a.step && (a.offset_ns - 5_000_000_000).abs() < 20_000_000, "{a:?}");
 }

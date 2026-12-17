@@ -21,17 +21,22 @@ Frames come and go one of two ways:
 
 Other options: --no-ipv4 or --no-ipv6 (a network with only one of them), --lease SECONDS
 (DHCP's lease time, 3600 by default), --ntp-offset SECONDS (how far NTP's time is from this
-computer's), --ra-interval SECONDS (how often routers are announced unasked, 60 by default).
+computer's), --ra-interval SECONDS (how often routers are announced unasked, 60 by default),
+--ntp-servers N (how many IPv4 addresses answer NTP, 1 to 3, 3 by default).
 
 The network (fixed, so tests can name what they expect):
 
   router        02:50:42:52:00:01, 192.168.77.1, fd77::1 and fe80::50:42ff:fe52:1
-  DHCP          192.168.77.100 to .199, one a machine; mask /24; router, DNS and NTP .1
+  DHCP          192.168.77.100 to .199, one a machine; mask /24; router and DNS .1;
+                NTP .1, .2 and .3 (with --ntp-servers 3)
   IPv6          prefix fd77::/64 announced for SLAAC; DNS server fd77::1 (RFC 8106)
   DNS           test.pbr: router, www and ntp (both families), v4 (IPv4 only), v6 (IPv6
                 only), alias (a CNAME for www), many (40 addresses, too many for 512 bytes);
                 any other name in test.pbr doesn't exist; names outside it are refused
-  NTP           port 123, stratum 1, this computer's clock plus --ntp-offset
+  NTP           port 123, stratum 1, this computer's clock plus --ntp-offset. PrettyBigRock
+                steps its clock only when three servers agree (note 0038, section 8), so .2
+                and .3 answer NTP too (and ARP, and nothing else): three servers that are
+                really one clock, enough to show a wrong clock being stepped right
   TCP           80 (HTTP: /, /hello.txt, /1mb, /10mb), 53 (DNS over TCP), 7 (echo)
 
 The big pages are lines of 16 bytes, each its own offset in hexadecimal, so a byte out of
@@ -742,11 +747,13 @@ MAX_CONNECTIONS = 256
 
 class Router:
     def __init__(self, send, ipv4=True, ipv6=True, lease=3600, ntp_offset=0.0,
-                 ra_interval=60.0, log=None, wall=time.time, seed=None):
+                 ra_interval=60.0, log=None, wall=time.time, seed=None, ntp_servers=3):
         self.send_frame = send
         self.ipv4, self.ipv6 = ipv4, ipv6
         self.lease_time = lease
         self.ntp_offset = ntp_offset
+        # The IPv4 addresses answering NTP: the router's, and up to two more.
+        self.ntp4 = [ROUTER4, NET4[:3] + b"\x02", NET4[:3] + b"\x03"][:max(1, min(3, ntp_servers))]
         self.ra_interval = ra_interval
         self.log = log or (lambda line: None)
         self.wall = wall
@@ -863,9 +870,9 @@ class Router:
         sha, spa, tpa = bytes(p[8:14]), bytes(p[14:18]), bytes(p[24:28])
         if spa != ZERO4 and spa[:3] == NET4[:3]:
             self.neighbours[spa] = sha
-        if op == 1 and tpa == ROUTER4:
+        if op == 1 and tpa in self.ntp4:
             self.ether(sha, ETH_ARP, struct.pack("!HHBBH", 1, ETH_IPV4, 6, 4, 2) +
-                       ROUTER_MAC + ROUTER4 + sha + spa)
+                       ROUTER_MAC + tpa + sha + spa)
 
     def ip4(self, src_mac, p):
         if len(p) < 20:
@@ -879,7 +886,7 @@ class Router:
         if frag & 0x3FFF:
             return self.drop("an IPv4 fragment (the router reassembles nothing)")
         src, dst = bytes(p[12:16]), bytes(p[16:20])
-        if dst not in (ROUTER4, BROADCAST4, SUBNET_BROADCAST4):
+        if dst not in (ROUTER4, BROADCAST4, SUBNET_BROADCAST4) and dst not in self.ntp4:
             return self.drop("IPv4 for an address the router doesn't have")
         if src[0] >= 224 or src == SUBNET_BROADCAST4:
             return self.drop("IPv4 from a multicast or broadcast address")
@@ -1034,7 +1041,7 @@ class Router:
             self.log("DNS from %s: %s" % (text_ip(src), said))
             if msg is not None:
                 self.send_udp(family, dst, src, 53, sport, msg)
-        elif dport == 123 and dst in (ROUTER4, ROUTER6, ROUTER_LL):
+        elif dport == 123 and (dst in (ROUTER4, ROUTER6, ROUTER_LL) or dst in self.ntp4):
             self.ntp(family, src, dst, sport, data)
         elif dst in (ROUTER4, ROUTER6, ROUTER_LL):
             self.port_unreachable(family, src, dst, packet)
@@ -1179,7 +1186,7 @@ class Router:
                 opts += [(51, struct.pack("!I", t)), (58, struct.pack("!I", t // 2)),
                          (59, struct.pack("!I", t * 7 // 8))]
             opts += [(1, MASK4), (3, ROUTER4), (6, ROUTER4), (15, DOMAIN.encode()),
-                     (28, SUBNET_BROADCAST4), (42, ROUTER4)]
+                     (28, SUBNET_BROADCAST4), (42, b"".join(self.ntp4))]
         body = struct.pack("!BBBBIHH", 2, 1, 6, 0, xid, 0, flags) + ciaddr + yiaddr + \
             ZERO4 + ZERO4 + chaddr + b"\0" * 10 + b"\0" * 192 + DHCP_MAGIC
         body += b"".join(bytes([c, len(v)]) + v for c, v in opts) + b"\xff"
@@ -1343,6 +1350,7 @@ def main():
     ap.add_argument("--lease", type=int, default=3600)
     ap.add_argument("--ntp-offset", type=float, default=0.0)
     ap.add_argument("--ra-interval", type=float, default=60.0)
+    ap.add_argument("--ntp-servers", type=int, default=3, choices=[1, 2, 3])
     args = ap.parse_args()
     if args.no_ipv4 and args.no_ipv6:
         ap.error("a network needs IPv4 or IPv6")
@@ -1358,7 +1366,7 @@ def main():
     link = StreamLink(args.stream, log) if args.stream else RawLink(args.raw, log)
     router = Router(link.send, ipv4=not args.no_ipv4, ipv6=not args.no_ipv6,
                     lease=args.lease, ntp_offset=args.ntp_offset,
-                    ra_interval=args.ra_interval, log=log)
+                    ra_interval=args.ra_interval, log=log, ntp_servers=args.ntp_servers)
     sel = selectors.DefaultSelector()
     watched = set()
     log("the router is 192.168.77.1 and fd77::1%s%s" % (

@@ -2040,3 +2040,10 @@ only, which the first try at `LICENSE.r8169` found).
   real time: DHCP, SLAAC, pings both ways, five kinds of name (one over TCP), 10 MiB and 1 MiB
   pages checked byte by byte, NTP's slew. Everything agreed the first time it ran.
 
+17 December: `testnet.py` answers NTP on 192.168.77.1, .2 and .3, DHCP naming all three, so Roxy's
+clock can be stepped during visit 2 (PrettyBigRock steps only when three servers agree; Chris
+chose this over relaxing the rule or doing without). The three are one clock, which the visit
+sheet will say. The `lib/net` cross-check now asks for a five-second step and gets it exactly.
+Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.network` and
+`pbr.socket` (`8053db2`) are in; CI is green on both.
+

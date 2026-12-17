@@ -123,7 +123,7 @@ Section 3 of the key decisions' table, plus:
 | Visit | Stage | What Chris does | What it shows |
 |------|------|------|------|
 | Roxy 1 | 6 | Start the stick 20 times, through UEFI and the BIOS, with `log=debug` | The RTL8168E's link comes up every time, with and without the PHY patch (note 0037) |
-| Roxy 2 | 7 | Start, then `net`, `ping` the router, `lookup` a name, `date` | An address from his router, IPv6 on the local network, the clock from NTP |
+| Roxy 2 | 7 | Start, then `net`, `ping` the router, `lookup` a name, `date` | An address from PItato's `testnet.py` (Roxy's whole network, Changes), IPv6 on that network, the clock stepped from NTP |
 | Roxy 3 | 8 | `fetch` three real websites; Print Screen; Paint; the wallpaper | M8's "done when", on real hardware and the real internet |
 | Roxy 4 | 11 | The release candidate, written with the image writer; an update installed from a stick, then one that fails and falls back; the 24-hour soak | The release as people will get it |
 | Harriet 1 (optional) | 9 | Add a Secure Boot key made for this test alone to the firmware's list (never the published test key), start the stick, then remove the key | The firmware accepts our signed loader |
@@ -220,6 +220,14 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   to check their network, later.
 
 ## Changes
+
+- 17 December 2026: Roxy's visit 2 uses PItato running `tools/testnet.py --raw eth0` as Roxy's
+  whole network, as visit 1 did for the link (Chris, 16 December), not his home router.
+  `testnet.py` answers NTP on 192.168.77.1, .2 and .3, and DHCP names all three (Chris chose
+  this, 17 December): PrettyBigRock steps its clock only when three servers agree (note 0038,
+  section 8), and with one server a battery clock more than a tenth of a second out would never
+  be put right. The three are one clock, so the step shows the mechanism working on Roxy, not
+  three independent servers agreeing; that waits for visit 3 and the internet's pools.
 
 - 8 December 2026: accepted by Chris from its key decisions. Corrected the same day: Harriet's
   Secure Boot test uses a key of its own, never the published test key. Harriet's visits made
