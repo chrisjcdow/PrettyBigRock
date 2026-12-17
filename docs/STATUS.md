@@ -15,9 +15,12 @@ checks a `local` grant's refusals, and takes a grant back. Manifests and rules h
 `network local|internet`, `network listen PORT` (`allow APP network ...`, `deny APP network`,
 `allow APP listen PORT`); the sandbox manager gives a granted app `pbr.network` at role 1006;
 the shell has `network internet`. The EFI system partition grew to 128 MiB (note 0004).
-**Next in stage 7**: the shell's `net`, `ping`, `lookup` and `fetch`; the permissions viewer's
-network line and `pbr.sysinfo`'s addresses; the stable-address secret in `/System/network`;
-a self-test check through a sandboxed app; then stage end on all four configurations. Roxy visit
+The shell has `net`, `ping HOST [COUNT]`, `lookup NAME` and `fetch URL` (HTTP/1.0;
+`fetch` alone is still the summary); `pbr.sysinfo` reports the network; `grants APP` and the
+permissions viewer show an app's network and its open sockets, and `revoke APP network` takes
+it back. The users service keeps the stable-address secret in `System/network/secret`. The
+shell self-test types the network commands into the sandboxed shell, over loopback.
+**Next in stage 7**: stage end on all four configurations, and the Roxy visit 2 sheet. Roxy visit
 2 uses PItato running `testnet.py --raw eth0` as Roxy's whole network (Chris, 16 December).
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,

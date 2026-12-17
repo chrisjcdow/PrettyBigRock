@@ -300,6 +300,34 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 17 December 2026 (stage 7, the shell's commands and the permissions viewer): what each needed.
+  - **`net`** reads `pbr.sysinfo`'s new `network` call (the cards, the machine's addresses and
+    routes, the DNS servers), which the users service answers from a new
+    `pbr.network.control` call, `status`. Routes are reported as the stack uses them: each
+    address's prefix straight out of its card, and a default route through each router.
+  - **`fetch`** already named the shell's system summary (M6), so **`fetch URL`** with a URL
+    fetches the page and plain `fetch` stays the summary. It sends HTTP/1.0 with
+    `Connection: close`, shows the status and a few headers, the body if it is short text, and
+    how much came how fast. `https://` is refused until TLS exists. **`ping HOST [COUNT]`**
+    sends four requests a second apart unless told how many (at most 100).
+  - **The permissions viewer** gets each app's grant from a new `pbr.sandbox` call, `network`:
+    its level, why (manifest or rule), its listen ports and how many sockets it has open. For
+    the count, `pbr.network.control`'s `grant` answers the grant's number too, and a new call,
+    `sockets`, counts a grant's sockets. **Taking the network back** is `revoke(app,
+    "network")`: no path in a tree can be `network`, since paths start with `/`. The shell's
+    `grants APP` ends with the same line, and `revoke APP network` takes it back.
+  - **The stable-address secret** is read by the users service, which keeps the system volume:
+    `System/network/secret`, 32 bytes, made from the kernel's random numbers the first time. It
+    gives it to the network service through a new `pbr.network.control` call, `set_secret`,
+    each time it finds the service (at each session's start, so a restarted service has it
+    too). The service starts with a random secret, since its cards come up before the system
+    volume can be read; when the saved one arrives, each card with a link makes its IPv6
+    addresses again, as if its link had gone down and come back, seconds after the start and
+    before anything is connected over them. Without a system volume the random one stays.
+  - The shell self-test types `net`, `lookup`, `ping`, `fetch`, `grants shell` and `revoke shell
+    network` into the sandboxed shell, over loopback so that every configuration answers alike:
+    the check through a sandboxed app that the testing plan asks for.
+
 - 17 December 2026 (stage 7, building `services/net`): four things learned in building the
   service.
   - **Rings in the app's memory, safely.** Revoking memory unmaps it everywhere (note 0006), so

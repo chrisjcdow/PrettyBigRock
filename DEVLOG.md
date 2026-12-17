@@ -2072,3 +2072,18 @@ Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.netw
   stick image to 514 MiB (it now needs a 1 GB stick). `lib/net` is built optimised in debug
   builds, for speed in the emulated boot tests.
 - Manifests, rules and the sandbox manager grant the network like a place; the shell has it.
+
+17 December, evening: the rest of stage 7's software.
+- The shell's `net`, `ping`, `lookup` and `fetch URL`. `fetch` was already the M6 summary, so it
+  takes an optional URL. `net` reads `pbr.sysinfo`'s new `network`, which the users service
+  answers from `pbr.network.control`'s new `status`.
+- The permissions viewer and `grants APP` show an app's network (level, why, listen ports, open
+  sockets); `revoke APP network` and the viewer's Take back revoke the grant. For the counts,
+  `grant` now answers the grant's number and `sockets` counts under it.
+- The stable-address secret: the users service reads or makes `System/network/secret` and gives
+  it with `set_secret`; the stack makes its IPv6 addresses again if they came from the start's
+  random secret.
+- The shell self-test now runs with the network service and types the commands into the
+  sandboxed shell, over loopback, ending with `revoke shell network` and a lookup that fails.
+  In it, `net` shows no IPv4 router or DNS servers: QEMU's `restrict=on` leaves those options out
+  of its DHCP answer (the network service test still pings 10.0.2.2, which is on the link).
