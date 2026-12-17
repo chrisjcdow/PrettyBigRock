@@ -12,11 +12,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// A pretend sandbox manager: its apps, each with details and grants. `Rc<RefCell<…>>` lets
-/// the test keep a handle on what the viewer changes (`Rc` shares, `RefCell` lets the shared
-/// thing be changed).
+/// A pretend sandbox manager: its apps, each with details and grants, and the apps granted the
+/// network. `Rc<RefCell<…>>` lets the test keep a handle on what the viewer changes (`Rc`
+/// shares, `RefCell` lets the shared thing be changed).
 #[derive(Clone, Default)]
-struct Fake(Rc<RefCell<Vec<Running>>>);
+struct Fake(Rc<RefCell<Vec<Running>>>, Rc<RefCell<Vec<(u32, NetworkGrant)>>>);
 
 /// One pretend app: its details and grants.
 type Running = (AppDetails, Vec<Grant>);
@@ -51,7 +51,16 @@ impl Apps for Fake {
             .map(|(_, g)| g.clone())
             .ok_or("NotFound".into())
     }
+    fn network(&mut self, app: u32) -> Result<Option<NetworkGrant>, String> {
+        Ok(self.1.borrow().iter().find(|(id, _)| *id == app).map(|(_, n)| n.clone()))
+    }
     fn revoke(&mut self, app: u32, path: &str) -> Result<(), String> {
+        if path == NETWORK {
+            let mut nets = self.1.borrow_mut();
+            let at = nets.iter().position(|(id, _)| *id == app).ok_or("NotFound")?;
+            nets.remove(at);
+            return Ok(());
+        }
         let mut apps = self.0.borrow_mut();
         let (_, grants) = apps.iter_mut().find(|(d, _)| d.id == app).ok_or("NotFound")?;
         let at = grants.iter().position(|g| g.path == path).ok_or("NotFound")?;
@@ -121,6 +130,15 @@ fn fake() -> Fake {
             vec![grant("/Home/Pictures", FileRights::READ, GrantReason::Rule)],
         ),
     ]);
+    f.1.borrow_mut().push((
+        5,
+        NetworkGrant {
+            level: NetworkLevel::Internet,
+            reason: GrantReason::Manifest,
+            listen: Vec::new(),
+            sockets: 2,
+        },
+    ));
     f
 }
 
@@ -157,6 +175,7 @@ fn each_grant_reason_and_service_in_words() {
         [
             "/Home: read and change, it is trusted with all your files",
             "/System/rules.txt: read, it is trusted with all your files",
+            "The network: anywhere on the internet, asked for in its manifest; 2 connections open",
             "Windows",
             "System information",
             "Your account and settings",
@@ -172,6 +191,34 @@ fn each_grant_reason_and_service_in_words() {
     assert_eq!(Viewer::new(fake(), None).shown(), Some(3));
     assert_eq!(Viewer::new(fake(), Some(99)).shown(), Some(3));
     assert_eq!(Viewer::new(fake(), None).app_names(), ["notepad", "snake", "terminal"]);
+}
+
+#[test]
+fn the_network_in_words_and_taken_back() {
+    let n = |level, reason, listen: &[u16], sockets| NetworkGrant {
+        level,
+        reason,
+        listen: listen.to_vec(),
+        sockets,
+    };
+    assert_eq!(
+        describe_network(&n(NetworkLevel::Local, GrantReason::Rule, &[8080], 1)),
+        "The network: this computer's own networks only, allowed by your rules; accepts \
+         connections on port 8080; 1 connection open"
+    );
+    assert_eq!(
+        describe_network(&n(NetworkLevel::Internet, GrantReason::Manifest, &[80, 443], 0)),
+        "The network: anywhere on the internet, asked for in its manifest; accepts connections \
+         on port 80, 443; nothing open"
+    );
+    // Terminal's network row can be taken back, like a file.
+    let f = fake();
+    let mut h = Harness::new(Viewer::new(f.clone(), Some(5)), settings());
+    let (x, y) = row_at(&h, "held", 2);
+    h.click(x, y);
+    h.click_on("Take back");
+    assert!(f.1.borrow().is_empty());
+    assert!(!texts(h.app()).iter().any(|t| t.starts_with("The network")));
 }
 
 #[test]
@@ -240,6 +287,9 @@ fn a_sandbox_manager_that_says_no() {
             Err("NotAllowed".into())
         }
         fn grants(&mut self, _: u32) -> Result<Vec<Grant>, String> {
+            Err("NotAllowed".into())
+        }
+        fn network(&mut self, _: u32) -> Result<Option<NetworkGrant>, String> {
             Err("NotAllowed".into())
         }
         fn revoke(&mut self, _: u32, _: &str) -> Result<(), String> {

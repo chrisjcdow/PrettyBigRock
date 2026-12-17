@@ -9,10 +9,12 @@
 //! choices gave it. The session's sandbox manager keeps a record of each, and why (note 0017,
 //! section 7). This window shows those records for each running app, in words, and lets the
 //! user take a file or folder back (**Take back**: the app loses it and everything it opened
-//! through it, at once) or stop the app (**Stop app**).
+//! through it, at once) or stop the app (**Stop app**). An app granted the network has a row
+//! for it too, with how many connections it has open, and taking it back closes them all
+//! (docs/design/0038-network-stack.md, section 5).
 //!
 //! The viewer holds a `pbr.sandbox` capability that may only look (`list`, `details`,
-//! `grants`) and take back (`revoke`, `stop`): it can't launch anything or give anything. Its
+//! `grants`, `network`) and take back (`revoke`, `stop`): it can't launch anything or give anything. Its
 //! window is a *system* window, which only system apps may make, so no app can draw a fake one.
 //!
 //! The sandbox manager is reached through the [`Apps`] trait, so the host tests can give a
@@ -27,7 +29,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use pbr_interfaces::pbr_sandbox::{
-    AppDetails, AppInfo, AppServices, FileRights, Grant, GrantReason,
+    AppDetails, AppInfo, AppServices, FileRights, Grant, GrantReason, NetworkLevel,
 };
 use pbr_sandstone::{
     Align, App, Button, Column, Context, Element, Identify, Label, Length, List, ListColumn,
@@ -42,10 +44,29 @@ pub trait Apps {
     fn details(&mut self, app: u32) -> Result<AppDetails, String>;
     /// Everything it holds, and why.
     fn grants(&mut self, app: u32) -> Result<Vec<Grant>, String>;
-    /// Takes back what it holds at `path`.
+    /// Its grant of the network, if it has one.
+    fn network(&mut self, app: u32) -> Result<Option<NetworkGrant>, String>;
+    /// Takes back what it holds at `path` ([`NETWORK`] for its network).
     fn revoke(&mut self, app: u32, path: &str) -> Result<(), String>;
     /// Stops it.
     fn stop(&mut self, app: u32) -> Result<(), String>;
+}
+
+/// What `revoke` is given to take an app's network back (no path in a tree is: they start
+/// with `/`).
+pub const NETWORK: &str = "network";
+
+/// An app's grant of the network (`pbr.sandbox`'s `network`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkGrant {
+    /// How much: `Local` or `Internet`.
+    pub level: NetworkLevel,
+    /// Why: its manifest, or your rules.
+    pub reason: GrantReason,
+    /// The ports it may accept connections on.
+    pub listen: Vec<u16>,
+    /// How many connections (and other sockets) it has open.
+    pub sockets: u32,
 }
 
 /// One row of what an app holds.
@@ -77,6 +98,29 @@ pub fn describe(app: &str, g: &Grant) -> String {
         GrantReason::Trusted => "it is trusted with all your files",
     };
     format!("{}: {r}, {why}", g.path)
+}
+
+/// Its grant of the network in words.
+pub fn describe_network(n: &NetworkGrant) -> String {
+    let level = match n.level {
+        NetworkLevel::Local => "this computer's own networks only",
+        _ => "anywhere on the internet",
+    };
+    let why = match n.reason {
+        GrantReason::Rule => "allowed by your rules",
+        _ => "asked for in its manifest",
+    };
+    let mut out = format!("The network: {level}, {why}");
+    if !n.listen.is_empty() {
+        let ports: Vec<String> = n.listen.iter().map(|p| p.to_string()).collect();
+        out += &format!("; accepts connections on port {}", ports.join(", "));
+    }
+    out += &match n.sockets {
+        0 => String::from("; nothing open"),
+        1 => String::from("; 1 connection open"),
+        k => format!("; {k} connections open"),
+    };
+    out
 }
 
 /// What it holds besides files, in words, in the order of `AppServices`' bits. Its own folder
@@ -240,6 +284,11 @@ impl<A: Apps> Viewer<A> {
             .iter()
             .map(|g| Held { text: describe(&name, g), path: Some(g.path.clone()) })
             .collect();
+        if let Ok(Some(n)) = self.apps_if.network(id)
+            && n.level != NetworkLevel::None
+        {
+            held.push(Held { text: describe_network(&n), path: Some(String::from(NETWORK)) });
+        }
         if let Some(d) = &details {
             held.extend(
                 services(d.services).into_iter().map(|s| Held { text: s.to_string(), path: None }),

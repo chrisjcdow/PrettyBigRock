@@ -25,7 +25,7 @@ mod program {
     use alloc::vec::Vec;
     use granite::endpoint::Endpoint;
     use pbr_interfaces::pbr_sandbox::{self as sandbox, AppDetails, AppInfo, Grant};
-    use pbr_permissions::{Apps, Viewer};
+    use pbr_permissions::{Apps, NetworkGrant, Viewer};
     use pbr_sandstone::Runtime;
     use pbr_window::Connection;
 
@@ -64,6 +64,16 @@ mod program {
                 }
                 from = page.next;
             }
+        }
+
+        fn network(&mut self, app: u32) -> Result<Option<NetworkGrant>, String> {
+            let n = self.0.network(app).map_err(|e| format!("{e}"))?;
+            Ok(Some(NetworkGrant {
+                level: n.level,
+                reason: n.reason,
+                listen: n.listen,
+                sockets: n.sockets,
+            }))
         }
 
         fn revoke(&mut self, app: u32, path: &str) -> Result<(), String> {
