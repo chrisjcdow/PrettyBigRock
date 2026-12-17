@@ -20,7 +20,7 @@
 //! socket made under it, and the kernel tells this service as each one goes.
 
 use crate::rings::{Refused, RingBuffers, Rings, SharedRings};
-use crate::{Asker, Grant, Service, Timer};
+use crate::{Asker, GRANT, Grant, Service, Timer};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::vec::Vec;
@@ -155,6 +155,27 @@ fn scope_of(a: IpAddr, card: Option<CardId>) -> u32 {
 fn net_address(a: IpAddr, card: Option<CardId>) -> network::Address {
     let (v6, bytes) = bytes_of(a);
     network::Address { v6, bytes, scope: scope_of(a, card) }
+}
+
+fn control_address(a: IpAddr, card: Option<CardId>) -> control::Address {
+    let (v6, bytes) = bytes_of(a);
+    control::Address { v6, bytes, scope: scope_of(a, card) }
+}
+
+/// The first `len` bits of `a`: the network a prefix names.
+fn prefix_of(a: IpAddr, len: u8) -> IpAddr {
+    match a {
+        IpAddr::V4(v4) => {
+            let len = u32::from(len.min(32));
+            let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask))
+        }
+        IpAddr::V6(v6) => {
+            let len = u32::from(len.min(128));
+            let mask = if len == 0 { 0 } else { u128::MAX << (128 - len) };
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask))
+        }
+    }
 }
 
 fn socket_address(a: IpAddr, card: Option<CardId>) -> socket::Address {
@@ -667,12 +688,101 @@ impl control::Server for ControlCalls<'_> {
         s.grants.insert(badge, Grant { level, ports, doorbell, sockets: BTreeSet::new() });
         // If the answer fails, the capability is closed with it, and the gone notice that
         // follows forgets the grant.
-        let _ = reply.ok(cap);
+        let _ = reply.ok(cap, badge & !GRANT);
+    }
+
+    fn sockets(&mut self, grant: u64, reply: control::sockets::Reply) {
+        let s = &*self.0;
+        // A grant's number is its badge without the kind (`GRANT`) in the top byte.
+        match s.grants.get(&(GRANT | grant)) {
+            Some(g) if grant < GRANT => {
+                let _ = reply.ok(g.sockets.len() as u32);
+            }
+            _ => {
+                let _ = reply.err(ControlError::NoSuchGrant);
+            }
+        }
+    }
+
+    fn set_secret(&mut self, secret: [u8; 32], reply: control::set_secret::Reply) {
+        let s = &mut *self.0;
+        s.stack.set_stable_secret(secret, Service::now());
+        let _ = reply.ok();
     }
 
     fn counts(&mut self, reply: control::counts::Reply) {
         let s = &*self.0;
         let _ = reply.ok(s.grants.len() as u32, s.sockets.len() as u32);
+    }
+
+    fn status(&mut self, reply: control::status::Reply) {
+        let s = &*self.0;
+        let mut cards = Vec::new();
+        let mut addresses = Vec::new();
+        // A set, so that a prefix two addresses share (IPv6's stable and temporary addresses
+        // do) is one route.
+        let mut routes = BTreeSet::new();
+        for (i, c) in s.cards.iter().enumerate().take(16) {
+            let n = i as u8;
+            cards.push(control::Card {
+                model: c.model.chars().take(64).collect(),
+                mac: c.mac.0,
+                up: c.up,
+                megabits: c.megabits,
+            });
+            let card = Some(c.id);
+            if let Some(v4) = s.stack.ipv4(c.id) {
+                let a = IpAddr::V4(v4.addr);
+                addresses.push(control::CardAddress {
+                    card: n,
+                    address: control_address(a, card),
+                    prefix_len: v4.prefix_len,
+                    tentative: false,
+                    deprecated: false,
+                    temporary: false,
+                });
+                routes.insert((n, prefix_of(a, v4.prefix_len), v4.prefix_len, None));
+                if let Some(r) = v4.router {
+                    routes.insert((n, IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0, Some(IpAddr::V4(r))));
+                }
+            }
+            for a in s.stack.ipv6(c.id) {
+                let ip = IpAddr::V6(a.addr);
+                addresses.push(control::CardAddress {
+                    card: n,
+                    address: control_address(ip, card),
+                    prefix_len: a.prefix_len,
+                    tentative: a.state == stack::AddressState::Tentative,
+                    deprecated: a.state == stack::AddressState::Deprecated,
+                    temporary: a.temporary,
+                });
+                routes.insert((n, prefix_of(ip, a.prefix_len), a.prefix_len, None));
+            }
+            for r in s.stack.ipv6_routers(c.id) {
+                routes.insert((n, IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0, Some(IpAddr::V6(r))));
+            }
+        }
+        let routes: Vec<control::Route> = routes
+            .into_iter()
+            .take(64)
+            .map(|(n, dest, prefix_len, router)| {
+                let card = s.cards.get(usize::from(n)).map(|c| c.id);
+                control::Route {
+                    card: n,
+                    destination: control_address(dest, card),
+                    prefix_len,
+                    direct: router.is_none(),
+                    router: control_address(
+                        router.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                        card,
+                    ),
+                }
+            })
+            .collect();
+        addresses.truncate(64);
+        let dns: Vec<control::Address> =
+            s.stack.dns_servers().into_iter().take(16).map(|a| control_address(a, None)).collect();
+        let _ = reply.ok(&cards, &addresses, &routes, &dns);
     }
 }
 

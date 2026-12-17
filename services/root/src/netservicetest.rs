@@ -15,7 +15,8 @@
 //! - **a `local` grant** is refused what only `internet` allows: a ping to the internet, a name
 //!   that would leave the machine, and a port it wasn't given;
 //! - **taking a grant back** (revoking the capability it was given as) closes its sockets: the
-//!   service hears that the grant has gone, and the counts go back to where they were.
+//!   service hears that the grant has gone, and the counts (the service's, and the grant's own)
+//!   go back to where they were.
 //!
 //! A machine with no network card (ARM64 at EL2, on purpose: note 0043) skips the ping.
 
@@ -140,7 +141,8 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
     }
     // As a sandbox manager does: keep what the service gave, and use (give the app) a copy, so
     // that revoking the kept one takes the copy and everything made through it.
-    let kept = ctl.grant(Level::Internet, &[PORT]).map_err(|e| format!("a grant: {e}"))?;
+    let granted = ctl.grant(Level::Internet, &[PORT]).map_err(|e| format!("a grant: {e}"))?;
+    let (kept, number) = (granted.network, granted.grant);
     let copy = kept.0.duplicate(rights::SEND).map_err(|e| format!("copying the grant: {e}"))?;
     let mut net = network::Client::new(Endpoint(copy));
     net.set_timeout_ms(30_000);
@@ -205,7 +207,7 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
 
     // A local grant is refused what only the internet allows.
     let local = network::Client::new(
-        ctl.grant(Level::Local, &[]).map_err(|e| format!("a local grant: {e}"))?,
+        ctl.grant(Level::Local, &[]).map_err(|e| format!("a local grant: {e}"))?.network,
     );
     for (what, r) in [
         ("a ping to the internet", local.ping(&v4([192, 0, 2, 1]), 100).map(|_| ())),
@@ -225,6 +227,12 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
         return Err(format!("with two grants and five sockets, the counts say {counts:?}"));
     }
 
+    // The permissions viewer's count, for the one grant.
+    match ctl.sockets(number) {
+        Ok(5) => {}
+        other => return Err(format!("the internet grant's sockets: {other:?}")),
+    }
+
     // Taking the internet grant back: its sockets go with it, in the kernel and the service.
     kept.0.revoke().map_err(|e| format!("revoking: {e}"))?;
     let gone = [("the grant", kernel_error(net.grant())), ("a socket", kernel_error(udp.state()))];
@@ -239,7 +247,10 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
     loop {
         let now = ctl.counts().map_err(|e| format!("counts: {e}"))?;
         if (now.grants, now.sockets) == (before.grants, before.sockets) {
-            break;
+            match ctl.sockets(number) {
+                Err(CallError::Service(control::ControlError::NoSuchGrant)) => break,
+                other => return Err(format!("a grant taken back has sockets: {other:?}")),
+            }
         }
         if time::now() > end {
             return Err(format!("after taking every grant back, the counts say {now:?}"));

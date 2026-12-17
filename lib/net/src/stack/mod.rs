@@ -407,6 +407,13 @@ impl Stack {
         }
     }
 
+    /// The IPv6 routers a card may send through (from router advertisements).
+    pub fn ipv6_routers(&self, card: CardId) -> Vec<Ipv6Addr> {
+        self.cards
+            .get(usize::from(card.0))
+            .map_or(Vec::new(), |c| c.routers_v6.iter().map(|(r, _)| *r).collect())
+    }
+
     /// Sets DNS servers by hand, asked before those DHCP and routers name.
     pub fn set_dns_servers(&mut self, servers: &[IpAddr]) {
         self.fixed_dns = servers.to_vec();

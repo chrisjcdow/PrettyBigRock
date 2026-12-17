@@ -939,7 +939,7 @@ fn icmpv6_sent(f: &[u8]) -> Option<(Ipv6Addr, Ipv6Addr, u8, Vec<u8>)> {
 /// A stack whose link has just come up, so SLAAC (and DHCP) have started.
 fn slaac_stack(seed: u8, mac: Mac) -> (Stack, CardId) {
     let mut s = Stack::new([seed; 32]);
-    s.set_stable_secret([0x5e; 32]);
+    s.set_stable_secret([0x5e; 32], T0);
     let c = s.add_card(mac, 1500);
     s.set_link(c, true, T0);
     (s, c)
@@ -984,13 +984,31 @@ fn stable_addresses_are_the_same_each_time_and_hide_the_hardware_address() {
     let (b, cb) = slaac_stack(2, MAC_A); // another start, the same secret and card
     assert_eq!(a.ipv6(ca)[0].addr, b.ipv6(cb)[0].addr);
     let mut other = Stack::new([1; 32]);
-    other.set_stable_secret([0x77; 32]);
+    other.set_stable_secret([0x77; 32], T0);
     let co = other.add_card(MAC_A, 1500);
     other.set_link(co, true, T0);
     assert_ne!(a.ipv6(ca)[0].addr, other.ipv6(co)[0].addr, "another secret, another address");
     // Not the old EUI-64 form, which carries the hardware address with ff:fe in the middle.
     let seg = a.ipv6(ca)[0].addr.segments();
     assert!(!(seg[5] & 0xff == 0xff && seg[6] >> 8 == 0xfe));
+}
+
+#[test]
+fn a_secret_given_after_the_link_came_up_makes_the_addresses_again() {
+    // The secret from the system volume arrives once the link is up: the address made from the
+    // start's random secret gives way to the one the saved secret makes.
+    let (kept, ck) = slaac_stack(1, MAC_A);
+    let mut s = Stack::new([9; 32]);
+    let c = s.add_card(MAC_A, 1500);
+    s.set_link(c, true, T0);
+    let _ = events(&mut s);
+    assert_ne!(s.ipv6(c)[0].addr, kept.ipv6(ck)[0].addr);
+    s.set_stable_secret([0x5e; 32], T0 + Duration::secs(3));
+    assert_eq!(addresses(&s, c), [(kept.ipv6(ck)[0].addr, AddressState::Tentative, false)]);
+    assert!(events(&mut s).contains(&Event::AddressesChanged(c)));
+    // The same secret again changes nothing.
+    s.set_stable_secret([0x5e; 32], T0 + Duration::secs(4));
+    assert!(events(&mut s).is_empty());
 }
 
 /// A stack past its link-local check, and the time.

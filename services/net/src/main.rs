@@ -131,6 +131,11 @@ struct Card {
     /// The stack's number for the card, kept while its driver restarts.
     id: CardId,
     model: String,
+    mac: Mac,
+    /// Whether it has a link, and its speed in megabits a second (0 if it doesn't say), for
+    /// `status` (`pbr.network.control`).
+    up: bool,
+    megabits: u32,
     client: Client,
     /// The packet area: kept so it stays mapped while `client` uses it.
     _mapping: Mapping,
@@ -314,7 +319,8 @@ impl Service {
             match m {
                 Message::Opened(o) => self.opened(o),
                 Message::Link { key, up, megabits } => {
-                    if let Some(c) = self.cards.iter().find(|c| c.key == key) {
+                    if let Some(c) = self.cards.iter_mut().find(|c| c.key == key) {
+                        (c.up, c.megabits) = (up, megabits);
                         let id = c.id;
                         if up && megabits > 0 {
                             granite::info!("net: {}: link up at {megabits} Mbit/s.", c.model);
@@ -384,6 +390,9 @@ impl Service {
             key: o.key,
             id,
             model: o.model,
+            mac: Mac(o.mac),
+            up: o.up,
+            megabits: o.megabits,
             client,
             _mapping: mapping,
             to_driver: o.to_driver,

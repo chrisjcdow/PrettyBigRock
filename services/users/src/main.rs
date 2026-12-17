@@ -82,6 +82,7 @@ use granite::time;
 use pbr_archive::Archive;
 use pbr_interfaces::pbr_display_sessions as sessions_if;
 use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
+use pbr_interfaces::pbr_network_control as net_control;
 use pbr_interfaces::pbr_power::{self as power_if, PowerError};
 use pbr_interfaces::pbr_seat::{self as seat, SeatError};
 use pbr_interfaces::pbr_storage::{self as storage, BootDisk, StorageError, VolumeState};
@@ -381,6 +382,11 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     serve(&mut s);
     Ok(())
 }
+
+/// Where the machine's secret for stable IPv6 addresses is kept on the system volume (note
+/// 0038, section 3), and how long it is.
+const NETWORK_SECRET: &str = "System/network/secret";
+const SECRET_LEN: usize = 32;
 
 /// A copy of the program called `name` in the start-up archive.
 fn program(archive: &Handle, name: &str) -> Option<Vec<u8>> {
@@ -891,10 +897,12 @@ impl Service {
             caps.push((SANDBOX_DISPLAY, d.0.raw(), rights::ALL, false));
         }
         // The network service, if it is running: looked up afresh for each session, so a
-        // session started after it restarted gets the new one.
+        // session started after it restarted gets the new one. It is given the machine's secret
+        // for its stable addresses each time, so a restarted one has it too.
         let network = look_up(&self.parent, "network");
         if let Some(n) = &network {
             caps.push((SANDBOX_NETWORK, n.0.raw(), rights::ALL, false));
+            self.give_network_secret(n);
         }
         let terminal = match &self.console {
             Some(c) if at_screen && display_session.is_none() => {
@@ -2098,6 +2106,47 @@ fn volume_info(v: &storage::VolumeInfo) -> users_if::VolumeInfo {
     }
 }
 
+impl Service {
+    /// Gives the network service (`pbr.network.control`, through `ep`) the machine's secret for
+    /// its stable IPv6 addresses (RFC 7217; note 0038, section 3), so that they are the same
+    /// from one start to the next: the one in `System/network/secret`, or, the first time, a
+    /// new one from the kernel's random numbers (note 0036), saved there. Without a system
+    /// volume there is nowhere to keep it, and the service keeps the random one it started with.
+    fn give_network_secret(&self, ep: &Endpoint) {
+        if self.system.in_memory {
+            return;
+        }
+        let root = &self.system.root;
+        let secret = match read_file(root, NETWORK_SECRET, SECRET_LEN) {
+            Ok(bytes) if bytes.len() == SECRET_LEN => bytes,
+            other => {
+                // Missing (the first start) or damaged: a new one. (Addresses made from the old
+                // one change once; nothing else depends on it.)
+                if !matches!(other, Err(CallError::Service(FileError::NotFound))) {
+                    granite::warn!("users: the network secret was unreadable; making a new one.");
+                }
+                let mut fresh = alloc::vec![0u8; SECRET_LEN];
+                granite::random::fill(&mut fresh);
+                let saved = folder(root, "System/network")
+                    .and_then(|()| write_file(root, NETWORK_SECRET, &fresh, true));
+                if let Err(e) = saved {
+                    granite::warn!("users: saving the network secret: {e}");
+                    return;
+                }
+                fresh
+            }
+        };
+        let mut array = [0u8; SECRET_LEN];
+        array.copy_from_slice(&secret);
+        let Ok(dup) = ep.0.duplicate(rights::SEND) else { return };
+        let mut control = net_control::Client::new(Endpoint(dup));
+        control.set_timeout_ms(CHECK_TIMEOUT_MS);
+        if let Err(e) = control.set_secret(&array) {
+            granite::warn!("users: giving the network service its secret: {e}");
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------------
 // `pbr.sysinfo`: facts about the computer, for About and Terminal (note 0026, section 3).
 
@@ -2179,6 +2228,59 @@ impl sysinfo_if::Server for Facts<'_> {
             });
         }
         answered(reply.ok(&out))
+    }
+
+    fn network(&mut self, reply: sysinfo_if::network::Reply) {
+        // Looked up afresh each time (it is asked for rarely), so a network service that has
+        // restarted is found again.
+        let Some(ep) = look_up(&self.s.parent, "network") else {
+            return answered(reply.err(SysinfoError::NotReady));
+        };
+        let mut control = net_control::Client::new(ep);
+        control.set_timeout_ms(CHECK_TIMEOUT_MS);
+        let Ok(st) = control.status() else {
+            return answered(reply.err(SysinfoError::NotReady));
+        };
+        let address = |a: net_control::Address| sysinfo_if::Address {
+            v6: a.v6,
+            bytes: a.bytes,
+            scope: a.scope,
+        };
+        let cards: Vec<sysinfo_if::NetworkCard> = st
+            .cards
+            .into_iter()
+            .map(|c| sysinfo_if::NetworkCard {
+                model: c.model,
+                mac: c.mac,
+                up: c.up,
+                megabits: c.megabits,
+            })
+            .collect();
+        let addresses: Vec<sysinfo_if::NetworkAddress> = st
+            .addresses
+            .into_iter()
+            .map(|a| sysinfo_if::NetworkAddress {
+                card: a.card,
+                address: address(a.address),
+                prefix_len: a.prefix_len,
+                tentative: a.tentative,
+                deprecated: a.deprecated,
+                temporary: a.temporary,
+            })
+            .collect();
+        let routes: Vec<sysinfo_if::Route> = st
+            .routes
+            .into_iter()
+            .map(|r| sysinfo_if::Route {
+                card: r.card,
+                destination: address(r.destination),
+                prefix_len: r.prefix_len,
+                direct: r.direct,
+                router: address(r.router),
+            })
+            .collect();
+        let dns: Vec<sysinfo_if::Address> = st.dns.into_iter().map(address).collect();
+        answered(reply.ok(&cards, &addresses, &routes, &dns))
     }
 }
 

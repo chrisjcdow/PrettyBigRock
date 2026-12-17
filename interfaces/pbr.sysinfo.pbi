@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-/// Read-only facts about the computer, for About and Terminal's `mem`, `disk` and `fetch`
-/// (docs/design/0026-apps-m6-tests-and-stages.md, section 3). Served by the users service; a
+/// Read-only facts about the computer, for About and Terminal's `mem`, `disk`, `fetch` and `net`
+/// (docs/design/0026-apps-m6-tests-and-stages.md, section 3; note 0038, section 5). Served by the users service; a
 /// session's sandbox manager gives a copy, at start-up role 1005, to the system apps whose
 /// manifest asks for `sysinfo`. Nothing in it says anything about other apps or other users.
 /// Uptime isn't here: every program can read the monotonic clock.
@@ -35,6 +35,36 @@ struct VolumeInfo {
 @3 fn screens() -> (screens: list<ScreenSummary, 16>) error SysinfoError;
 /// The volumes.
 @4 fn volumes() -> (volumes: list<VolumeInfo, 32>) error SysinfoError;
+
+/// The network: its cards, the machine's addresses and routes, and the DNS servers asked (note
+/// 0038, section 5), from the network service's `pbr.network.control` (whose structs these copy).
+/// `NotReady` if the network service isn't running.
+@5 fn network() -> (cards: list<NetworkCard, 16>, addresses: list<NetworkAddress, 64>,
+    routes: list<Route, 64>, dns: list<Address, 16>) error SysinfoError;
+
+/// An IPv4 or IPv6 address. IPv4 addresses use the first 4 bytes; `scope` names the card for an
+/// IPv6 link-local address.
+struct Address { v6: bool, bytes: array<u8, 16>, scope: u32 }
+
+/// A network card: what the driver calls it, its hardware address, whether it has a link, and
+/// the link's speed in megabits a second (0 if the card doesn't say).
+struct NetworkCard { model: string<64>, mac: array<u8, 6>, up: bool, megabits: u32 }
+
+/// One of the machine's addresses, on the card at index `card` in `network`'s `cards`. The flags
+/// are IPv6's: still being checked for duplicates, no longer used for new connections, and a
+/// temporary address (RFC 8981).
+struct NetworkAddress {
+    card: u8,
+    address: Address,
+    prefix_len: u8,
+    tentative: bool,
+    deprecated: bool,
+    temporary: bool,
+}
+
+/// Packets for `destination/prefix_len` leave through `card`, straight to their address
+/// (`direct`) or to `router`.
+struct Route { card: u8, destination: Address, prefix_len: u8, direct: bool, router: Address }
 
 /// What can go wrong.
 flexible enum SysinfoError {

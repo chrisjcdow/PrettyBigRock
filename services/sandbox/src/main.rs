@@ -99,7 +99,7 @@ use pbr_interfaces::pbr_file as file;
 use pbr_interfaces::pbr_network_control as network_control;
 use pbr_interfaces::pbr_sandbox::{
     self as sandbox, AppDetails, AppInfo, AppServices, Available, FileRights, Grant, GrantReason,
-    Kinds, Opener, SandboxError,
+    Kinds, NetworkLevel, Opener, SandboxError,
 };
 use pbr_interfaces::pbr_terminal as terminal;
 use pbr_manifest::app::App;
@@ -134,6 +134,9 @@ const APP_WINDOW: u32 = 1003;
 const APP_PICKER: u32 = 1004;
 const APP_SYSINFO: u32 = 1005;
 const APP_NETWORK: u32 = 1006;
+/// What `revoke` is given to take an app's network back: no path in a tree, since those start
+/// with `/`.
+const NETWORK_PATH: &str = "network";
 
 /// The badges on `pbr.sandbox` capabilities: the kind of holder in the top byte, the app's
 /// number below. The users service mints some itself for the self-test: their number is 0, or
@@ -182,6 +185,7 @@ mod op {
     pub const OPENERS: u32 = 12;
     pub const BRING_FORWARD_OPEN: u32 = 13;
     pub const KINDS: u32 = 14;
+    pub const NETWORK: u32 = 15;
 }
 
 /// Whether a holder of `kind` may call operation `op` (note 0024, section 9).
@@ -192,7 +196,7 @@ fn allowed(kind: u64, op: u32) -> bool {
         badge::DESKTOP => {
             matches!(op, PREPARE | CHOOSE | START | CANCEL | LIST | DETAILS | STOP | APPS)
         }
-        badge::VIEWER => matches!(op, LIST | DETAILS | GRANTS | REVOKE | STOP),
+        badge::VIEWER => matches!(op, LIST | DETAILS | GRANTS | NETWORK | REVOKE | STOP),
         badge::PICKER => matches!(op, GRANT | DETAILS | BRING_FORWARD_OPEN),
         badge::OPENER => matches!(op, OPENERS | KINDS | PREPARE | CHOOSE | START | CANCEL),
         _ => false,
@@ -289,8 +293,8 @@ struct Extras {
     screenshot: bool,
     /// Its own folder: whether, and why.
     data: Option<GrantReason>,
-    /// The network (note 0038, section 5): how much of it.
-    network: Option<pbr_manifest::Network>,
+    /// The network (note 0038, section 5): how much of it, and why.
+    network: Option<(pbr_manifest::Network, GrantReason)>,
 }
 
 /// Something the user chose for an app (`choose`): its path in the app's tree, whether it is a
@@ -343,9 +347,12 @@ struct Running {
     /// The copy of the session's display capability its window capability was asked for
     /// through: revoking it takes the app's windows.
     windows: Option<Handle>,
-    /// Its grant of the network, as the network service gave it: the app has a copy, so
-    /// revoking this takes the app's network and every socket it opened (note 0038, section 5).
-    network: Option<Handle>,
+    /// Its grant of the network, as the network service gave it, and the grant's number there
+    /// (for its count of sockets): the app has a copy, so revoking this takes the app's network
+    /// and every socket it opened (note 0038, section 5).
+    network: Option<(Handle, u64)>,
+    /// The ports it may listen on, with the network.
+    listen: Vec<u16>,
     /// Which of the apps this program keeps running it is (the shell, the desktop, the
     /// picker), if any.
     kept: Option<&'static str>,
@@ -855,7 +862,7 @@ impl Sandbox {
                 welcome: d.users_welcome,
                 screenshot: d.screenshot,
                 data: d.data.map(|(_, why)| reason(why)),
-                network: d.network.map(|(level, _)| level),
+                network: d.network.map(|(level, why)| (level, reason(why))),
             },
             listen: d.listen.clone(),
             grants,
@@ -1536,7 +1543,7 @@ impl Sandbox {
         // The network, if it is granted and the network service is there: a grant made for this
         // app, kept here, and a copy given to it.
         let mut network = None;
-        if let Some(level) = extras.network
+        if let Some((level, _)) = extras.network
             && let Some(ctl) = &self.network
         {
             let level = match level {
@@ -1546,8 +1553,8 @@ impl Sandbox {
             match ctl.grant(level, &launch.listen) {
                 Ok(g) => {
                     let copy = rights::SEND | rights::TRANSFER | rights::DUPLICATE;
-                    caps.push((APP_NETWORK, g.0.raw(), copy, false));
-                    network = Some(g.0);
+                    caps.push((APP_NETWORK, g.network.0.raw(), copy, false));
+                    network = Some((g.network.0, g.grant));
                     services.0 |= AppServices::NETWORK.0;
                 }
                 Err(e) => granite::warn!(
@@ -1631,6 +1638,7 @@ impl Sandbox {
             grants,
             windows,
             network,
+            listen: launch.listen,
             kept,
         });
         Ok((app_id, Process(theirs)))
@@ -1645,6 +1653,18 @@ impl Sandbox {
     fn revoke(&mut self, id: u32, path: &str) -> Result<(), SandboxError> {
         let user = self.user.clone();
         let app = self.app(id)?;
+        // `network` is the app's grant of the network (no path in a tree is: they start with
+        // `/`). Revoking it closes every socket the app has open (note 0038, section 5).
+        if path == NETWORK_PATH {
+            let (cap, _) = app.network.take().ok_or(SandboxError::NotFound)?;
+            if let Err(e) = cap.revoke() {
+                granite::warn!("sandbox ({user}): revoking {}'s network: {e}", app.name);
+                return Err(SandboxError::Failed);
+            }
+            app.services.0 &= !AppServices::NETWORK.0;
+            granite::info!("sandbox ({user}): took the network back from {}.", app.name);
+            return Ok(());
+        }
         let at = app.grants.iter().position(|g| g.path == path).ok_or(SandboxError::NotFound)?;
         let g = app.grants.remove(at);
         if let Some(cap) = g.cap
@@ -1665,7 +1685,7 @@ impl Sandbox {
         if let Some(w) = &app.windows {
             let _ = w.revoke();
         }
-        if let Some(n) = &app.network {
+        if let Some((n, _)) = &app.network {
             let _ = n.revoke();
         }
         let _ = app.process.stop(0);
@@ -1943,6 +1963,26 @@ impl sandbox::Server for Sandbox {
             Ok(()) => reply.ok(),
             Err(e) => reply.err(e),
         });
+    }
+
+    fn network(&mut self, app: u32, reply: sandbox::network::Reply) {
+        if !may(reply.badge(), op::NETWORK) {
+            return answered(reply.err(SandboxError::NotAllowed));
+        }
+        let Some(a) = self.apps.iter().find(|a| a.id == app) else {
+            return answered(reply.err(SandboxError::NotFound));
+        };
+        let (Some((_, number)), Some((level, why))) = (&a.network, a.extras.network) else {
+            return answered(reply.ok(NetworkLevel::None, GrantReason::Manifest, &[], 0));
+        };
+        let level = match level {
+            pbr_manifest::Network::Local => NetworkLevel::Local,
+            pbr_manifest::Network::Internet => NetworkLevel::Internet,
+        };
+        // The network service counts its sockets. (If it doesn't answer, or has restarted and
+        // no longer knows the grant, the count is 0: the grant is shown all the same.)
+        let sockets = self.network.as_ref().and_then(|ctl| ctl.sockets(*number).ok()).unwrap_or(0);
+        answered(reply.ok(level, why, &a.listen, sockets));
     }
 
     fn details(&mut self, app: u32, reply: sandbox::details::Reply) {

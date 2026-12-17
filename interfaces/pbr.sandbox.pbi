@@ -129,7 +129,9 @@ struct Kinds {
 /// `from`, and `next` is where to carry on (0 when that was all).
 @5 fn grants(app: u32, from: u32) -> (grants: list<Grant, 32>, next: u32) error SandboxError;
 
-/// Takes back what an app holds at `path` (and everything it opened through it).
+/// Takes back what an app holds at `path` (and everything it opened through it). The path
+/// `network` (which no path in a tree can be, since they start with `/`) takes back its grant of
+/// the network, and closes every socket it has open.
 @6 fn revoke(app: u32, path: string<1024>) -> () error SandboxError;
 
 /// Stops an app.
@@ -172,6 +174,23 @@ struct Kinds {
 /// opens as media types (note 0041, decision 8). (A compatible addition to version 1;
 /// `Opener` couldn't grow.)
 @14 fn kinds() -> (apps: list<Kinds, 32>) error SandboxError;
+
+/// How much of the network an app has (note 0038, section 5).
+enum NetworkLevel {
+    /// None: it wasn't granted the network, or it was taken back.
+    None @1,
+    /// This machine's own networks only.
+    Local @2,
+    /// Anywhere.
+    Internet @3,
+}
+
+/// An app's grant of the network, for the permissions viewer (note 0038, section 5): how much,
+/// why (`Manifest` or `Rule`; meaningless when `level` is `None`), the ports it may listen on,
+/// and how many sockets it has open. `revoke(app, "network")` takes it back. (A compatible
+/// addition to version 1.)
+@15 fn network(app: u32) -> (level: NetworkLevel, reason: GrantReason, listen: list<u16, 16>,
+    sockets: u32) error SandboxError;
 
 /// What can go wrong.
 flexible enum SandboxError {

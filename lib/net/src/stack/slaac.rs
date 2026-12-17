@@ -159,8 +159,24 @@ impl Stack {
     /// Sets the per-machine secret stable addresses are made from (note 0038, section 3: kept in
     /// `/System/network/secret`, so they stay the same from one start to the next). Without it,
     /// one random for this start is used.
-    pub fn set_stable_secret(&mut self, secret: [u8; 32]) {
+    ///
+    /// It is given when the system volume can be read, which may be after a card's link has come
+    /// up: a card whose addresses were made from another secret makes its IPv6 addresses again,
+    /// as if its link had gone down and come back (its IPv4 address stays). That happens
+    /// moments after the system starts, before anything is connected over them.
+    pub fn set_stable_secret(&mut self, secret: [u8; 32], now: Time) {
+        if secret == self.stable_secret {
+            return;
+        }
         self.stable_secret = secret;
+        for i in 0..self.cards.len() {
+            let card = CardId(i as u16);
+            if self.card(card).up {
+                self.slaac_stop(card);
+                self.slaac_start(card, now);
+                self.events.push_back(Event::AddressesChanged(card));
+            }
+        }
     }
 
     /// RFC 7217's identifier for `prefix` on `card`, try `tries`: the first 64 bits of
