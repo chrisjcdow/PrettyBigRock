@@ -138,10 +138,10 @@ which**, as it does for files (note 0017):
 - The rules file (note 0017, section 5) gains `allow APP network local|internet`, `deny APP
   network`, `allow APP listen PORT`. A system app's manifest is granted unless a rule denies it,
   as for places.
-- The sandbox manager holds the network service's `pbr.network` endpoint and, for each app
-  launched, mints a capability badged with the app's grant (note 0013's watched badges). The
-  service enforces the grant on every `connect`, `send`, `resolve` and `listen`; the app can't
-  widen it.
+- The sandbox manager holds the network service's `pbr.network.control` and, for each app
+  launched, asks it for a capability badged with the app's grant (note 0013's watched badges;
+  see Changes, 17 December). The service enforces the grant on every `connect`, `send`,
+  `resolve` and `listen`; the app can't widen it.
 - **Loopback** (127.0.0.1, `::1`) counts as `local`. Since only system apps may listen, an app can
   reach no other app over loopback: apps still don't talk to each other unless connected
   (DESIGN.md section 7.1).
@@ -188,7 +188,8 @@ be told: `NotAllowed` (the grant), `NoNetwork` (no address yet), `NameNotFound`,
 `TimedOut`, `Unreachable`, `Reset`, `Gone`, `PortInUse`, `TooMany`.
 
 **6.1 TCP's rings.** The app creates one memory object (64 KiB to 4 MiB, a power of two) and gives
-it with `connect` or `accept`; the service maps it. It holds two byte-stream rings (note 0008,
+it with `connect` or `accept`, moving its original capability so that only the service can unmap
+it (Changes, 17 December); the service maps it and sets the rings up. It holds two byte-stream rings (note 0008,
 kind 1): what the app sends, and what it receives, each half the memory. The app writes into its
 send ring and rings the doorbell; the service sends as the window allows. Received data in order
 goes into the receive ring; the window the service advertises to the other end is exactly the
@@ -297,6 +298,35 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 - Several threads, by connection (section 9), if Roxy's measurement says so.
 
 ## Changes
+
+- 17 December 2026 (stage 7, building `services/net`): four things learned in building the
+  service.
+  - **Rings in the app's memory, safely.** Revoking memory unmaps it everywhere (note 0006), so
+    an app that kept its capability for the rings could unmap them from under the service and
+    crash it (the reason note 0022 refused app-made window buffers). So the app **moves** its
+    original capability for the memory (having mapped it first), and the service checks that
+    what it got is an original: no capability above it in the derivation tree, so nobody else can
+    revoke it. Kernel interface 1.7 gains that answer: `handle_info` (call 13) sets bit 32 of its
+    second result for an original. The memory is still the app's, charged to its budget, as
+    decision 7 wants. The service sets the two rings up, and the app uses them once `connect` or
+    `accept` has answered.
+  - **The service makes the grants.** A watched badge can only be minted by whoever receives on
+    the endpoint (note 0013), so the sandbox manager can't badge `pbr.network` itself. A new
+    interface, `pbr.network.control`, has `grant(level, ports) -> network`: the users service
+    looks it up from the supervisor as `network` and hands it to each sandbox manager, which
+    asks for each app's grant, keeps the capability, and gives the app a copy. Taking it back is
+    revoking the kept one. The self-test holds it too.
+  - **Sockets are derived capabilities** (note 0013, section 2): each socket an app opens is a
+    child of the capability it was opened through (a connection accepted, of its listener), with
+    a watched badge. Revoking a grant takes every socket made under it, in the kernel; the
+    service hears each one go and closes it.
+  - **Doorbells into one thread** (section 9). An endpoint has one bound notification, so: each
+    card has a small thread of its own that waits for the driver's doorbell and makes the calls
+    to the driver (`link`, `set_multicast`), so a driver that stops answering can never stop
+    the stack, and wakes the main thread. Every socket's `to_service` doorbell is that same bound
+    notification (each grant through its own copy, revoked with it); the bit an app rings is its
+    socket's number modulo 60, and the main thread looks at the rings of the sockets under the
+    bits rung. An app ringing other bits only makes the service look at rings with nothing new.
 
 - 16 December 2026 (stage 7, kernel interface 1.7 built): how section 8's clock works in detail.
   The system data page holds the wall clock in full from offset 32: a sequence number (odd while

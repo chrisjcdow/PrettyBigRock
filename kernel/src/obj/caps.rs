@@ -93,6 +93,18 @@ pub fn lookup(p: &Process, h: u32) -> Result<Entry, Error> {
     p.table.lock().get(h).cloned()
 }
 
+/// The capability `h` names in `p`'s table, and whether it is an **original**: a node with no
+/// parent in the derivation tree, so that no other capability can revoke it (and unmap what was
+/// mapped through it). A service given memory by a client checks this before mapping it for
+/// good (note 0038, Changes, 17 December). The tree is locked first, as everywhere, so the
+/// answer is about the node as it is, not one that has just gone.
+pub fn lookup_original(p: &Process, h: u32) -> Result<(Entry, bool), Error> {
+    let tree = TREE.lock();
+    let e = lookup(p, h)?;
+    let original = tree.contains(e.node) && tree.parent(e.node).is_none();
+    Ok((e, original))
+}
+
 /// Puts a capability for `object` in `p`'s table, as a new node under `parent` (or an original).
 pub fn insert(
     tree: &mut CapTree,

@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-//! The tests of kernel interface 1.7, the wall clock (docs/design/0038-network-stack.md, section
-//! 8), run by the root program as part of the program self-test:
+//! The tests of kernel interface 1.7, the wall clock and originals
+//! (docs/design/0038-network-stack.md, section 8 and Changes), run by the root program as part
+//! of the program self-test:
 //! - what is refused: `clock_adjust` without the `CLOCK` right or on the wrong kind of object, a
 //!   slew of more than half a second, a step before 1970, and watching with no bits;
 //! - a step of an hour moves the wall clock by exactly that, tells a watcher, and leaves the
 //!   monotonic clock alone;
 //! - a slew makes the wall clock run exactly 500 parts per million fast: computed at two moments
 //!   of the monotonic clock 200 ms apart, the wall clock differs by 200.1 ms;
-//! - afterwards the clock is put back exactly where it would have been, the slew stopped.
+//! - afterwards the clock is put back exactly where it would have been, the slew stopped;
+//! - `handle_info` says which capabilities are originals (none above them to revoke them).
 
 use crate::selftest::Outcome;
 use alloc::format;
 use core::mem::ManuallyDrop;
 use granite::handle::Handle;
+use granite::memory::Memory;
 use granite::notification::Notification;
 use granite::sys::{self, Error, rights};
 use granite::time;
@@ -113,7 +116,24 @@ pub fn run(machine: Option<u32>) -> Outcome {
         return Err(format!("the clock was put back {left} ns out"));
     }
     let _ = note.wait(time::NOW);
-    Ok(())
+    originals()
+}
+
+/// `handle_info`'s answer for an original (note 0038, Changes, 17 December): memory just made
+/// is one; a copy of it isn't; and once the original is closed, the copy is re-parented to
+/// nothing (note 0006) and so becomes one.
+fn originals() -> Outcome {
+    let made = Memory::create(4096).map_err(|e| format!("making memory: {e}"))?;
+    let copy = made.0.duplicate(rights::ALL).map_err(|e| format!("copying memory: {e}"))?;
+    match (made.0.is_original(), copy.is_original()) {
+        (Ok(true), Ok(false)) => {}
+        other => return Err(format!("original and copy said {other:?}, not (true, false)")),
+    }
+    drop(made);
+    match copy.is_original() {
+        Ok(true) => Ok(()),
+        other => Err(format!("the copy whose original was closed said {other:?}")),
+    }
 }
 
 /// The monotonic clock, and the wall clock at that same moment.

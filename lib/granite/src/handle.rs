@@ -47,6 +47,14 @@ impl Handle {
             .map(|(k, r)| (k as u32, r as u32))
     }
 
+    /// Whether this is an **original** capability: none above it in the kernel's derivation
+    /// tree (note 0006), so no other capability can revoke it, or unmap what is mapped through
+    /// it. A service given memory to keep mapped checks this, and the client moves its original
+    /// to it (kernel interface 1.7; note 0038, Changes, 17 December).
+    pub fn is_original(&self) -> Result<bool> {
+        sys::call(num::HANDLE_INFO, [self.0.into(), 0, 0, 0, 0, 0]).map(|(_, r)| r >> 32 & 1 == 1)
+    }
+
     /// Closes the capability now, reporting any error.
     pub fn close(self) -> Result<()> {
         let h = self.into_raw();

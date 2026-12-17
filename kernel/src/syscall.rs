@@ -225,8 +225,9 @@ fn dispatch(me: &Arc<Thread>, p: &Arc<Process>, num: u64, a: [u64; 6]) -> R {
         }
         12 => caps::revoke(p, handle_arg(a[0])?).map(|()| (0, 0)),
         13 => {
-            let e = get(p, a[0])?;
-            Ok((u64::from(e.object.kind()), u64::from(e.rights)))
+            // The second result: the rights, and bit 32 set for an original (version 1.7).
+            let (e, original) = caps::lookup_original(p, handle_arg(a[0])?)?;
+            Ok((u64::from(e.object.kind()), u64::from(e.rights) | (u64::from(original) << 32)))
         }
 
         // Processes.

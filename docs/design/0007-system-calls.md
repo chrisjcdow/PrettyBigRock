@@ -143,7 +143,7 @@ start-up block, note 0009). Results are written `→ result1, result2`.
 | 10 | `handle_close` | h | | |
 | 11 | `handle_duplicate` | h, rights mask | new h | `DUPLICATE` |
 | 12 | `handle_revoke` | h | | `REVOKE` |
-| 13 | `handle_info` | h | type, rights | |
+| 13 | `handle_info` | h | type, rights (bit 32: an original, from 1.7: note 0038) | |
 
 **Processes**
 
