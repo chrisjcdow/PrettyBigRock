@@ -4,18 +4,21 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 16 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** Roxy visit 1 is
-done (below). `lib/net` so far (host-tested, 119 tests): the wire formats read strictly
-(`37355d1`), the stack's core with neighbour caches, routing, reassembly, ICMP and UDP
-(`799d339`), the DHCP client with RFC 5227's probing (`ee24a3d`), and SLAAC with RFC 7217 stable
-and RFC 8981 temporary addresses, router advertisements and MLD (`73f83a7`), TCP
-(`a6352bc`), DNS's format and the resolver (`d5dd0f9`), NTP's packets and client (`0be6b81`),
-and the cross-check against `testnet.py` over QEMU's stream link, which passed on its first run
-(`e22b780`, `lib/net/tests/testnet.rs`, 13 s). **Next in stage 7**: fuzz targets, the README's
-RFC table, loopback and IPv4 link-local in `lib/net`; then `services/net`, kernel 1.7, the
-capability, `lib/socket` and the shell's commands. Roxy
-visit 2 will use PItato running `testnet.py --raw eth0` as Roxy's whole network (Chris, 16
-December), so note 0043's "an address from his router" becomes PItato's.
+Updated 17 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
+done (126 host tests, the `testnet.py` cross-check, fuzzed). Kernel 1.7 (the wall clock, and
+`handle_info` naming originals). **`services/net` runs**: it finds cards through the device
+manager (a thread per card wakes the one main thread), gets addresses by DHCP and SLAAC, keeps
+the clock by NTP, and serves `pbr.network.control` (grants), `pbr.network` and `pbr.socket`,
+sockets being capabilities derived from their grant. `lib/socket` is the app's side of TCP's
+rings. The self-test pings QEMU's router, sends UDP and 600 KiB of TCP each way over loopback,
+checks a `local` grant's refusals, and takes a grant back. Manifests and rules have
+`network local|internet`, `network listen PORT` (`allow APP network ...`, `deny APP network`,
+`allow APP listen PORT`); the sandbox manager gives a granted app `pbr.network` at role 1006;
+the shell has `network internet`. The EFI system partition grew to 128 MiB (note 0004).
+**Next in stage 7**: the shell's `net`, `ping`, `lookup` and `fetch`; the permissions viewer's
+network line and `pbr.sysinfo`'s addresses; the stable-address secret in `/System/network`;
+a self-test check through a sandboxed app; then stage end on all four configurations. Roxy visit
+2 uses PItato running `testnet.py --raw eth0` as Roxy's whole network (Chris, 16 December).
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY

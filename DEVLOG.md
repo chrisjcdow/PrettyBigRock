@@ -2047,3 +2047,28 @@ sheet will say. The `lib/net` cross-check now asks for a five-second step and ge
 Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.network` and
 `pbr.socket` (`8053db2`) are in; CI is green on both.
 
+
+17 December, later: **`services/net`**, the network service (note 0038).
+- Building it found a hole in the note: the app was to make the TCP rings' memory and give it to
+  the service, but whoever holds a memory capability's ancestor can revoke it and unmap it from
+  under the service (note 0022 refused app-made window buffers for that reason). Now the app
+  *moves* its original, and the service checks it has one: `handle_info` sets bit 32 for a
+  capability with nothing above it (folded into kernel 1.7, which hasn't shipped; `c084520`).
+- Watched badges can only be minted by an endpoint's receiver, so the sandbox manager can't
+  badge `pbr.network` itself: `pbr.network.control`'s `grant` makes them (`49e65c2`). Sockets
+  are capabilities derived from the grant they were made through (note 0013), so revoking a
+  grant takes every socket in the kernel, and the service hears each go.
+- One main thread runs the stack. An endpoint binds one notification, so each card has a small
+  thread that waits on the card's doorbell and makes the driver calls; every app's socket rings
+  the main thread's notification with a bit for its socket (modulo 60). The driver now hands
+  over its doorbell with the right to signal it, for the kernel's "driver gone" and the main
+  thread's requests: the first boot found `watch_receiver` refused without it.
+- Rings are `2 × (C + 4096)` bytes, not a power of two: a ring's header comes before its
+  power-of-two data, so halves of a power of two would each hold a quarter.
+- The first boot that got as far as TCP passed 600 KiB each way at once; the last read then
+  waited for ever, because `state` said "closing" for a connection both ends had finished. It
+  now says "finished" whenever the other end has, which is what a reader needs.
+- The debug images no longer fitted: the EFI system partition grew from 96 to 128 MiB, and the
+  stick image to 514 MiB (it now needs a 1 GB stick). `lib/net` is built optimised in debug
+  builds, for speed in the emulated boot tests.
+- Manifests, rules and the sandbox manager grant the network like a place; the shell has it.
