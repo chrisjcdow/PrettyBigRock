@@ -20,7 +20,7 @@ The shell has `net`, `ping HOST [COUNT]`, `lookup NAME` and `fetch URL` (HTTP/1.
 permissions viewer show an app's network and its open sockets, and `revoke APP network` takes
 it back. The users service keeps the stable-address secret in `System/network/secret`. The
 shell self-test types the network commands into the sandboxed shell, over loopback.
-CI passed on `f64f96c` (all four configurations, both boots). **Next**: Roxy visit 2
+CI passed on `e222168` (all four configurations, both boots). **Next**: Roxy visit 2
 (`docs/roxy/m8-visit-2.md`, the stick `build/release/roxy-m8-visit2.zip`, tried first in QEMU
 against `testnet.py`), with PItato running `testnet.py --raw eth0` as Roxy's whole network
 (Chris, 16 December). Left for later in M8: `testnet.py`'s hostile mode, and the sandbox's
