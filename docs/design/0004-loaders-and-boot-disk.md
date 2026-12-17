@@ -27,7 +27,7 @@ code is the BIOS loader's first stage.
 | Sector 0 | Protective MBR. Bytes 0–439 are the BIOS first stage. Bytes 432–439 hold the BIOS partition's first sector (`u32`) and the number of sectors of BIOS loader (`u16`), filled in by the build tool. |
 | Sectors 1–33 | GPT header and partition table (and the backup copy at the end of the disk) |
 | Partition 1 | **BIOS boot partition** (type `21686148-6449-6E6F-744E-656564454649`), 32 MiB. It holds the BIOS loader, then the payload (below). |
-| Partition 2 | **EFI system partition** (type `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`), 96 MiB, FAT32. |
+| Partition 2 | **EFI system partition** (type `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`), 128 MiB, FAT32. |
 
 The EFI system partition holds:
 ```
@@ -188,3 +188,7 @@ appear within the time limit. GitHub Actions runs this on every change.
   header). The x86-64 loaders choose the serial console from `console=`, SPCR, then COM1. The
   UEFI loader passes the boot partition's GUID from its device path, and the microcode file
   `PBR/x86_64/ucode/<family>-<model>-<stepping>` if it is there.
+- 17 December 2026, M8 stage 7: the EFI system partition grew from 96 MiB to 128 MiB. With the
+  network service (note 0038) the two debug start-up archives with the tests, about 50 MiB each,
+  and the kernels no longer fitted. The images are now 194 MiB; as before, the release's are
+  mostly zeros.

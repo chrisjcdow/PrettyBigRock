@@ -33,17 +33,17 @@ image is the boot disk with the ready-made system volume added as a third partit
 | Partition | Size | What |
 |-----------|------|------|
 | 1, BIOS boot | 64 MiB (note 0027 grows it from 32) | The BIOS loader's later stages, the payload, the microcode files |
-| 2, EFI system | 96 MiB, FAT32 | The UEFI loader, the kernel, the start-up archive, `cmdline.txt`, microcode |
+| 2, EFI system | 128 MiB, FAT32 (96 until M8 stage 7: note 0004) | The UEFI loader, the kernel, the start-up archive, `cmdline.txt`, microcode |
 | 3, `Files` | 256 MiB, RockFS (GPT type `03971446-…`, ROCKFS.md) | The system volume, as in `prettybigrock-data.img`: one administrator, `owner`, and the Welcome window on first start |
 | 4, `PBR LOGS` | 64 MiB, FAT32 (GPT type "basic data", so Windows gives it a drive letter) | A copy of each start's log (note 0032), to read in Windows after a visit (Changes, 4 December) |
 
-With 1 MiB at the start and the backup GPT at the end, that is **482 MiB** (418 before the log
-partition), so it fits a 512 MB stick or larger. It is written by the same code as today's two images (`xtask/src/image.rs`
+With 1 MiB at the start and the backup GPT at the end, that is **514 MiB** (482 before the EFI
+system partition grew in M8, 418 before the log partition), so it needs a 1 GB stick or larger. It is written by the same code as today's two images (`xtask/src/image.rs`
 and `datadisk.rs`), as `prettybigrock-stick.img`, beside the existing images, which stay for QEMU
 and the Windows launcher.
 
 **A stick larger than the image.** Written with `dd` or Rufus onto a 16 GB stick, the GPT still
-says the disk is 482 MiB and its backup copy is in the middle of the stick, not at its end.
+says the disk is 514 MiB and its backup copy is in the middle of the stick, not at its end.
 That is allowed: everything that reads a GPT here (both loaders, `lib/partition`) uses the main
 copy and looks at the last sector only when the main copy is damaged, and nothing in
 PrettyBigRock writes a partition table. Linux and Windows notice and offer to "fix" it; that is
