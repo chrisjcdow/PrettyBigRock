@@ -1298,3 +1298,62 @@ fn two_machines_on_a_cable_talk_over_link_local_addresses() {
             .any(|e| matches!(e, Event::Ping { id: i, result: Ok(_) } if *i == id))
     );
 }
+
+#[test]
+fn local_addresses_are_the_machines_own_networks() {
+    let (s, _) = stack(1, MAC_A, IP_A, LL_A);
+    let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+    let v6 = |t: &str| IpAddr::V6(t.parse().unwrap());
+    for local in [
+        v4(127, 0, 0, 1),
+        v4(127, 9, 9, 9),
+        v4(192, 168, 77, 1),
+        v4(192, 168, 77, 255),
+        v4(255, 255, 255, 255),
+        v4(169, 254, 3, 4),
+        v4(224, 0, 0, 251),
+        v6("::1"),
+        v6("fe80::1234"),
+        v6("ff02::fb"),
+        v6("ff01::1"),
+    ] {
+        assert!(s.is_local(local), "{local} should be local");
+    }
+    for far in [
+        v4(8, 8, 8, 8),
+        v4(192, 168, 78, 1),
+        v4(224, 0, 1, 1),
+        v4(239, 255, 255, 250),
+        v6("2001:db8::1"),
+        v6("ff05::2"),
+        v6("ff0e::1"),
+    ] {
+        assert!(!s.is_local(far), "{far} shouldn't be local");
+    }
+    // A card whose link is down makes nothing local.
+    let mut s = Stack::new([2; 32]);
+    let c = s.add_card(MAC_A, 1500);
+    s.set_ipv4(c, Some(config(IP_A)));
+    assert!(!s.is_local(v4(192, 168, 77, 1)));
+}
+
+#[test]
+fn multicast_macs_cover_all_nodes_and_each_solicited_node_group() {
+    let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
+    let global: Ipv6Addr = "2001:db8::a".parse().unwrap();
+    s.add_ipv6(
+        c,
+        Ipv6Address {
+            addr: global,
+            prefix_len: 64,
+            state: AddressState::Tentative,
+            temporary: false,
+        },
+    );
+    // fe80::a and 2001:db8::a share their last three bytes, and so their solicited-node group.
+    assert_eq!(
+        s.multicast_macs(c),
+        [Mac([0x33, 0x33, 0, 0, 0, 1]), Mac([0x33, 0x33, 0xff, 0, 0, 0x0a])]
+    );
+    assert!(s.multicast_macs(CardId(7)).is_empty());
+}

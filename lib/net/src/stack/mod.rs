@@ -429,6 +429,58 @@ impl Stack {
         })
     }
 
+    /// Whether `a` is on this machine's own networks (note 0038, section 5's `network local`):
+    /// a loopback address; a link-local one (169.254.0.0/16, fe80::/10); a multicast address
+    /// that stays on the link (224.0.0.0/24, ff02::/16 and narrower scopes); the broadcast
+    /// address; or an address on the prefix of a card whose link is up, from DHCP or a router
+    /// advertisement. An app granted only `local` may send to these and nowhere else.
+    pub fn is_local(&self, a: IpAddr) -> bool {
+        if a.is_loopback() {
+            return true;
+        }
+        match a {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4 == Ipv4Addr::BROADCAST
+                    || linklocal::is_link_local(v4)
+                    || (o[0], o[1], o[2]) == (224, 0, 0)
+                    || self.cards.iter().any(|c| {
+                        c.up && c
+                            .ipv4
+                            .as_ref()
+                            .is_some_and(|i| i.on_link(v4) || i.broadcast() == v4)
+                    })
+            }
+            IpAddr::V6(v6) => {
+                // A multicast address's scope is its second byte's low four bits: 1 is this
+                // machine, 2 the link (RFC 4291, section 2.7).
+                let o = v6.octets();
+                (o[0] == 0xff && o[1] & 0x0f <= 2)
+                    || crate::wire::icmpv6::is_link_local(v6)
+                    || self.cards.iter().any(|c| {
+                        c.up && (c.slaac.on_link(v6)
+                            || c.ipv6.iter().any(|x| same_prefix_v6(x.addr, v6, x.prefix_len)))
+                    })
+            }
+        }
+    }
+
+    /// The multicast hardware addresses `card` must receive, beyond its own and broadcast, for
+    /// the card's filter (`pbr.net`'s `set_multicast`): IPv6's all-nodes group, and the
+    /// solicited-node group of each of its IPv6 addresses, tentative ones included (duplicate
+    /// address detection listens there; RFC 4862). The service sets them again when
+    /// [`Event::AddressesChanged`] says the addresses changed. In order, without repeats.
+    pub fn multicast_macs(&self, card: CardId) -> Vec<Mac> {
+        let Some(c) = self.cards.get(usize::from(card.0)) else { return Vec::new() };
+        let mut macs: Vec<Mac> = core::iter::once(ip::ALL_NODES)
+            .chain(c.ipv6.iter().map(|a| crate::wire::icmpv6::solicited_node(a.addr)))
+            .map(Mac::for_ipv6_multicast)
+            .collect();
+        macs.sort();
+        macs.dedup();
+        macs
+    }
+
     /// The counters.
     pub fn counters(&self) -> &Counters {
         &self.counters
