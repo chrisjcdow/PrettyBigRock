@@ -135,6 +135,9 @@ const SANDBOX_DESKTOP_USERS: u32 = 1006;
 const SANDBOX_SYSINFO: u32 = 1007;
 const SANDBOX_WELCOME_USERS: u32 = 1008;
 const SANDBOX_READER_USERS: u32 = 1009;
+/// `pbr.network.control`, from the supervisor's `lookup("network")`: the sandbox manager asks it
+/// for each app's grant of the network (note 0038, section 5).
+const SANDBOX_NETWORK: u32 = 1010;
 /// The badges of `pbr.sandbox` capabilities, as the sandbox manager reads them: the kind of
 /// holder in the top byte (1 trusted, 2 desktop, 3 permissions viewer, 4 file picker) and an
 /// app's number below, 0 for these, minted here for the self-test.
@@ -886,6 +889,12 @@ impl Service {
         }
         if let Some(d) = &display_session {
             caps.push((SANDBOX_DISPLAY, d.0.raw(), rights::ALL, false));
+        }
+        // The network service, if it is running: looked up afresh for each session, so a
+        // session started after it restarted gets the new one.
+        let network = look_up(&self.parent, "network");
+        if let Some(n) = &network {
+            caps.push((SANDBOX_NETWORK, n.0.raw(), rights::ALL, false));
         }
         let terminal = match &self.console {
             Some(c) if at_screen && display_session.is_none() => {

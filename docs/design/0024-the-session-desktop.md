@@ -290,6 +290,7 @@ session has lost the display.
 | 1003 | `pbr.window` | `windows` |
 | 1004 | `pbr.picker` | `picker` |
 | 1005 | `pbr.sysinfo` | `sysinfo` |
+| 1006 | `pbr.network`, the app's grant (note 0038, section 5; from M8) | `network local` or `internet` |
 | 12, 100 to 355 | The file tree, as in M5 | Every app |
 
 The sandbox manager itself gets the session's display capability at its own role 1003.

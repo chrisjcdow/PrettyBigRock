@@ -20,9 +20,11 @@
 //! `opens KIND...` are hints for the desktop and Files, which grant nothing. Since M8 (note
 //! 0041, decision 8) `opens` names *media types* (`image/png`), or `type/*` for every kind of
 //! one type (`text/*`), as `pbr_mime` checks them; the older extensions (`txt`) are refused.
+//! M8 adds the network (note 0038, section 5): `network local` or `network internet`, and
+//! `network listen PORT` for each port it accepts connections or datagrams on.
 
 use crate::lines::{self, Limits, ReadError};
-use crate::{Place, Rights, is_name, size};
+use crate::{Network, Place, Rights, is_name, size};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -92,6 +94,11 @@ pub struct App {
     /// `opens KIND...`: the kinds of file it opens (`text/plain`, `image/*`), for "Open
     /// with...", in the manifest's order.
     pub opens: Vec<String>,
+    /// `network local` or `network internet`: the network (note 0038, section 5).
+    pub network: Option<Network>,
+    /// `network listen PORT`, one line each: ports to accept connections or datagrams on.
+    /// Only with `network local` or `internet`.
+    pub listen: Vec<u16>,
 }
 
 /// What was wrong with a manifest.
@@ -137,8 +144,28 @@ impl App {
         let mut screenshot = None;
         let (mut icon, mut opens, mut users_welcome) = (None, None, None);
         let mut places: Vec<(Place, Rights)> = Vec::new();
+        let (mut network, mut listen) = (None, Vec::new());
         for line in lines::read(text, LIMITS)? {
             match line.key {
+                "network" => {
+                    let w = line.plain_words()?;
+                    match w.as_slice() {
+                        ["listen", p] => {
+                            let p = crate::port(p).ok_or(Error::BadValue)?;
+                            if listen.contains(&p) {
+                                return Err(Error::Repeated);
+                            }
+                            if listen.len() == crate::MAX_LISTEN {
+                                return Err(Error::OutOfRange);
+                            }
+                            listen.push(p);
+                        }
+                        [level] => {
+                            once(&mut network, Network::from_word(level).ok_or(Error::BadValue)?)?
+                        }
+                        _ => return Err(Error::BadValue),
+                    }
+                }
                 "title" => {
                     let w = line.words()?;
                     let [t] = w.as_slice() else { return Err(Error::BadValue) };
@@ -250,6 +277,10 @@ impl App {
                 _ => return Err(Error::UnknownKey),
             }
         }
+        // Listening is a use of the network: asking for it alone is a mistake.
+        if !listen.is_empty() && network.is_none() {
+            return Err(Error::Missing);
+        }
         match (title, budget) {
             (Some(title), Some(budget)) => Ok(App {
                 title,
@@ -270,6 +301,8 @@ impl App {
                 hidden: hidden.is_some(),
                 icon,
                 opens: opens.unwrap_or_default(),
+                network,
+                listen,
             }),
             _ => Err(Error::Missing),
         }
@@ -309,6 +342,28 @@ mod tests {
         assert!(a.sysinfo && a.sandbox_view && !a.trusted);
         assert_eq!(a.icon.as_deref(), Some("notepad"));
         assert_eq!(a.opens, vec![String::from("text/plain"), String::from("image/*")]);
+    }
+
+    #[test]
+    fn reads_the_network() {
+        let a = App::parse(
+            b"title \"S\"\nbudget 1M\nnetwork local\nnetwork listen 8080\nnetwork listen 1\n",
+        )
+        .unwrap();
+        assert_eq!((a.network, a.listen.as_slice()), (Some(Network::Local), &[8080, 1][..]));
+        let b = App::parse(b"title \"B\"\nbudget 1M\nnetwork internet\n").unwrap();
+        assert_eq!((b.network, b.listen.len()), (Some(Network::Internet), 0));
+        let p = |s: &str| App::parse(format!("title \"x\"\nbudget 1M\n{s}").as_bytes()).map(|_| ());
+        assert_eq!(p("network"), Err(Error::BadValue));
+        assert_eq!(p("network everywhere"), Err(Error::BadValue));
+        assert_eq!(p("network local\nnetwork internet"), Err(Error::Repeated));
+        assert_eq!(p("network local\nnetwork listen 0"), Err(Error::BadValue));
+        assert_eq!(p("network local\nnetwork listen 080"), Err(Error::BadValue));
+        assert_eq!(p("network local\nnetwork listen 65536"), Err(Error::BadValue));
+        assert_eq!(p("network local\nnetwork listen 80\nnetwork listen 80"), Err(Error::Repeated));
+        assert_eq!(p("network listen 80"), Err(Error::Missing), "listening needs the network");
+        let many: String = (1..=17).map(|i| format!("network listen {i}\n")).collect();
+        assert_eq!(p(&format!("network local\n{many}")), Err(Error::OutOfRange));
     }
 
     #[test]

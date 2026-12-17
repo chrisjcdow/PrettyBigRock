@@ -51,6 +51,8 @@ bits AppServices: u32 {
     Users @5,
     /// `pbr.sandbox`, at role 1000.
     Sandbox @6,
+    /// `pbr.network`, at role 1006 (note 0038, section 5).
+    Network @7,
 }
 
 /// More about a running app than `AppInfo`.

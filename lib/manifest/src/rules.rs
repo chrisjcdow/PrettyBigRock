@@ -9,10 +9,15 @@
 //! allow notes documents read
 //! deny snake data
 //! trust backup
+//! allow browser network internet
+//! deny game network
+//! allow server listen 8080
 //! ```
 //!
 //! A rule names one of the user's places, or `data`: the app's own folder (note 0024,
-//! section 4), which every app whose manifest asks for it gets unless a rule denies it.
+//! section 4), which every app whose manifest asks for it gets unless a rule denies it; or the
+//! network (note 0038, section 5): `allow APP network local|internet`, `deny APP network`, and
+//! `allow APP listen PORT` for each port.
 //!
 //! Rules that contradict each other (`allow` and `deny` of one place for one app, `trust` and
 //! `distrust` of one app) or say the same thing twice refuse the whole file, as anything else
@@ -45,6 +50,10 @@ pub enum Target {
     /// `screenshot`: capturing the screen (note 0040, section 4). Only ever denied: a rule
     /// can't give what only system apps may have, so `allow APP screenshot` is refused.
     Screenshot,
+    /// `network` (note 0038, section 5): allowed at a level, or denied, and with it every port.
+    Network,
+    /// `listen PORT`: one port, only ever allowed (`deny APP network` takes them all).
+    Listen(u16),
 }
 
 impl Target {
@@ -53,6 +62,7 @@ impl Target {
         match w {
             "data" => Some(Target::Data),
             "screenshot" => Some(Target::Screenshot),
+            "network" => Some(Target::Network),
             _ => Place::from_word(w).map(Target::Place),
         }
     }
@@ -64,6 +74,8 @@ impl fmt::Display for Target {
             Target::Place(p) => f.write_str(p.word()),
             Target::Data => f.write_str("data"),
             Target::Screenshot => f.write_str("screenshot"),
+            Target::Network => f.write_str("network"),
+            Target::Listen(p) => write!(f, "listen {p}"),
         }
     }
 }
@@ -82,6 +94,10 @@ pub enum Rule {
     Allow(String, Target, Rights),
     /// `deny APP PLACE`: it may never have it.
     Deny(String, Target),
+    /// `allow APP network local|internet`: it may have the network, at most at this level.
+    AllowNetwork(String, crate::Network),
+    /// `allow APP listen PORT`: it may listen on the port, if it has the network.
+    AllowListen(String, u16),
     /// `trust APP`: it may be trusted, if its manifest asks.
     Trust(String),
     /// `distrust APP`: it may not.
@@ -92,7 +108,12 @@ impl Rule {
     /// The app it is about.
     fn app(&self) -> &str {
         match self {
-            Rule::Allow(a, ..) | Rule::Deny(a, _) | Rule::Trust(a) | Rule::Distrust(a) => a,
+            Rule::Allow(a, ..)
+            | Rule::Deny(a, _)
+            | Rule::AllowNetwork(a, _)
+            | Rule::AllowListen(a, _)
+            | Rule::Trust(a)
+            | Rule::Distrust(a) => a,
         }
     }
 
@@ -100,6 +121,8 @@ impl Rule {
     fn place(&self) -> Option<Target> {
         match self {
             Rule::Allow(_, p, _) | Rule::Deny(_, p) => Some(*p),
+            Rule::AllowNetwork(..) => Some(Target::Network),
+            Rule::AllowListen(_, port) => Some(Target::Listen(*port)),
             Rule::Trust(_) | Rule::Distrust(_) => None,
         }
     }
@@ -153,6 +176,14 @@ impl Rules {
             let rule = match (line.key, w.as_slice()) {
                 // Screenshots can be denied, never allowed (see `Target::Screenshot`).
                 ("allow", [_, p, ..]) if *p == "screenshot" => return Err(at(Error::BadValue)),
+                ("allow", [a, "network", level]) => Rule::AllowNetwork(
+                    app(a)?,
+                    crate::Network::from_word(level).ok_or(at(Error::BadValue))?,
+                ),
+                ("allow", [a, "listen", p]) => {
+                    Rule::AllowListen(app(a)?, crate::port(p).ok_or(at(Error::BadValue))?)
+                }
+                ("allow", [_, "network" | "listen", ..]) => return Err(at(Error::BadValue)),
                 ("allow", [a, p, rights @ ..]) => Rule::Allow(
                     app(a)?,
                     place(p)?,
@@ -194,6 +225,19 @@ impl Rules {
     pub fn denies(&self, app: &str, place: impl Into<Target>) -> bool {
         let place = place.into();
         self.0.iter().any(|r| matches!(r, Rule::Deny(a, p) if a == app && *p == place))
+    }
+
+    /// The level an `allow APP network` rule gives `app`, if there is one.
+    pub fn allows_network(&self, app: &str) -> Option<crate::Network> {
+        self.0.iter().find_map(|r| match r {
+            Rule::AllowNetwork(a, level) if a == app => Some(*level),
+            _ => None,
+        })
+    }
+
+    /// Whether an `allow APP listen PORT` rule lets `app` listen on `port`.
+    pub fn allows_listen(&self, app: &str, port: u16) -> bool {
+        self.0.iter().any(|r| matches!(r, Rule::AllowListen(a, p) if a == app && *p == port))
     }
 
     /// Whether a rule trusts `app`.
@@ -259,6 +303,29 @@ mod tests {
         assert_eq!(p("deny a Data"), Err((Error::BadValue, 1)));
         assert_eq!(p("deny a data read"), Err((Error::BadValue, 1)));
         assert_eq!(p("deny a music \u{e9}"), Err((Error::Read(ReadError::NotText), 0)));
+    }
+
+    #[test]
+    fn reads_network_rules() {
+        let r = Rules::parse(
+            b"allow a network local\ndeny b network\nallow c listen 8080\nallow c listen 53",
+        )
+        .unwrap();
+        assert_eq!(r.allows_network("a"), Some(crate::Network::Local));
+        assert!(r.denies("b", Target::Network) && !r.denies("a", Target::Network));
+        assert!(
+            r.allows_listen("c", 8080) && r.allows_listen("c", 53) && !r.allows_listen("c", 80)
+        );
+        let p = |s: &str| Rules::parse_at(s.as_bytes()).map(|_| ());
+        assert_eq!(p("allow a network"), Err((Error::BadValue, 1)));
+        assert_eq!(p("allow a network read"), Err((Error::BadValue, 1)));
+        assert_eq!(p("deny a network local"), Err((Error::BadValue, 1)));
+        assert_eq!(p("allow a listen 0"), Err((Error::BadValue, 1)));
+        assert_eq!(p("deny a listen 80"), Err((Error::BadValue, 1)));
+        assert_eq!(p("allow a network local\ndeny a network"), Err((Error::Conflict, 2)));
+        assert_eq!(p("allow a network local\nallow a network internet"), Err((Error::Conflict, 2)));
+        assert_eq!(p("allow a listen 80\nallow a listen 80"), Err((Error::Conflict, 2)));
+        assert!(p("allow a listen 80\nallow a listen 81\ndeny b network").is_ok());
     }
 
     #[test]

@@ -96,6 +96,7 @@ use pbr_archive::Archive;
 use pbr_files::{Error as FilesError, FileRights as FsRights, Files, NodeKind, READ};
 use pbr_interfaces::pbr_display_session as display;
 use pbr_interfaces::pbr_file as file;
+use pbr_interfaces::pbr_network_control as network_control;
 use pbr_interfaces::pbr_sandbox::{
     self as sandbox, AppDetails, AppInfo, AppServices, Available, FileRights, Grant, GrantReason,
     Kinds, Opener, SandboxError,
@@ -122,6 +123,8 @@ const DESKTOP_USERS: u32 = 1006;
 const SYSINFO: u32 = 1007;
 const WELCOME_USERS: u32 = 1008;
 const READER_USERS: u32 = 1009;
+/// `pbr.network.control` (note 0038, section 5): asks the network service for each app's grant.
+const NETWORK: u32 = 1010;
 
 /// The roles an app finds what it is granted at (note 0024, section 10).
 const APP_SANDBOX: u32 = 1000;
@@ -130,6 +133,7 @@ const APP_TERMINAL: u32 = 1002;
 const APP_WINDOW: u32 = 1003;
 const APP_PICKER: u32 = 1004;
 const APP_SYSINFO: u32 = 1005;
+const APP_NETWORK: u32 = 1006;
 
 /// The badges on `pbr.sandbox` capabilities: the kind of holder in the top byte, the app's
 /// number below. The users service mints some itself for the self-test: their number is 0, or
@@ -285,6 +289,8 @@ struct Extras {
     screenshot: bool,
     /// Its own folder: whether, and why.
     data: Option<GrantReason>,
+    /// The network (note 0038, section 5): how much of it.
+    network: Option<pbr_manifest::Network>,
 }
 
 /// Something the user chose for an app (`choose`): its path in the app's tree, whether it is a
@@ -307,6 +313,8 @@ struct Launch {
     budget: u64,
     args: String,
     extras: Extras,
+    /// The ports it may listen on, with the network.
+    listen: Vec<u16>,
     /// Everything it will hold, in order.
     grants: Vec<Held>,
     /// What the user chose for it.
@@ -335,6 +343,9 @@ struct Running {
     /// The copy of the session's display capability its window capability was asked for
     /// through: revoking it takes the app's windows.
     windows: Option<Handle>,
+    /// Its grant of the network, as the network service gave it: the app has a copy, so
+    /// revoking this takes the app's network and every socket it opened (note 0038, section 5).
+    network: Option<Handle>,
     /// Which of the apps this program keeps running it is (the shell, the desktop, the
     /// picker), if any.
     kept: Option<&'static str>,
@@ -396,6 +407,8 @@ struct Sandbox {
     reader_users: Option<Endpoint>,
     /// `pbr.sysinfo`, for apps granted `sysinfo`.
     sysinfo: Option<Endpoint>,
+    /// `pbr.network.control`, for apps granted the network.
+    network: Option<network_control::Client>,
     /// The console's terminal, if this session owns it.
     terminal: Option<terminal::Client>,
     /// The session's display, in a desktop session, while the display server is there.
@@ -442,6 +455,11 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let welcome_users = start.take(WELCOME_USERS).map(Endpoint);
     let reader_users = start.take(READER_USERS).map(Endpoint);
     let sysinfo = start.take(SYSINFO).map(Endpoint);
+    let network = start.take(NETWORK).map(|h| {
+        let mut c = network_control::Client::new(Endpoint(h));
+        c.set_timeout_ms(5_000);
+        c
+    });
     let terminal = start.take(TERMINAL).map(|h| {
         let mut c = terminal::Client::new(Endpoint(h));
         c.set_timeout_ms(TERMINAL_CHECK_MS);
@@ -494,6 +512,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         welcome_users,
         reader_users,
         sysinfo,
+        network,
         terminal,
         display,
         picker,
@@ -836,7 +855,9 @@ impl Sandbox {
                 welcome: d.users_welcome,
                 screenshot: d.screenshot,
                 data: d.data.map(|(_, why)| reason(why)),
+                network: d.network.map(|(level, _)| level),
             },
+            listen: d.listen.clone(),
             grants,
             chosen: Vec::new(),
         });
@@ -1512,6 +1533,30 @@ impl Sandbox {
             windows = Some(copy);
             services.0 |= AppServices::WINDOWS.0;
         }
+        // The network, if it is granted and the network service is there: a grant made for this
+        // app, kept here, and a copy given to it.
+        let mut network = None;
+        if let Some(level) = extras.network
+            && let Some(ctl) = &self.network
+        {
+            let level = match level {
+                pbr_manifest::Network::Local => network_control::Level::Local,
+                pbr_manifest::Network::Internet => network_control::Level::Internet,
+            };
+            match ctl.grant(level, &launch.listen) {
+                Ok(g) => {
+                    let copy = rights::SEND | rights::TRANSFER | rights::DUPLICATE;
+                    caps.push((APP_NETWORK, g.0.raw(), copy, false));
+                    network = Some(g.0);
+                    services.0 |= AppServices::NETWORK.0;
+                }
+                Err(e) => granite::warn!(
+                    "sandbox ({}): no network for {}: the network service said {e}",
+                    self.user,
+                    launch.name
+                ),
+            }
+        }
         let spawned = process::spawn(&Spawn {
             name: &launch.name,
             program,
@@ -1585,6 +1630,7 @@ impl Sandbox {
             _thread: spawned.thread,
             grants,
             windows,
+            network,
             kept,
         });
         Ok((app_id, Process(theirs)))
@@ -1614,9 +1660,13 @@ impl Sandbox {
     fn stop(&mut self, id: u32) -> Result<(), SandboxError> {
         let at = self.apps.iter().position(|a| a.id == id).ok_or(SandboxError::NotFound)?;
         let app = self.apps.remove(at);
-        // Its windows go at once, even before its threads have stopped.
+        // Its windows go at once, even before its threads have stopped, and so do its
+        // connections.
         if let Some(w) = &app.windows {
             let _ = w.revoke();
+        }
+        if let Some(n) = &app.network {
+            let _ = n.revoke();
         }
         let _ = app.process.stop(0);
         granite::info!("sandbox ({}): stopped {}.", self.user, app.name);

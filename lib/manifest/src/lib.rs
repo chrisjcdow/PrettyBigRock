@@ -109,6 +109,46 @@ impl Rights {
     }
 }
 
+/// How much of the network an app may use (docs/design/0038-network-stack.md, section 5).
+/// `Internet` includes everything `Local` allows, so the two are ordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Network {
+    /// `local`: this machine's own networks, and names that never leave it.
+    Local,
+    /// `internet`: anywhere.
+    Internet,
+}
+
+impl Network {
+    /// The word manifests and rules use for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Network::Local => "local",
+            Network::Internet => "internet",
+        }
+    }
+
+    /// The level a word names.
+    pub fn from_word(w: &str) -> Option<Network> {
+        match w {
+            "local" => Some(Network::Local),
+            "internet" => Some(Network::Internet),
+            _ => None,
+        }
+    }
+}
+
+/// The most ports one app may listen on (`pbr.network.control`'s limit).
+pub const MAX_LISTEN: usize = 16;
+
+/// A port number as manifests and rules write it: 1 to 65535, in plain digits.
+fn port(s: &str) -> Option<u16> {
+    if s.is_empty() || s.len() > 5 || !s.bytes().all(|b| b.is_ascii_digit()) || s.starts_with('0') {
+        return None;
+    }
+    s.parse::<u16>().ok()
+}
+
 /// Whether `s` is a user or app name: 1 to 32 lowercase ASCII letters, digits, `-` and `_`
 /// (note 0017, section 3). Names become folder names and appear in rules, so they are kept
 /// plain: no spaces, nothing that could be mistaken for a path.
@@ -178,6 +218,10 @@ pub struct Decision {
     pub users_welcome: bool,
     /// It may capture the screen once for each Print Screen press.
     pub screenshot: bool,
+    /// The network, if granted: how much of it, and why (note 0038, section 5).
+    pub network: Option<(Network, Reason)>,
+    /// The ports it may listen on (only with the network).
+    pub listen: Vec<u16>,
 }
 
 /// Why an app may not be launched at all, whatever the rules say.
@@ -207,6 +251,11 @@ pub enum Refused {
 /// - `sysinfo` only to system apps; `system`, `desktop`, `sandbox view`, `users welcome` and
 ///   `screenshot` only to system apps, and an app that isn't one but asks for them is refused altogether
 ///   ([`Refused::SystemOnly`]). No rule can give them: rules can't name them.
+///
+/// - `network` like a place (note 0038, section 5): if a rule allows it, at most at the level
+///   the rule gives, or the app is a system app and no rule denies it. Each port it asks to
+///   listen on, only with the network, and like a place too: a rule allowing that port, or a
+///   system app. `deny APP network` takes the network and every port.
 ///
 /// Nothing is granted that the manifest didn't ask for: rules only ever take away, or let an
 /// app that isn't a system app have what it asked for.
@@ -242,7 +291,23 @@ pub fn decide(
     } else {
         None
     };
+    let network = match app.network {
+        None => None,
+        Some(_) if rules.denies(name, rules::Target::Network) => None,
+        Some(asked) => match rules.allows_network(name) {
+            Some(allowed) => Some((asked.min(allowed), Reason::Rule)),
+            None if system => Some((asked, Reason::Manifest)),
+            None => None,
+        },
+    };
+    let listen = if network.is_some() {
+        app.listen.iter().copied().filter(|p| system || rules.allows_listen(name, *p)).collect()
+    } else {
+        Vec::new()
+    };
     Ok(Decision {
+        network,
+        listen,
         places,
         trusted,
         terminal: app.terminal && trusted,
@@ -461,6 +526,46 @@ mod tests {
         let d = decide("w", &w, &rules(""), true);
         assert!(d.users_welcome && !d.trusted && !d.sandbox_view);
         assert!(rules::Rules::parse(b"allow x users").is_err());
+    }
+
+    #[test]
+    fn the_network_is_granted_like_a_place() {
+        let browser = app("title \"B\"\nbudget 1M\nnetwork internet\n");
+        let server =
+            app("title \"S\"\nbudget 1M\nnetwork local\nnetwork listen 8080\nnetwork listen 53\n");
+        // A system app gets what it asks for, unless a rule denies it.
+        let d = decide("browser", &browser, &rules(""), true);
+        assert_eq!(d.network, Some((Network::Internet, Reason::Manifest)));
+        let d = decide("server", &server, &rules(""), true);
+        assert_eq!(
+            (d.network, d.listen.as_slice()),
+            (Some((Network::Local, Reason::Manifest)), &[8080, 53][..])
+        );
+        let d = decide("server", &server, &rules("deny server network"), true);
+        assert_eq!((d.network, d.listen.len()), (None, 0));
+        // Another app only by a rule, at most at the rule's level, and each port by a rule.
+        assert_eq!(decide("browser", &browser, &rules(""), false).network, None);
+        let r = rules(
+            "allow browser network local\nallow server network internet\nallow server listen 53",
+        );
+        assert_eq!(
+            decide("browser", &browser, &r, false).network,
+            Some((Network::Local, Reason::Rule))
+        );
+        let d = decide("server", &server, &r, false);
+        assert_eq!(
+            (d.network, d.listen.as_slice()),
+            (Some((Network::Local, Reason::Rule)), &[53][..])
+        );
+        // Nothing the manifest didn't ask for.
+        let none = app("title \"N\"\nbudget 1M\n");
+        let d = decide(
+            "none",
+            &none,
+            &rules("allow none network internet\nallow none listen 80"),
+            true,
+        );
+        assert_eq!((d.network, d.listen.len()), (None, 0));
     }
 
     #[test]
