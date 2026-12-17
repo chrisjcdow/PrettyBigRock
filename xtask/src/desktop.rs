@@ -1413,6 +1413,10 @@ impl Run<'_> {
         self.line("picker: times in Africa/Johannesburg now.")?;
         self.click_program_widget("picker", "File picker", "cancel")?;
         self.lines("cancelled.", cancelled + 1)?;
+        // Until the picker's window has gone, for the reason in `close_app`: the focus passes
+        // back to Notepad as it goes, and a description from before that would have the
+        // runner click Notepad's taskbar button, minimising it (seen once on ARM64).
+        self.view("the picker gone", |v| v.window("File picker").is_none())?;
         self.close_app("Notepad", "notepad")?;
         self.close_app("Terminal", "terminal")
     }

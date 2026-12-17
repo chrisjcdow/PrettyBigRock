@@ -2102,3 +2102,7 @@ Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.netw
   ticks over would make it a few milliseconds; it matters only with no network.
 - Still to come in M8's network work: `testnet.py`'s hostile mode (note 0043, section 2) and the
   sandbox's control capability surviving a network service restart.
+- CI on `d6790ec` failed once, on ARM64 UEFI's desktop boot: after the file picker was
+  cancelled, the runner clicked Notepad's taskbar button from a screen description taken before
+  the focus came back to Notepad, and so minimised it (the race `close_app` already waits out).
+  The runner now waits for the picker's window to go first.
