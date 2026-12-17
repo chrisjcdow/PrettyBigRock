@@ -621,10 +621,13 @@ impl Service {
         let Some(clock) = &self.clock else { return };
         let how = if a.step { "stepped" } else { "slewed" };
         match sys::clock_adjust(clock.raw(), a.offset_ns, a.step) {
+            // The sign is written separately: half a second back is -0 whole seconds, and
+            // integer -0 prints as "0".
             Ok(()) => granite::info!(
-                "net: the clock was {how} by {}.{:03} s.",
-                a.offset_ns / 1_000_000_000,
-                (a.offset_ns % 1_000_000_000).unsigned_abs() / 1_000_000
+                "net: the clock was {how} by {}{}.{:03} s.",
+                if a.offset_ns < 0 { "-" } else { "+" },
+                a.offset_ns.unsigned_abs() / 1_000_000_000,
+                a.offset_ns.unsigned_abs() % 1_000_000_000 / 1_000_000
             ),
             Err(e) => granite::warn!("net: the clock couldn't be {how}: {e}"),
         }
