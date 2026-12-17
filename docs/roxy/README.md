@@ -36,3 +36,6 @@ originals outside the repository.
   - `2026-12-12-m8-visit-1a-desktop.webp`: Chris's screenshot of a visit 1a start through UEFI
     (1024x768, the firmware's largest mode): the photo wallpaper, the Mars clocks (MTC and
     Jezero) beside the local time, 11:48 on 12 December, all as they should be.
+- **M8 visit 2, December 2026** (`m8-visit-2.md` is the visit sheet): the network stack on
+  PItato's `testnet.py`: DHCP, IPv6, ping, DNS, HTTP, and the clock stepped from NTP. Its logs
+  will go in `m8-visit-2-logs/`.

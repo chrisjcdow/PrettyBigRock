@@ -2087,3 +2087,18 @@ Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.netw
   sandboxed shell, over loopback, ending with `revoke shell network` and a lookup that fails.
   In it, `net` shows no IPv4 router or DNS servers: QEMU's `restrict=on` leaves those options out
   of its DHCP answer (the network service test still pings 10.0.2.2, which is on the link).
+
+17 December, night: stage 7 ends. CI passed on `f64f96c` on all four configurations, both boots.
+- Roxy visit 2's stick is built (`build/release/roxy-m8-visit2.zip`, `docs/roxy/m8-visit-2.md`),
+  and was first started in QEMU on the Roxy-like machine with `testnet.py --stream` as its
+  network: DHCP's 192.168.77.100, link-local and `fd77::` addresses, and the clock stepped by
+  +301.8 s against `--ntp-offset 300`. A second start of the same stick kept its stable
+  addresses (the saved secret); only the temporary one changed.
+- Two small fixes from reading those logs: the clock step's line lost its minus sign under a
+  second (`d58bc70`), and a card's addresses were logged twice for one change (`e6907f9`).
+- Seen, not fixed: with no NTP offset a start is stepped by about +1.3 s. The loader reads the
+  battery clock in whole seconds, a moment before the kernel's clock starts counting, so every
+  start begins a second or so behind until NTP corrects it. Reading the clock as its second
+  ticks over would make it a few milliseconds; it matters only with no network.
+- Still to come in M8's network work: `testnet.py`'s hostile mode (note 0043, section 2) and the
+  sandbox's control capability surviving a network service restart.
