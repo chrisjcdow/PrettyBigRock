@@ -211,7 +211,12 @@ fn all(
     step("the input service", seat.as_ref().map(|_| ()).map_err(Clone::clone))?;
     done.push("the input service");
     // The shell's last command shuts the storage service down; the test starts it again after.
+    // The network service is running for it, so that the shell's session gives it its grant
+    // of the network and the network commands typed there go through it; it is let go of
+    // afterwards, as before, for the memory.
+    sup.start(Kind::Network, "")?;
     let shell = crate::shelltest::run(&sup);
+    sup.retire(Kind::Network).map_err(|e| format!("stopping the network service: {e}"))?;
     if let Ok(summary) = &shell {
         granite::println!("Shell self-test passed: {summary}");
     }

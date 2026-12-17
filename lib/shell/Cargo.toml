@@ -21,6 +21,7 @@ pbr-tz = { path = "../tz" }
 # PrettyBigRock; on the host only its parts that are plain computation are.
 [target.'cfg(target_os = "prettybigrock")'.dependencies]
 pbr-files = { path = "../files" }
+pbr-socket = { path = "../socket" }
 
 [lints]
 workspace = true

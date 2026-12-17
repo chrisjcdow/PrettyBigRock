@@ -21,6 +21,8 @@
 //! - [`format`]: sizes, times, listings, tables and prompts;
 //! - [`clock`]: the wall clock in the user's time zone (`date`), `zones`, and uptime;
 //! - [`facts`]: what `mem`, `fetch`, `disk` and `check` print from system information;
+//! - [`network`]: what `net`, `ping`, `lookup` and `fetch URL` print, and `fetch`'s URLs and
+//!   HTTP;
 //! - [`console`]: the trait ([`Console`]) a terminal implements for the shell to talk to;
 //! - `program` (built only for PrettyBigRock): the shell itself, [`program::Shell`], which runs
 //!   its commands against the real services over any [`Console`]. The text shell
@@ -48,6 +50,7 @@ pub mod format;
 pub mod fs;
 pub mod help;
 pub mod layout;
+pub mod network;
 #[cfg(target_os = "prettybigrock")]
 pub mod program;
 pub mod reason;
@@ -58,5 +61,6 @@ pub use console::{Console, Gone};
 pub use files::FileShell;
 pub use fs::{Fs, Item, Space, Stat};
 pub use reason::{
-    Failure, Reason, SandboxOp, UsersOp, file_reason, sandbox_reason, sysinfo_reason, users_reason,
+    Failure, Reason, SandboxOp, UsersOp, file_reason, network_error, network_reason,
+    sandbox_reason, socket_error, sysinfo_reason, users_reason,
 };

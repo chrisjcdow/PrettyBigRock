@@ -1088,6 +1088,19 @@ const SHELL_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("grants sandboxed", &["/Home/Documents"], &["greeting.txt"]),
     ("stop sandboxed", &[], &[]),
     ("volumes", &["Home", "PICTURES", "FAT32"], &[]),
+    // The network, through the shell's own grant (`network internet` in its manifest, given by
+    // its session's sandbox manager; note 0038, section 5). Over loopback, so that every
+    // configuration answers alike, with a card or without.
+    ("net", &[], &["net:"]),
+    ("lookup localhost", &["127.0.0.1"], &["lookup:"]),
+    ("ping 127.0.0.1 2", &["Answer from 127.0.0.1", "2 sent, 2 answered"], &["ping:"]),
+    ("fetch http://127.0.0.1:1/", &["fetch: the other computer refused the connection"], &[]),
+    // The grant as the permissions viewer shows it, and taken back: the shell's next lookup
+    // fails (the sandbox manager revoked the capability it was given).
+    ("grants shell", &["network  internet  manifest"], &[]),
+    ("revoke shell network", &["Took the network back from shell."], &[]),
+    ("lookup localhost", &["lookup: the network service restarted, or this app's network was taken back"],
+        &["127.0.0.1"]),
     ("frobnicate", &["frobnicate: no such command"], &[]),
     // Keyboard layouts (note 0021, section 9). Each `echo` is typed with the keys in
     // `SHELL_KEYS`, which only type this on that layout. After `set layout gb` the guest

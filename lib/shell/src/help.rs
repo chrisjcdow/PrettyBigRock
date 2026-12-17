@@ -17,7 +17,10 @@ use alloc::string::String;
 pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "this list (also ?)"),
     ("about", "about PrettyBigRock (also ver)"),
-    ("fetch", "system summary and a picture of Table Mountain (also neofetch)"),
+    (
+        "fetch [URL]",
+        "system summary and a picture of Table Mountain (also neofetch); or a web page",
+    ),
     ("clear", "clear the screen (also cls)"),
     ("date [ZONE]", "show the date and time, here or in a zone such as Mars/Jezero (also time)"),
     ("zones [TEXT]", "list the time zones with TEXT in their name or note, as in zones africa"),
@@ -25,6 +28,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mem", "memory: installed and free"),
     ("echo TEXT...", "print text"),
     ("calc EXPR...", "work out a sum, as in calc (2+3)*4^2"),
+    ("net", "the network: cards, addresses, routes and DNS servers"),
+    ("ping HOST [COUNT]", "see whether a computer answers, and how quickly (4 times, or COUNT)"),
+    ("lookup NAME", "the addresses a name stands for, as in lookup example.com"),
     ("ls [-a] [PATH]", "list a folder (-a shows names starting with a dot; also dir)"),
     ("cd [PATH]", "go to a folder (/Home if no PATH)"),
     ("pwd", "show the current folder"),
@@ -56,7 +62,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("open APP", "start an app: notepad, files, calculator, paint, snake, about"),
     ("apps", "list the apps of this session"),
     ("grants APP", "show what an app can reach, and why"),
-    ("revoke APP PATH", "take PATH back from a running app"),
+    ("revoke APP PATH", "take PATH (or network) back from a running app"),
     ("stop APP", "stop an app"),
     ("fortune", "a little wisdom"),
     ("shutdown", "save everything, then it is safe to turn off the computer (administrators)"),
@@ -209,7 +215,7 @@ mod tests {
             "ls", "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm", "edit",
             "volumes", "df", "disk", "check", "format", "setup", "whoami", "settings", "set",
             "unset", "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop",
-            "fortune", "shutdown", "poweroff", "reboot",
+            "fortune", "shutdown", "poweroff", "reboot", "net", "ping", "lookup",
         ] {
             assert!(listed.contains(&name), "{name} is not in help");
         }

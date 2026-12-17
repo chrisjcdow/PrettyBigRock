@@ -12,7 +12,7 @@ use crate::fs::{Item, Space, Stat};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use pbr_interfaces::pbr_sandbox::{AppInfo, FileRights, Grant, GrantReason};
+use pbr_interfaces::pbr_sandbox::{AppInfo, FileRights, Grant, GrantReason, NetworkLevel};
 use pbr_interfaces::pbr_users::{Filesystem, User, UserKind, VolumeInfo, VolumeState};
 
 /// The most bytes `pbr.terminal`'s `read_line` accepts for a prompt.
@@ -251,13 +251,44 @@ pub fn grant(g: &Grant) -> String {
         (false, true) => "write",
         (false, false) => "none",
     };
-    let why = match g.reason {
+    format!("{}  {rights}  {}\n", g.path, reason_word(g.reason))
+}
+
+/// Why an app holds something, in one word.
+fn reason_word(r: GrantReason) -> &'static str {
+    match r {
         GrantReason::Manifest => "manifest",
         GrantReason::Rule => "rule",
         GrantReason::Chosen => "chosen",
         GrantReason::Trusted => "trusted",
+    }
+}
+
+/// The line `grants` ends with for an app granted the network (note 0038, section 5), as a
+/// file's line is laid out: `network  internet  manifest`, then the ports it may listen on and
+/// how many sockets it has open. Nothing for an app without it.
+pub fn network_grant(
+    level: NetworkLevel,
+    why: GrantReason,
+    listen: &[u16],
+    sockets: u32,
+) -> String {
+    let level = match level {
+        NetworkLevel::None => return String::new(),
+        NetworkLevel::Local => "local",
+        NetworkLevel::Internet => "internet",
     };
-    format!("{}  {rights}  {why}\n", g.path)
+    let mut out = format!("network  {level}  {}", reason_word(why));
+    if !listen.is_empty() {
+        let ports: Vec<String> = listen.iter().map(|p| format!("{p}")).collect();
+        out += &format!("  listens on {}", ports.join(", "));
+    }
+    out += &match sockets {
+        0 => String::from("  nothing open\n"),
+        1 => String::from("  1 socket open\n"),
+        n => format!("  {n} sockets open\n"),
+    };
+    out
 }
 
 /// The lines of `users`: name, kind (`admin` or `standard`) and display name, in columns.
@@ -507,6 +538,15 @@ mod tests {
         );
         assert_eq!(grant(&g("/", FileRights::READ, GrantReason::Rule)), "/  read  rule\n");
         assert_eq!(grant(&g("/x", rw, GrantReason::Trusted)), "/x  read write  trusted\n");
+        assert_eq!(network_grant(NetworkLevel::None, GrantReason::Manifest, &[80], 3), "");
+        assert_eq!(
+            network_grant(NetworkLevel::Internet, GrantReason::Manifest, &[], 0),
+            "network  internet  manifest  nothing open\n"
+        );
+        assert_eq!(
+            network_grant(NetworkLevel::Local, GrantReason::Rule, &[80, 8080], 1),
+            "network  local  rule  listens on 80, 8080  1 socket open\n"
+        );
     }
 
     #[test]

@@ -20,6 +20,10 @@
 //! crashes the input service. The console must take the seat again from the new one, and the
 //! users service must tell the new one the layout, or the line typed next comes out wrong.
 //!
+//! The network service is running (`selftest`), so the shell's session gives it its grant of
+//! the network (it asks for `network internet`): `net`, `lookup`, `ping` and `fetch` are typed
+//! too, over loopback, which tests a sandboxed app's grant from its manifest to its sockets.
+//!
 //! The last command is `shutdown`, which has the storage service save every volume:
 //! this half waits for that, then starts a new storage service for the tests that follow. The
 //! runner checks the disk afterwards (`tools/check_shell_after.py`).

@@ -18,7 +18,9 @@ use alloc::string::String;
 use core::fmt;
 use granite::interface::CallError;
 use pbr_interfaces::pbr_file::FileError;
+use pbr_interfaces::pbr_network::NetworkError;
 use pbr_interfaces::pbr_sandbox::SandboxError;
+use pbr_interfaces::pbr_socket::SocketError;
 use pbr_interfaces::pbr_sysinfo::SysinfoError;
 use pbr_interfaces::pbr_users::UsersError;
 
@@ -315,6 +317,56 @@ pub fn sysinfo_reason(e: &CallError<SysinfoError>) -> Reason {
         }
         other => call_reason(other),
     }
+}
+
+/// Why the network refused, in plain English (`pbr.network`, note 0038).
+pub fn network_error(e: NetworkError) -> Reason {
+    Reason::Text(String::from(match e {
+        NetworkError::NotAllowed => "this app isn't allowed to reach that",
+        NetworkError::NoNetwork => "there is no network yet (no address)",
+        NetworkError::NameNotFound => "no such name",
+        NetworkError::Refused => "the other computer refused the connection",
+        NetworkError::TimedOut => "no answer in time",
+        NetworkError::Unreachable => "there is no way to reach it",
+        NetworkError::Reset => "the other computer broke the connection off",
+        NetworkError::Gone => "the network service restarted, or this app's network was taken back",
+        NetworkError::PortInUse => "that port is in use",
+        NetworkError::TooMany => "the network has as much open as it allows",
+        NetworkError::BadArgument => "the network service called that malformed",
+        NetworkError::Unknown(n) => {
+            return Reason::Text(format!("the network service gave error {n}"));
+        }
+    }))
+}
+
+/// Why a `pbr.network` call failed. The capability itself failing means the grant was taken
+/// back (revoked, which leaves the app's copy dead), or the network service has gone.
+pub fn network_reason(e: &CallError<NetworkError>) -> Reason {
+    match e {
+        CallError::Service(e) => network_error(*e),
+        CallError::Call(
+            granite::Error::Revoked | granite::Error::BadHandle | granite::Error::PeerGone,
+        ) => network_error(NetworkError::Gone),
+        other => call_reason(other),
+    }
+}
+
+/// Why a connection (`pbr.socket`) failed, in plain English.
+pub fn socket_error(e: SocketError) -> Reason {
+    Reason::Text(String::from(match e {
+        SocketError::Gone => "the network service restarted, or this app's network was taken back",
+        SocketError::Reset => "the other computer broke the connection off",
+        SocketError::TimedOut => "nothing arrived in time",
+        SocketError::Unreachable => "there is no way to reach it",
+        SocketError::NotAllowed => "this app isn't allowed to reach that",
+        SocketError::Refused => "the other computer refused the connection",
+        SocketError::TooMany => "the network has as much open as it allows",
+        SocketError::None
+        | SocketError::WrongKind
+        | SocketError::TooBig
+        | SocketError::BadArgument => "the connection failed",
+        SocketError::Unknown(n) => return Reason::Text(format!("the connection gave error {n}")),
+    }))
 }
 
 /// A failure, with the path it was about: `<path>: <reason>`, ready to follow `<command>: `.

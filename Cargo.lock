@@ -747,6 +747,7 @@ dependencies = [
  "pbr-granite",
  "pbr-interfaces",
  "pbr-manifest",
+ "pbr-socket",
  "pbr-tz",
 ]
 

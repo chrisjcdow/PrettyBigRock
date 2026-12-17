@@ -14,14 +14,16 @@
 //! tree, and it is given the session's sandbox manager and users service, so it can launch apps,
 //! show what they hold and take it back. It has no powers beyond its session's: whatever its
 //! file tree holds is all it can reach. With `sysinfo` in its manifest it is also given
-//! `pbr.sysinfo`, which answers `mem`, `fetch` and `disk` (and `about`'s version).
+//! `pbr.sysinfo`, which answers `mem`, `fetch`, `disk` and `net` (and `about`'s version). With
+//! `network` in its manifest it is given its grant of the network, `pbr.network`, for `ping`,
+//! `lookup` and `fetch URL` (note 0038, sections 5 and 10).
 //!
 //! What it is started with (a *start-up role* is a number a launcher gives each capability it
 //! hands to a new program, so the program can find it; note 0009):
 //! - its file tree: the session's tree (`pbr_files::Files::from_start`);
 //! - role 1000, `pbr.sandbox` (with this app's own badge: a number the service stamps on a
 //!   capability to know who is calling, note 0008); role 1001, `pbr.users`; role 1005,
-//!   `pbr.sysinfo`.
+//!   `pbr.sysinfo`; role 1006, `pbr.network`.
 //!
 //! A service the program wasn't given is `None`, and a command that needs it says so. Calls to
 //! the services have a time limit, so nothing waits for ever.
@@ -29,18 +31,22 @@
 use crate::command::AppRef;
 use crate::console::{Console, Gone};
 use crate::format::{self, MAX_WRITE};
+use crate::network::{self as net, Head, Url};
 use crate::{
     Command, Failure, FileShell, Fs, Item, Reason, SandboxOp, Space, Stat, UsersOp, apps, clock,
-    facts, file_reason, help, parse_line, sandbox_reason, sysinfo_reason, users_reason,
+    facts, file_reason, help, network_error, network_reason, parse_line, sandbox_reason,
+    socket_error, sysinfo_reason, users_reason,
 };
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::net::IpAddr;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
 use granite::time;
 use pbr_files::{Error as FilesError, FileError, Files, READ, READ_WRITE};
 use pbr_interfaces::pbr_file as file;
+use pbr_interfaces::pbr_network::{self as network, NetworkError};
 use pbr_interfaces::pbr_sandbox as sandbox;
 use pbr_interfaces::pbr_sysinfo as sysinfo;
 use pbr_interfaces::pbr_users::{self as users, User, UserKind};
@@ -51,12 +57,23 @@ use pbr_interfaces::pbr_users::{self as users, User, UserKind};
 const ROLE_SANDBOX: u32 = 1000;
 const ROLE_USERS: u32 = 1001;
 const ROLE_SYSINFO: u32 = 1005;
+/// The start-up role of the app's grant of the network, for apps whose manifest asks for it.
+const ROLE_NETWORK: u32 = 1006;
 
 /// How long a call to the users service or the sandbox manager may take before the shell gives
 /// up on it. (Checking a volume is one of them.)
 const SERVICE_TIMEOUT_MS: u64 = 60_000;
 /// And for `pbr.sysinfo`, which only reports what the system already knows.
 const SYSINFO_TIMEOUT_MS: u64 = 5_000;
+/// The longest a call to `pbr.network` may take: a lookup asks DNS servers in turn.
+const NETWORK_TIMEOUT_MS: u64 = 30_000;
+/// How long `ping` waits for each answer, and how long it leaves between requests.
+const PING_WAIT_MS: u32 = 1_000;
+/// How long `fetch` may take to connect, and may wait for the next part of the page.
+const FETCH_CONNECT_MS: u32 = 10_000;
+const FETCH_IDLE_MS: u64 = 30_000;
+/// The most a response's head (its status and headers) may be.
+const MAX_HEAD: usize = 16 * 1024;
 
 // ---- The file tree, as the library's `Fs` ----
 
@@ -144,6 +161,20 @@ impl Fs for Disk {
     }
 }
 
+/// Why a connection failed, in plain English.
+fn connection_reason(e: pbr_socket::Error) -> Reason {
+    match e {
+        pbr_socket::Error::Network(e) => network_error(e),
+        pbr_socket::Error::Socket(e) => socket_error(e),
+        pbr_socket::Error::Call(e) => Reason::from(e),
+        pbr_socket::Error::Broken => {
+            Reason::text("the network service broke the connection's rings")
+        }
+        pbr_socket::Error::TimedOut => Reason::text("nothing arrived in time"),
+        pbr_socket::Error::BadSize => Reason::text("the connection's rings are the wrong size"),
+    }
+}
+
 /// Opens `path` to give to an app: with read and write if the shell has both, with read if
 /// that is all it has. Choosing a file is granting it (note 0017, section 6), and a grant can
 /// never be more than the shell holds.
@@ -170,6 +201,7 @@ pub struct Shell<C: Console> {
     users: Option<users::Client>,
     sandbox: Option<sandbox::Client>,
     sysinfo: Option<sysinfo::Client>,
+    network: Option<network::Client>,
 }
 
 impl<C: Console> Shell<C> {
@@ -180,6 +212,7 @@ impl<C: Console> Shell<C> {
         let mut users = start.take(ROLE_USERS).map(|h| users::Client::new(Endpoint(h)));
         let mut sandbox = start.take(ROLE_SANDBOX).map(|h| sandbox::Client::new(Endpoint(h)));
         let mut sysinfo = start.take(ROLE_SYSINFO).map(|h| sysinfo::Client::new(Endpoint(h)));
+        let mut network = start.take(ROLE_NETWORK).map(|h| network::Client::new(Endpoint(h)));
         // Nothing the shell asks of these may wait for ever.
         if let Some(c) = &mut users {
             c.set_timeout_ms(SERVICE_TIMEOUT_MS);
@@ -189,6 +222,9 @@ impl<C: Console> Shell<C> {
         }
         if let Some(c) = &mut sysinfo {
             c.set_timeout_ms(SYSINFO_TIMEOUT_MS);
+        }
+        if let Some(c) = &mut network {
+            c.set_timeout_ms(NETWORK_TIMEOUT_MS);
         }
         let user = match users.as_ref().map(users::Client::whoami) {
             Some(Ok(u)) => u.name,
@@ -208,6 +244,7 @@ impl<C: Console> Shell<C> {
             users,
             sandbox,
             sysinfo,
+            network,
         }
     }
 
@@ -274,6 +311,10 @@ impl<C: Console> Shell<C> {
             .ok_or_else(|| Reason::text("this shell was not given the system information service"))
     }
 
+    fn network_grant(&self) -> Result<&network::Client, Reason> {
+        self.network.as_ref().ok_or_else(|| Reason::text("this app was not given the network"))
+    }
+
     fn execute(&mut self, command: Command) -> Result<(), Gone> {
         let name = command.name();
         match command {
@@ -292,7 +333,14 @@ impl<C: Console> Shell<C> {
             Command::Tz => self.say(clock::TZ_GONE),
             Command::Uptime => self.say(&clock::uptime_line(time::now() / 1_000_000_000)),
             Command::Mem => self.show_plain(name, self.mem()),
-            Command::Fetch => self.say(&self.fetch()),
+            Command::Fetch(None) => self.say(&self.fetch()),
+            Command::Fetch(Some(url)) => {
+                let outcome = self.fetch_url(&url);
+                self.show_plain(name, outcome)
+            }
+            Command::Net => self.show_plain(name, self.net()),
+            Command::Ping { host, count } => self.ping(&host, count),
+            Command::Lookup(host) => self.show_plain(name, self.lookup(&host)),
             Command::Calc(expr) => self.show_plain(name, facts::calc(&expr).map_err(Reason::text)),
             Command::Disk => self.show_plain(name, self.disks()),
             Command::Check { volume, fix } => self.check(volume, fix),
@@ -427,6 +475,137 @@ impl<C: Console> Shell<C> {
             uptime: time::now() / 1_000_000_000,
             disk: volumes.as_deref().and_then(facts::system_volume),
         })
+    }
+
+    // ---- The network (pbr.sysinfo's `network`, and this app's grant, pbr.network) ----
+
+    /// `net`.
+    fn net(&self) -> Result<String, Reason> {
+        let n = self.sysinfo_service()?.network().map_err(|e| sysinfo_reason(&e))?;
+        Ok(net::net(&n.cards, &n.addresses, &n.routes, &n.dns))
+    }
+
+    /// `lookup NAME`.
+    fn lookup(&self, name: &str) -> Result<String, Reason> {
+        let found = self.network_grant()?.resolve(name).map_err(|e| network_reason(&e))?;
+        let found: Vec<IpAddr> = found.iter().map(|a| net::ip(a.v6, a.bytes)).collect();
+        Ok(net::lookup(name, &found))
+    }
+
+    /// The address `host` means: itself, if it is one; otherwise the first its name has.
+    fn address_of(&self, host: &str) -> Result<IpAddr, Reason> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(ip);
+        }
+        let found = self.network_grant()?.resolve(host).map_err(|e| network_reason(&e))?;
+        found
+            .first()
+            .map(|a| net::ip(a.v6, a.bytes))
+            .ok_or(Reason::text("that name has no addresses"))
+    }
+
+    /// `ping HOST [COUNT]`: a line for each answer as it comes, a request a second, then how
+    /// it went. It stops early if the network refuses outright (rather than not answering).
+    fn ping(&self, host: &str, count: u32) -> Result<(), Gone> {
+        let to = match self.address_of(host) {
+            Ok(a) => a,
+            Err(reason) => return self.say(&format!("ping: {host}: {reason}\n")),
+        };
+        if to.to_string() != host {
+            self.say(&format!("{host} is {to}.\n"))?;
+        }
+        let Ok(grant) = self.network_grant() else { return Ok(()) };
+        let (v6, bytes) = net::bytes(to);
+        let address = network::Address { v6, bytes, scope: 0 };
+        let mut times = Vec::new();
+        let mut sent = 0;
+        for i in 0..count {
+            let started = time::now();
+            sent += 1;
+            match grant.ping(&address, PING_WAIT_MS) {
+                Ok(ns) => {
+                    times.push(ns);
+                    self.say(&net::ping_line(to, Ok(ns)))?;
+                }
+                Err(granite::interface::CallError::Service(
+                    e @ (NetworkError::TimedOut | NetworkError::Unreachable),
+                )) => {
+                    let why = network_error(e).to_string();
+                    self.say(&net::ping_line(to, Err(&why)))?;
+                }
+                Err(e) => {
+                    self.say(&format!("ping: {host}: {}\n", network_reason(&e)))?;
+                    break;
+                }
+            }
+            // A request a second, counting from when the last was sent.
+            if i + 1 < count {
+                let next = started + u64::from(PING_WAIT_MS) * 1_000_000;
+                if let Some(wait) = next.checked_sub(time::now()) {
+                    time::sleep_ms(wait / 1_000_000);
+                }
+            }
+        }
+        self.say(&net::ping_summary(sent, &times))
+    }
+
+    /// `fetch URL`: an HTTP/1.0 request over a plain TCP connection (note 0038, section 10),
+    /// and what came back.
+    fn fetch_url(&self, typed: &str) -> Result<String, Reason> {
+        let url = Url::parse(typed).map_err(Reason::text)?;
+        let grant = self.network_grant()?;
+        let (mut connection, remote) =
+            pbr_socket::Connection::connect(grant, &url.host, url.port, FETCH_CONNECT_MS)
+                .map_err(connection_reason)?;
+        let _ = self.say(&format!(
+            "Connected to {} port {}.\n",
+            net::ip(remote.v6, remote.bytes),
+            url.port
+        ));
+        let started = time::now();
+        let deadline = || time::after_ms(FETCH_IDLE_MS);
+        connection
+            .write_all(net::request(&url).as_bytes(), deadline())
+            .map_err(connection_reason)?;
+        // (The connection isn't half-closed after the request, though nothing more is sent:
+        // some servers take that as the client giving up. HTTP/1.0 and `Connection: close` have
+        // the server end it once it has answered.)
+        // The head is kept until its blank line has come; of the body, only what `fetched` may
+        // show is kept, and the rest is counted.
+        let mut head_bytes = Vec::new();
+        let mut head: Option<Head> = None;
+        let mut body = Vec::new();
+        let mut total: u64 = 0;
+        let mut buf = alloc::vec![0u8; 16 * 1024];
+        loop {
+            let n = connection.read(&mut buf, deadline()).map_err(connection_reason)?;
+            if n == 0 {
+                break;
+            }
+            let mut piece = &buf[..n];
+            if head.is_none() {
+                head_bytes.extend_from_slice(piece);
+                match Head::parse(&head_bytes).map_err(Reason::text)? {
+                    Some(h) => {
+                        let rest = head_bytes.split_off(h.len);
+                        total += rest.len() as u64;
+                        body.extend_from_slice(&rest[..rest.len().min(net::SHOW_BODY + 1)]);
+                        head = Some(h);
+                    }
+                    None if head_bytes.len() > MAX_HEAD => {
+                        return Err(Reason::text("the response's head is too long"));
+                    }
+                    None => {}
+                }
+                continue;
+            }
+            total += piece.len() as u64;
+            let room = (net::SHOW_BODY + 1).saturating_sub(body.len());
+            piece = &piece[..piece.len().min(room)];
+            body.extend_from_slice(piece);
+        }
+        let head = head.ok_or(Reason::text("the server ended the connection without answering"))?;
+        Ok(net::fetched(&head, &body, total, time::now() - started))
     }
 
     /// `check [VOLUME] [fix]`: says what it is about to do first, because checking the system
@@ -621,14 +800,30 @@ impl<C: Console> Shell<C> {
             }
             // 0 means that was all. A `next` that doesn't move forward would loop for ever.
             if page.next == 0 || page.next <= from {
-                return Ok(out);
+                break;
             }
             from = page.next;
         }
+        // And the network, if it has it.
+        let n = sandbox.network(id).map_err(|e| sandbox_reason(SandboxOp::Grants, &e))?;
+        out.push_str(&format::network_grant(n.level, n.reason, &n.listen, n.sockets));
+        Ok(out)
     }
 
     /// `revoke APP PATH`: takes the path (and everything the app opened through it) back.
+    /// `revoke APP network` takes its network back, closing everything it has open. (A file
+    /// called `network` is `./network`.)
     fn revoke(&self, app: &AppRef, typed: &str) -> Result<String, Failure> {
+        if typed == "network" {
+            let go = || -> Result<(), Reason> {
+                let id = self.app_id(SandboxOp::Revoke, app)?;
+                self.sandbox_service()?
+                    .revoke(id, "network")
+                    .map_err(|e| sandbox_reason(SandboxOp::Revoke, &e))
+            };
+            go().map_err(|r| Failure::new(typed, r))?;
+            return Ok(format!("Took the network back from {app}.\n"));
+        }
         let path = self.files.absolute(typed)?;
         let go = || -> Result<(), Reason> {
             let path = apps::sandbox_path(path.clone())?;

@@ -19,6 +19,7 @@
 //!   would only refuse an over-long one as "malformed", which tells the user nothing.
 
 use crate::help;
+use crate::network::{MAX_HOST, MAX_PING_COUNT, MAX_URL, PING_COUNT};
 use crate::words::{self, WordsError};
 use alloc::format;
 use alloc::string::String;
@@ -212,8 +213,20 @@ pub enum Command {
     Uptime,
     /// `mem`
     Mem,
-    /// `fetch` (and `neofetch`)
-    Fetch,
+    /// `fetch` (and `neofetch`): the system summary; `fetch URL`: that page (note 0038,
+    /// section 10).
+    Fetch(Option<String>),
+    /// `net`: the network's cards, addresses, routes and DNS servers.
+    Net,
+    /// `ping HOST [COUNT]`
+    Ping {
+        /// A name or an address, as typed.
+        host: String,
+        /// How many echo requests to send.
+        count: u32,
+    },
+    /// `lookup NAME`: a name's addresses.
+    Lookup(String),
     /// `calc EXPR…`: the words joined by single spaces.
     Calc(String),
     /// `edit [FILE]`: Notepad, with the file if there is one, as typed.
@@ -276,7 +289,10 @@ impl Command {
             Command::Tz => "tz",
             Command::Uptime => "uptime",
             Command::Mem => "mem",
-            Command::Fetch => "fetch",
+            Command::Fetch(_) => "fetch",
+            Command::Net => "net",
+            Command::Ping { .. } => "ping",
+            Command::Lookup(_) => "lookup",
             Command::Calc(_) => "calc",
             Command::Edit(_) => "edit",
             Command::Open(_) => "open",
@@ -302,6 +318,13 @@ pub enum Problem {
         what: &'static str,
         /// What was typed.
         text: String,
+    },
+    /// A number outside what the command takes (which starts at 1).
+    OutOfRange {
+        /// What the number is (`COUNT`).
+        what: &'static str,
+        /// The largest allowed.
+        max: u32,
     },
     /// Longer than a service accepts.
     TooLong {
@@ -350,6 +373,9 @@ impl fmt::Display for ParseError {
                     }
                     Problem::NotANumber { what, text } => {
                         write!(f, "{what} must be a number, not \"{}\"", shorten(text))?;
+                    }
+                    Problem::OutOfRange { what, max } => {
+                        write!(f, "{what} must be from 1 to {max}")?;
                     }
                     Problem::TooLong { what, max } => {
                         write!(f, "{what} is too long ({max} bytes at most)")?;
@@ -427,7 +453,33 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
         "potato" => no_arguments("potato", args, Command::Potato)?,
         "uptime" => no_arguments("uptime", args, Command::Uptime)?,
         "mem" => no_arguments("mem", args, Command::Mem)?,
-        "fetch" => no_arguments("fetch", args, Command::Fetch)?,
+        "fetch" => {
+            let operands: Vec<&str> = args.iter().map(String::as_str).collect();
+            let url = at_most_one("fetch", &operands)?;
+            Command::Fetch(url.map(|u| limited("fetch", "URL", u, MAX_URL)).transpose()?)
+        }
+        "net" => no_arguments("net", args, Command::Net)?,
+        "lookup" => {
+            let operands: Vec<&str> = args.iter().map(String::as_str).collect();
+            let [name] = fixed("lookup", &operands, ["NAME"])?;
+            Command::Lookup(limited("lookup", "NAME", name, MAX_HOST)?)
+        }
+        "ping" => {
+            let operands: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (host, count) = match operands.as_slice() {
+                [] => return Err(bad("ping", Problem::Missing("HOST"))),
+                [host] => (*host, PING_COUNT),
+                [host, count] => (*host, number("ping", "COUNT", count)?),
+                [_, _, extra, ..] => return Err(bad("ping", Problem::Extra((*extra).into()))),
+            };
+            if !(1..=MAX_PING_COUNT).contains(&count) {
+                return Err(bad(
+                    "ping",
+                    Problem::OutOfRange { what: "COUNT", max: MAX_PING_COUNT },
+                ));
+            }
+            Command::Ping { host: limited("ping", "HOST", host, MAX_HOST)?, count }
+        }
         "disk" => no_arguments("disk", args, Command::Disk)?,
         "fortune" => no_arguments("fortune", args, Command::Fortune)?,
         // `tz` took hours; it is gone, and whatever follows it, it says what to use now.
@@ -1024,13 +1076,31 @@ mod tests {
         assert_eq!(ok("time"), Command::Date(None));
         assert_eq!(ok("uptime"), Command::Uptime);
         assert_eq!(ok("mem"), Command::Mem);
-        assert_eq!(ok("fetch"), Command::Fetch);
+        assert_eq!(ok("fetch"), Command::Fetch(None));
         assert_eq!(ok("disk"), Command::Disk);
         assert_eq!(ok("fortune"), Command::Fortune);
-        for no_args in ["uptime", "mem", "fetch", "disk", "fortune"] {
+        for no_args in ["uptime", "mem", "disk", "fortune", "net"] {
             assert!(err(&format!("{no_args} x")).contains("too many arguments"), "{no_args}");
             assert!(err(&format!("{no_args} -x")).contains("unknown option -x"), "{no_args}");
         }
+    }
+
+    #[test]
+    fn the_network_commands() {
+        assert_eq!(ok("net"), Command::Net);
+        assert_eq!(ok("fetch example.com"), Command::Fetch(Some(s("example.com"))));
+        assert!(err("fetch a b").contains("too many arguments"));
+        assert!(err(&format!("fetch {}", "a".repeat(MAX_URL + 1))).contains("URL is too long"));
+        assert_eq!(ok("lookup localhost"), Command::Lookup(s("localhost")));
+        assert!(err("lookup").contains("NAME is missing"));
+        assert!(err(&format!("lookup {}", "a".repeat(254))).contains("NAME is too long"));
+        assert_eq!(ok("ping 10.0.2.2"), Command::Ping { host: s("10.0.2.2"), count: 4 });
+        assert_eq!(ok("ping ::1 1"), Command::Ping { host: s("::1"), count: 1 });
+        assert_eq!(err("ping"), "ping: HOST is missing. Usage: ping HOST [COUNT]");
+        assert_eq!(err("ping a 0"), "ping: COUNT must be from 1 to 100. Usage: ping HOST [COUNT]");
+        assert!(err("ping a 101").contains("from 1 to 100"));
+        assert!(err("ping a x").contains("COUNT must be a number"));
+        assert!(err("ping a 1 b").contains("too many arguments"));
     }
 
     #[test]
@@ -1115,7 +1185,7 @@ mod tests {
         for (other, line, command) in [
             ("?", "?", Command::Help),
             ("ver", "ver", Command::About),
-            ("neofetch", "neofetch", Command::Fetch),
+            ("neofetch", "neofetch", Command::Fetch(None)),
             ("cls", "cls", Command::Clear),
             ("time", "time", Command::Date(None)),
             ("dir", "dir", Command::Ls { all: false, path: None }),
