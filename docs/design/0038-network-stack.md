@@ -71,7 +71,7 @@ is kept small.
 The root program starts the network service after the device manager, and supervises it (note
 0018): if it crashes it is started again, the cards are opened again, the addresses are obtained
 again, and apps' sockets answer `Gone` (their connections are lost, as when a cable is pulled;
-apps reconnect).
+apps ask the sandbox manager for the network again and reconnect: Changes, 18 December).
 
 ### 2. The protocols and their RFCs
 
@@ -300,6 +300,30 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 18 December 2026 (stage 7, Chris chose this): **after the network service restarts, apps ask
+  for the network again.** Section 1 says apps reconnect, but an app's `pbr.network` capability
+  dies with the service that served it, and so does the sandbox manager's
+  `pbr.network.control`, so nothing could. Now:
+  - An app granted the network also gets, at start-up role 1007, a `pbr.sandbox` capability of
+    a kind of its own, badged with the app's number, that may make one call: `network_again`
+    (`@16`), which answers a fresh `pbr.network` capability for the app's grant. If the grant
+    the sandbox manager keeps is still alive, the answer is another copy of it; if it died with
+    the service, a new grant is made at the same level and ports. A grant taken back with
+    `revoke APP network` stays taken back (`NotAllowed`), and with no network service running
+    the answer is `NotRunning`, a new `SandboxError`. `lib/socket`'s `Network` holds both
+    capabilities and asks again by itself, once, when a call fails because the service has gone.
+  - The sandbox manager gets, at start-up role 1011, a `pbr.users` capability of a kind of its
+    own that may only call `network_control` (`@17`), which looks the network service up afresh
+    (the supervisor's `lookup` is the only way to find a service, and is answered only to the
+    users service), gives it the machine's secret, and answers it. The sandbox manager watches
+    the service's endpoint (a receiver watch, note 0019) and, when the service goes, asks at
+    once and then after 0.25, 0.5, 1, 2, 4 and every 8 seconds until it has a new one: the
+    supervisor has no way to say when a service is back, so this is the one place that waits by
+    asking. Each answer hands over the secret, so a restarted service has it within seconds,
+    whether or not an app wants the network.
+  - The shell self-test crashes the network service once the shell is running: the shell's
+    grant is then from a service that has gone, and its `net`, `lookup`, `ping` and `fetch`
+    must still answer.
 - 17 December 2026 (stage 7, the shell's commands and the permissions viewer): what each needed.
   - **`net`** reads `pbr.sysinfo`'s new `network` call (the cards, the machine's addresses and
     routes, the DNS servers), which the users service answers from a new
