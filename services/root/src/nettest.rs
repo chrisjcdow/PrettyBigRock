@@ -5,9 +5,14 @@
 //! stack exists: the self-test plays the network service itself, opening `pbr.net` and moving
 //! raw Ethernet frames through the packet area with `pbr-netdev`.
 //!
-//! It asks QEMU's built-in router "who has 10.0.2.2?" with an **ARP** request (Ethernet's way of
-//! finding the hardware address that goes with an IPv4 address: a broadcast question, and an
-//! answer from the machine that has it) and checks the answer. Then it behaves as a hostile
+//! It asks for the network's router and checks that it answers. The network is one of three
+//! (note 0043, section 3): QEMU's built-in router (slirp, at 10.0.2.2), the test network
+//! (`tools/testnet.py`, at 192.168.77.1), or the test network with IPv6 alone. So each time it
+//! asks all three ways: "who has 10.0.2.2?" and "who has 192.168.77.1?" with **ARP** requests
+//! (Ethernet's way of finding the hardware address that goes with an IPv4 address: a broadcast
+//! question, and an answer from the machine that has it), and an IPv6 **router solicitation**
+//! (neighbour discovery's "is there a router here?", RFC 4861), which a router answers with an
+//! advertisement. Any one answer will do. Then it behaves as a hostile
 //! service would, lending slots that don't exist and frames too long, which the driver must
 //! refuse while carrying on; opens the card again, as a restarted service would; and crashes
 //! the driver four ways, opening it again after each, and asks again each time.
@@ -31,9 +36,16 @@ use pbr_interfaces::pbr_driver_debug::CrashKind;
 use pbr_interfaces::pbr_net::{self as net, NetInfo};
 use pbr_netdev::{Client, HEADROOM, MAX_AREA, MAX_SLOT_SIZE, MIN_AREA, Ring};
 
-/// QEMU's user-mode network (slirp): the router's address and the one it gives the guest.
+/// QEMU's user-mode network (slirp): the router's address and the one it gives the guest (and
+/// which the questions come from).
 const ROUTER: [u8; 4] = [10, 0, 2, 2];
 const GUEST: [u8; 4] = [10, 0, 2, 15];
+/// The test network's router (`tools/testnet.py`).
+const TEST_ROUTER: [u8; 4] = [192, 168, 77, 1];
+/// All routers on the link, IPv6's multicast address for them (RFC 4291, 2.7.1), and its
+/// Ethernet address (RFC 2464, 7: 33:33 and the address's last four bytes).
+const ALL_ROUTERS: [u8; 16] = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+const ALL_ROUTERS_MAC: [u8; 6] = [0x33, 0x33, 0, 0, 0, 2];
 /// How long to wait for an answer, and how often to ask again meanwhile.
 const ANSWER_MS: u64 = 5000;
 const ASK_EVERY_MS: u64 = 500;
@@ -93,7 +105,7 @@ pub fn run(d: &Devmgr) -> Result<String, String> {
         ));
     }
     let slots = o.client.layout().slot_count() as u16;
-    arp(&mut o, &about)?;
+    let how = arp(&mut o, &about)?;
     let counts = card(&ep)?.counters().map_err(|e| format!("counters: {e}"))?;
     if counts.sent == 0 || counts.received == 0 {
         return Err(format!("the counters say {counts:?} after a question and its answer"));
@@ -134,7 +146,7 @@ pub fn run(d: &Devmgr) -> Result<String, String> {
         let mut o = open(&ep)?;
         arp(&mut o, &about).map_err(|e| format!("after a crash ({kind:?}): {e}"))?;
     }
-    Ok(format!("{model}, an ARP question answered, refusals, and four crashes"))
+    Ok(format!("{model}, a router answered ({how}), refusals, and four crashes"))
 }
 
 /// Opens the driver again after a crash, waiting while it starts (a caller handed the old
@@ -202,8 +214,8 @@ fn hostile_send(o: &Open, slot: u16, len: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// An ARP request from us (10.0.2.15) for the router, padded to Ethernet's shortest frame.
-fn arp_request(me: [u8; 6]) -> [u8; 60] {
+/// An ARP request from us (10.0.2.15) for `router`, padded to Ethernet's shortest frame.
+fn arp_request(me: [u8; 6], router: [u8; 4]) -> [u8; 60] {
     let mut f = [0u8; 60];
     f[0..6].copy_from_slice(&[0xff; 6]); // to everyone
     f[6..12].copy_from_slice(&me);
@@ -212,26 +224,94 @@ fn arp_request(me: [u8; 6]) -> [u8; 60] {
     f[14..22].copy_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1]);
     f[22..28].copy_from_slice(&me);
     f[28..32].copy_from_slice(&GUEST);
-    f[38..42].copy_from_slice(&ROUTER);
+    f[38..42].copy_from_slice(&router);
     f
 }
 
-/// Whether `f` is the router's answer to us: to our address, ARP, a reply, from 10.0.2.2 to
-/// 10.0.2.15.
-fn is_answer(f: &[u8], me: [u8; 6]) -> bool {
-    f.len() >= 42
-        && f[0..6] == me
-        && f[12..14] == [0x08, 0x06]
-        && f[14..22] == [0, 1, 8, 0, 6, 4, 0, 2]
-        && f[28..32] == ROUTER
-        && f[32..38] == me
-        && f[38..42] == GUEST
+/// Our IPv6 link-local address, made from the card's hardware address (RFC 4291, appendix A):
+/// fe80::, then the address with ff:fe in its middle and the "universal" bit flipped.
+fn link_local(me: [u8; 6]) -> [u8; 16] {
+    let mut a = [0u8; 16];
+    a[0] = 0xfe;
+    a[1] = 0x80;
+    a[8..16].copy_from_slice(&[me[0] ^ 2, me[1], me[2], 0xff, 0xfe, me[3], me[4], me[5]]);
+    a
 }
 
-/// Asks who has 10.0.2.2 until the answer comes, at most [`ANSWER_MS`].
-fn arp(o: &mut Open, about: &NetInfo) -> Result<(), String> {
+/// The Internet checksum (RFC 1071): the ones' complement of the ones' complement sum of the
+/// data as 16-bit words.
+fn checksum(parts: &[&[u8]]) -> u16 {
+    let mut sum: u32 = 0;
+    for p in parts {
+        for w in p.chunks(2) {
+            sum += u32::from(u16::from_be_bytes([w[0], *w.get(1).unwrap_or(&0)]));
+        }
+    }
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// A router solicitation from our link-local address, with our hardware address in it (the
+/// "source link-layer address" option), so the router answers us directly rather than to every
+/// machine on the link (RFC 4861, 6.3.7 and 4.1). Neighbour discovery's messages are sent with
+/// a hop limit of 255, which is how the other end knows they came from the link itself.
+fn router_solicitation(me: [u8; 6]) -> [u8; 70] {
+    let src = link_local(me);
+    let mut icmp = [0u8; 16];
+    icmp[0] = 133; // router solicitation; code, checksum and 4 reserved bytes are 0
+    icmp[8] = 1; // the source link-layer address option, 1 unit of 8 bytes
+    icmp[9] = 1;
+    icmp[10..16].copy_from_slice(&me);
+    // The checksum covers a "pseudo-header" too: the addresses, the length and the protocol.
+    let pseudo_len = (icmp.len() as u32).to_be_bytes();
+    let c = checksum(&[&src, &ALL_ROUTERS, &pseudo_len, &[0, 0, 0, 58], &icmp]);
+    icmp[2..4].copy_from_slice(&c.to_be_bytes());
+    let mut f = [0u8; 70];
+    f[0..6].copy_from_slice(&ALL_ROUTERS_MAC);
+    f[6..12].copy_from_slice(&me);
+    f[12..14].copy_from_slice(&0x86ddu16.to_be_bytes()); // IPv6
+    f[14] = 0x60; // version 6
+    f[18..20].copy_from_slice(&(icmp.len() as u16).to_be_bytes());
+    f[20] = 58; // ICMPv6
+    f[21] = 255;
+    f[22..38].copy_from_slice(&src);
+    f[38..54].copy_from_slice(&ALL_ROUTERS);
+    f[54..70].copy_from_slice(&icmp);
+    f
+}
+
+/// Whether `f` is a router's answer to us, and which kind: to our address, an ARP reply from
+/// either router to 10.0.2.15, or an IPv6 router advertisement.
+fn answer(f: &[u8], me: [u8; 6]) -> Option<&'static str> {
+    if f.len() < 42 || f[0..6] != me {
+        return None;
+    }
+    let arp = f[12..14] == [0x08, 0x06]
+        && f[14..22] == [0, 1, 8, 0, 6, 4, 0, 2]
+        && (f[28..32] == ROUTER || f[28..32] == TEST_ROUTER)
+        && f[32..38] == me
+        && f[38..42] == GUEST;
+    // IPv6, ICMPv6 (next header 58), hop limit 255, type 134: a router advertisement.
+    let advert =
+        f.len() >= 58 && f[12..14] == [0x86, 0xdd] && f[20] == 58 && f[21] == 255 && f[54] == 134;
+    if arp {
+        Some("ARP")
+    } else if advert {
+        Some("a router solicitation")
+    } else {
+        None
+    }
+}
+
+/// Asks for the router, all three ways, until one answers, at most [`ANSWER_MS`]. Answers how
+/// it was found.
+fn arp(o: &mut Open, about: &NetInfo) -> Result<&'static str, String> {
     let me = about.address;
-    let question = arp_request(me);
+    let slirp = arp_request(me, ROUTER);
+    let test = arp_request(me, TEST_ROUTER);
+    let solicit = router_solicitation(me);
     let mut buf = alloc::vec![0u8; o.client.layout().max_frame()];
     let end = time::after_ms(ANSWER_MS);
     let mut next_ask = 0;
@@ -239,15 +319,17 @@ fn arp(o: &mut Open, about: &NetInfo) -> Result<(), String> {
     loop {
         if time::now() >= next_ask {
             o.client.collect_sent().map_err(|e| format!("slots sent: {e:?}"))?;
-            o.client.send(&question).map_err(|e| format!("sending: {e:?}"))?;
+            for question in [&slirp[..], &test[..], &solicit[..]] {
+                o.client.send(question).map_err(|e| format!("sending: {e:?}"))?;
+            }
             o.ring()?;
             next_ask = time::after_ms(ASK_EVERY_MS);
         }
         while let Some(f) = o.client.receive(&mut buf).map_err(|e| format!("receiving: {e:?}"))? {
             seen += 1;
-            if is_answer(&buf[..f.len], me) {
+            if let Some(how) = answer(&buf[..f.len], me) {
                 o.ring()?;
-                return Ok(());
+                return Ok(how);
             }
         }
         o.ring()?;
