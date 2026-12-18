@@ -10,6 +10,7 @@
 //! one the certificate names. Then it knows the key it is talking to is really that site's.
 //!
 //! - [`der`]: the strict reading of DER, the encoding certificates are written in.
+//! - [`cert`]: a certificate, read into its parts.
 //!
 //! `#![no_std]`: like `lib/crypto`, this uses only Rust's `core` and `alloc`, so programs and
 //! the host can both use it.
@@ -20,4 +21,8 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod cert;
 pub mod der;
+
+#[cfg(test)]
+mod tests;
