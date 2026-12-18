@@ -57,8 +57,11 @@ use pbr_interfaces::pbr_users::{self as users, User, UserKind};
 const ROLE_SANDBOX: u32 = 1000;
 const ROLE_USERS: u32 = 1001;
 const ROLE_SYSINFO: u32 = 1005;
-/// The start-up role of the app's grant of the network, for apps whose manifest asks for it.
-const ROLE_NETWORK: u32 = 1006;
+/// What a call through the grant answers when there is no grant to call through and asking
+/// for one again failed: as if the network service had gone (which it may have), which
+/// `network_reason` puts in words.
+const NO_GRANT: granite::interface::CallError<NetworkError> =
+    granite::interface::CallError::Call(granite::Error::PeerGone);
 
 /// How long a call to the users service or the sandbox manager may take before the shell gives
 /// up on it. (Checking a volume is one of them.)
@@ -201,7 +204,9 @@ pub struct Shell<C: Console> {
     users: Option<users::Client>,
     sandbox: Option<sandbox::Client>,
     sysinfo: Option<sysinfo::Client>,
-    network: Option<network::Client>,
+    /// This app's grant of the network, asked for again by itself if the network service
+    /// restarts (`pbr_socket::Network`).
+    network: pbr_socket::Network,
 }
 
 impl<C: Console> Shell<C> {
@@ -212,7 +217,7 @@ impl<C: Console> Shell<C> {
         let mut users = start.take(ROLE_USERS).map(|h| users::Client::new(Endpoint(h)));
         let mut sandbox = start.take(ROLE_SANDBOX).map(|h| sandbox::Client::new(Endpoint(h)));
         let mut sysinfo = start.take(ROLE_SYSINFO).map(|h| sysinfo::Client::new(Endpoint(h)));
-        let mut network = start.take(ROLE_NETWORK).map(|h| network::Client::new(Endpoint(h)));
+        let network = pbr_socket::Network::from_start(start, NETWORK_TIMEOUT_MS);
         // Nothing the shell asks of these may wait for ever.
         if let Some(c) = &mut users {
             c.set_timeout_ms(SERVICE_TIMEOUT_MS);
@@ -222,9 +227,6 @@ impl<C: Console> Shell<C> {
         }
         if let Some(c) = &mut sysinfo {
             c.set_timeout_ms(SYSINFO_TIMEOUT_MS);
-        }
-        if let Some(c) = &mut network {
-            c.set_timeout_ms(NETWORK_TIMEOUT_MS);
         }
         let user = match users.as_ref().map(users::Client::whoami) {
             Some(Ok(u)) => u.name,
@@ -311,8 +313,14 @@ impl<C: Console> Shell<C> {
             .ok_or_else(|| Reason::text("this shell was not given the system information service"))
     }
 
-    fn network_grant(&self) -> Result<&network::Client, Reason> {
-        self.network.as_ref().ok_or_else(|| Reason::text("this app was not given the network"))
+    /// This app's grant, if it has one (`pbr_socket::Network` asks for it again by itself
+    /// after the network service restarted).
+    fn network_grant(&self) -> Result<&pbr_socket::Network, Reason> {
+        if self.network.granted() {
+            Ok(&self.network)
+        } else {
+            Err(Reason::text("this app was not given the network"))
+        }
     }
 
     fn execute(&mut self, command: Command) -> Result<(), Gone> {
@@ -487,7 +495,10 @@ impl<C: Console> Shell<C> {
 
     /// `lookup NAME`.
     fn lookup(&self, name: &str) -> Result<String, Reason> {
-        let found = self.network_grant()?.resolve(name).map_err(|e| network_reason(&e))?;
+        let found = self
+            .network_grant()?
+            .call(|c| c.resolve(name), NO_GRANT)
+            .map_err(|e| network_reason(&e))?;
         let found: Vec<IpAddr> = found.iter().map(|a| net::ip(a.v6, a.bytes)).collect();
         Ok(net::lookup(name, &found))
     }
@@ -497,7 +508,10 @@ impl<C: Console> Shell<C> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(ip);
         }
-        let found = self.network_grant()?.resolve(host).map_err(|e| network_reason(&e))?;
+        let found = self
+            .network_grant()?
+            .call(|c| c.resolve(host), NO_GRANT)
+            .map_err(|e| network_reason(&e))?;
         found
             .first()
             .map(|a| net::ip(a.v6, a.bytes))
@@ -522,7 +536,7 @@ impl<C: Console> Shell<C> {
         for i in 0..count {
             let started = time::now();
             sent += 1;
-            match grant.ping(&address, PING_WAIT_MS) {
+            match grant.call(|c| c.ping(&address, PING_WAIT_MS), NO_GRANT) {
                 Ok(ns) => {
                     times.push(ns);
                     self.say(&net::ping_line(to, Ok(ns)))?;
@@ -553,10 +567,10 @@ impl<C: Console> Shell<C> {
     /// and what came back.
     fn fetch_url(&self, typed: &str) -> Result<String, Reason> {
         let url = Url::parse(typed).map_err(Reason::text)?;
-        let grant = self.network_grant()?;
-        let (mut connection, remote) =
-            pbr_socket::Connection::connect(grant, &url.host, url.port, FETCH_CONNECT_MS)
-                .map_err(connection_reason)?;
+        let (mut connection, remote) = self
+            .network_grant()?
+            .connect(&url.host, url.port, FETCH_CONNECT_MS)
+            .map_err(connection_reason)?;
         let _ = self.say(&format!(
             "Connected to {} port {}.\n",
             net::ip(remote.v6, remote.bytes),

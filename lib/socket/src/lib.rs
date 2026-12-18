@@ -19,12 +19,20 @@
 //! [`Connection`] is the whole of it: [`Connection::connect`] or [`Connection::accept`], then
 //! [`write`](Connection::write) and [`read`](Connection::read). M9's POSIX sockets are built
 //! on it.
+//!
+//! [`Network`] holds the grant itself. If the network service crashes and is started again,
+//! every capability it served dies with it, the grant included (connections are lost, as when a
+//! cable is pulled). The app was also given a second capability, to its sandbox manager, that
+//! can only ask for the network again (`network_again`, note 0038, Changes, 18 December):
+//! `Network` asks through it by itself when a call fails that way, and tries the call once more.
 
 #![no_std]
 
 extern crate alloc;
 
+use core::cell::RefCell;
 use granite::endpoint::Endpoint;
+use granite::handle::Handle;
 use granite::interface::CallError;
 use granite::memory::{Mapping, Memory};
 use granite::notification::Notification;
@@ -32,7 +40,13 @@ use granite::ring::{Consumer, Producer, RingError};
 use granite::sys::perm;
 use granite::time;
 use pbr_interfaces::pbr_network::{self as network, NetworkError};
+use pbr_interfaces::pbr_sandbox as sandbox;
 use pbr_interfaces::pbr_socket::{self as socket, SocketError, State};
+
+/// The start-up role an app granted the network finds its grant at (note 0038, section 5).
+pub const ROLE_NETWORK: u32 = 1006;
+/// The start-up role of the capability that asks for the network again.
+pub const ROLE_NETWORK_AGAIN: u32 = 1007;
 
 /// Each ring's header page.
 const HEADER: usize = 4096;
@@ -92,6 +106,130 @@ impl From<RingError> for Error {
 impl From<granite::Error> for Error {
     fn from(e: granite::Error) -> Error {
         Error::Call(e)
+    }
+}
+
+/// Whether a failure means the network service has gone, so that the network may be asked
+/// for again.
+pub trait ServiceGone {
+    /// True if this failure is the service having gone (or the grant having been revoked:
+    /// asking again tells the two apart, as a grant taken back is refused).
+    fn service_gone(&self) -> bool;
+}
+
+/// The call errors that mean what was called has gone.
+fn gone_error(e: granite::Error) -> bool {
+    matches!(e, granite::Error::PeerGone | granite::Error::Revoked | granite::Error::BadHandle)
+}
+
+impl<E> ServiceGone for CallError<E> {
+    fn service_gone(&self) -> bool {
+        matches!(self, CallError::Call(e) if gone_error(*e))
+    }
+}
+
+impl ServiceGone for Error {
+    fn service_gone(&self) -> bool {
+        matches!(self, Error::Call(e) if gone_error(*e))
+    }
+}
+
+/// An app's grant of the network, asked for again when the network service has restarted.
+///
+/// `RefCell` lets a method that takes `&self` replace the grant inside: Rust otherwise allows
+/// changes only through `&mut`, and the borrow is checked as the program runs instead.
+pub struct Network {
+    grant: RefCell<Option<network::Client>>,
+    again: Option<sandbox::Client>,
+    /// The timeout given to each grant's calls, in milliseconds.
+    timeout_ms: u64,
+}
+
+impl Network {
+    /// The grant and the capability to ask for it again, as found at [`ROLE_NETWORK`] and
+    /// [`ROLE_NETWORK_AGAIN`] (either may be missing: the grant, if the network service wasn't
+    /// running when the app started). Each call through the grant waits at most `timeout_ms`.
+    pub fn new(grant: Option<Handle>, again: Option<Handle>, timeout_ms: u64) -> Network {
+        let grant = grant.map(|h| {
+            let mut c = network::Client::new(Endpoint(h));
+            c.set_timeout_ms(timeout_ms);
+            c
+        });
+        let again = again.map(|h| {
+            let mut c = sandbox::Client::new(Endpoint(h));
+            c.set_timeout_ms(timeout_ms);
+            c
+        });
+        Network { grant: RefCell::new(grant), again, timeout_ms }
+    }
+
+    /// Takes both from the program's start-up roles.
+    pub fn from_start(start: &mut granite::Start, timeout_ms: u64) -> Network {
+        let grant = start.take(ROLE_NETWORK);
+        let again = start.take(ROLE_NETWORK_AGAIN);
+        Network::new(grant, again, timeout_ms)
+    }
+
+    /// Whether this app was granted the network at all.
+    pub fn granted(&self) -> bool {
+        self.again.is_some() || self.grant.borrow().is_some()
+    }
+
+    /// Asks the sandbox manager for the network again. Answers whether a grant came back.
+    pub fn ask_again(&self) -> bool {
+        let Some(again) = &self.again else { return false };
+        match again.network_again() {
+            Ok(ep) => {
+                let mut c = network::Client::new(ep);
+                c.set_timeout_ms(self.timeout_ms);
+                *self.grant.borrow_mut() = Some(c);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Runs `f` with the grant; if it fails because the network service has gone (or there was
+    /// no grant yet), asks for the network again and runs it once more. A failure that isn't
+    /// that, or a second one, is answered as it is.
+    pub fn call<T, E: ServiceGone>(
+        &self,
+        f: impl Fn(&network::Client) -> Result<T, E>,
+        missing: E,
+    ) -> Result<T, E> {
+        // Each borrow ends with its statement, before `ask_again` replaces the grant (a borrow
+        // still held then would make `borrow_mut` panic).
+        let first = match self.grant.borrow().as_ref() {
+            Some(c) => f(c),
+            None => Err(missing),
+        };
+        let had_grant = self.grant.borrow().is_some();
+        match first {
+            Err(e) if e.service_gone() || !had_grant => {
+                if !self.ask_again() {
+                    return Err(e);
+                }
+                match self.grant.borrow().as_ref() {
+                    Some(c) => f(c),
+                    None => Err(e),
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Connects to `host` on `port` within `timeout_ms`, as [`Connection::connect`] does,
+    /// asking for the network again if it has to.
+    pub fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        timeout_ms: u32,
+    ) -> Result<(Connection, network::Address), Error> {
+        self.call(
+            |c| Connection::connect(c, host, port, timeout_ms),
+            Error::Call(granite::Error::PeerGone),
+        )
     }
 }
 
