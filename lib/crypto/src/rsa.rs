@@ -28,8 +28,11 @@ const MAX_BITS: usize = 8192;
 /// Which hash a signature was made over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HashKind {
+    /// SHA-256 (32 bytes).
     Sha256,
+    /// SHA-384 (48 bytes).
     Sha384,
+    /// SHA-512 (64 bytes).
     Sha512,
 }
 
