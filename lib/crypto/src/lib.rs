@@ -31,11 +31,13 @@ pub mod blake2b;
 pub mod chacha20;
 pub mod ed25519;
 mod fiat;
+mod field25519;
 pub mod poly1305;
 pub mod sha2;
 pub mod sha3;
 pub mod slhdsa;
 pub mod wipe;
+pub mod x25519;
 
 #[cfg(test)]
 extern crate std;

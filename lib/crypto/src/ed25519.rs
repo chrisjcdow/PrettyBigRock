@@ -14,9 +14,9 @@
 //! to n is a problem nobody knows how to solve on an ordinary computer. A private key is such
 //! a number; its public key is the base point B multiplied by it.
 //!
-//! - **Numbers modulo p** ([`Fe`]) are kept as five 51-bit pieces ("limbs"), so products fit in
-//!   128 bits. Every operation takes the same time whatever the numbers are: no branches or
-//!   memory look-ups depend on them. Choices between two values are made with masks.
+//! - **Numbers modulo p** are `field25519`'s, on fiat-crypto's proven arithmetic (note 0039,
+//!   Changes, 18 December 2026). Every operation takes the same time whatever the numbers are:
+//!   no branches or memory look-ups depend on them. Choices between two values use masks.
 //! - **Points** are kept in *extended coordinates* (X, Y, Z, T, with x = X/Z, y = Y/Z, xy = T/Z),
 //!   added with one formula that works for every pair of points, doubling included.
 //! - **Scalars** (numbers modulo the group's order L) are reduced by repeated conditional
@@ -27,229 +27,60 @@
 //! isn't below L, or whose points aren't encoded the one canonical way, is refused, so that no
 //! signature can be changed into a second valid one for the same message.
 
+use crate::field25519::Fe;
 use crate::sha2::Sha512;
 use crate::wipe::wipe;
 
-/// A number modulo p = 2^255 - 19, as five 51-bit limbs (least significant first), each
-/// usually a little under 2^52 between reductions.
-#[derive(Clone, Copy)]
-struct Fe([u64; 5]);
-
-const MASK51: u64 = (1 << 51) - 1;
-
 /// d, the curve's constant: -121665/121666 modulo p (worked out with Python, and checked by the
 /// tests, which would all fail with a wrong one).
-const D: Fe =
-    Fe([0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]);
+const D: Fe = Fe::from_limbs([
+    0x34dca135978a3,
+    0x1a8283b156ebd,
+    0x5e7a26001c029,
+    0x739c663a03cbb,
+    0x52036cee2b6ff,
+]);
 /// 2d.
-const D2: Fe =
-    Fe([0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]);
+const D2: Fe = Fe::from_limbs([
+    0x69b9426b2f159,
+    0x35050762add7a,
+    0x3cf44c0038052,
+    0x6738cc7407977,
+    0x2406d9dc56dff,
+]);
 /// A square root of -1 modulo p.
-const SQRT_M1: Fe =
-    Fe([0x61b274a0ea0b0, 0x0d5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]);
+const SQRT_M1: Fe = Fe::from_limbs([
+    0x61b274a0ea0b0,
+    0x0d5a5fc8f189d,
+    0x7ef5e9cbd0c60,
+    0x78595a6804c9e,
+    0x2b8324804fc1d,
+]);
 /// The base point B: y = 4/5, x even (RFC 8032, section 5.1).
 const B: Point = Point {
-    x: Fe([0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]),
-    y: Fe([0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]),
+    x: Fe::from_limbs([
+        0x62d608f25d51a,
+        0x412a4b4f6592a,
+        0x75b7171a4b31d,
+        0x1ff60527118fe,
+        0x216936d3cd6e5,
+    ]),
+    y: Fe::from_limbs([
+        0x6666666666658,
+        0x4cccccccccccc,
+        0x1999999999999,
+        0x3333333333333,
+        0x6666666666666,
+    ]),
     z: Fe::ONE,
-    t: Fe([0x68ab3a5b7dda3, 0x00eea2a5eadbb, 0x2af8df483c27e, 0x332b375274732, 0x67875f0fd78b7]),
+    t: Fe::from_limbs([
+        0x68ab3a5b7dda3,
+        0x00eea2a5eadbb,
+        0x2af8df483c27e,
+        0x332b375274732,
+        0x67875f0fd78b7,
+    ]),
 };
-
-impl Fe {
-    const ZERO: Fe = Fe([0; 5]);
-    const ONE: Fe = Fe([1, 0, 0, 0, 0]);
-
-    /// From 32 little-endian bytes, ignoring the top bit. Also says whether the number was
-    /// below p (the canonical encoding).
-    fn from_bytes(b: &[u8; 32]) -> (Fe, bool) {
-        let word = |i: usize| {
-            let mut w = [0u8; 8];
-            w.copy_from_slice(&b[i..i + 8]);
-            u64::from_le_bytes(w)
-        };
-        let fe = Fe([
-            word(0) & MASK51,
-            (word(6) >> 3) & MASK51,
-            (word(12) >> 6) & MASK51,
-            (word(19) >> 1) & MASK51,
-            (word(24) >> 12) & MASK51,
-        ]);
-        let mut top_cleared = *b;
-        top_cleared[31] &= 0x7f;
-        let canonical = fe.to_bytes() == top_cleared;
-        (fe, canonical)
-    }
-
-    /// Carries every limb down to 51 bits (the value may still be up to p + a little).
-    fn carry(self) -> Fe {
-        let mut l = self.0;
-        for _ in 0..2 {
-            let c0 = l[0] >> 51;
-            let c1 = l[1] >> 51;
-            let c2 = l[2] >> 51;
-            let c3 = l[3] >> 51;
-            let c4 = l[4] >> 51;
-            l[0] = (l[0] & MASK51) + c4 * 19;
-            l[1] = (l[1] & MASK51) + c0;
-            l[2] = (l[2] & MASK51) + c1;
-            l[3] = (l[3] & MASK51) + c2;
-            l[4] = (l[4] & MASK51) + c3;
-        }
-        Fe(l)
-    }
-
-    /// The canonical 32 bytes: fully reduced below p.
-    fn to_bytes(self) -> [u8; 32] {
-        let mut l = self.carry().0;
-        // Subtract p if the value is p or more: q is 1 exactly then (worked out by adding 19 and
-        // seeing whether it carries past 2^255).
-        let mut q = (l[0] + 19) >> 51;
-        q = (l[1] + q) >> 51;
-        q = (l[2] + q) >> 51;
-        q = (l[3] + q) >> 51;
-        q = (l[4] + q) >> 51;
-        l[0] += 19 * q;
-        l[1] += l[0] >> 51;
-        l[0] &= MASK51;
-        l[2] += l[1] >> 51;
-        l[1] &= MASK51;
-        l[3] += l[2] >> 51;
-        l[2] &= MASK51;
-        l[4] += l[3] >> 51;
-        l[3] &= MASK51;
-        l[4] &= MASK51;
-        let mut out = [0u8; 32];
-        let words = [
-            l[0] | l[1] << 51,
-            l[1] >> 13 | l[2] << 38,
-            l[2] >> 26 | l[3] << 25,
-            l[3] >> 39 | l[4] << 12,
-        ];
-        for (i, w) in words.iter().enumerate() {
-            out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
-        }
-        out
-    }
-
-    fn add(self, o: Fe) -> Fe {
-        let mut r = [0u64; 5];
-        for (i, v) in r.iter_mut().enumerate() {
-            *v = self.0[i] + o.0[i];
-        }
-        Fe(r).carry()
-    }
-
-    /// self - o: 4p is added first, so no limb goes below zero.
-    fn sub(self, o: Fe) -> Fe {
-        const FOUR_P: [u64; 5] = [
-            0x1f_ffff_ffff_ffb4,
-            0x1f_ffff_ffff_fffc,
-            0x1f_ffff_ffff_fffc,
-            0x1f_ffff_ffff_fffc,
-            0x1f_ffff_ffff_fffc,
-        ];
-        let mut r = [0u64; 5];
-        for (i, v) in r.iter_mut().enumerate() {
-            *v = self.0[i] + FOUR_P[i] - o.0[i];
-        }
-        Fe(r).carry()
-    }
-
-    fn neg(self) -> Fe {
-        Fe::ZERO.sub(self)
-    }
-
-    fn mul(self, o: Fe) -> Fe {
-        let a = self.0.map(u128::from);
-        let b = o.0.map(u128::from);
-        // A limb product that passes 2^255 comes back round times 19 (since 2^255 = 19 mod p).
-        let b19 = [b[0], b[1] * 19, b[2] * 19, b[3] * 19, b[4] * 19];
-        let r0 = a[0] * b[0] + a[1] * b19[4] + a[2] * b19[3] + a[3] * b19[2] + a[4] * b19[1];
-        let r1 = a[0] * b[1] + a[1] * b[0] + a[2] * b19[4] + a[3] * b19[3] + a[4] * b19[2];
-        let r2 = a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + a[3] * b19[4] + a[4] * b19[3];
-        let r3 = a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0] + a[4] * b19[4];
-        let r4 = a[0] * b[4] + a[1] * b[3] + a[2] * b[2] + a[3] * b[1] + a[4] * b[0];
-        let m = u128::from(MASK51);
-        let c = r0 >> 51;
-        let r1 = r1 + c;
-        let c1 = r1 >> 51;
-        let r2 = r2 + c1;
-        let c2 = r2 >> 51;
-        let r3 = r3 + c2;
-        let c3 = r3 >> 51;
-        let r4 = r4 + c3;
-        let c4 = r4 >> 51;
-        let l0 = (r0 & m) + c4 * 19;
-        Fe([l0 as u64, (r1 & m) as u64, (r2 & m) as u64, (r3 & m) as u64, (r4 & m) as u64]).carry()
-    }
-
-    fn square(self) -> Fe {
-        self.mul(self)
-    }
-
-    /// self^(2^k).
-    fn pow2k(self, k: u32) -> Fe {
-        let mut r = self;
-        for _ in 0..k {
-            r = r.square();
-        }
-        r
-    }
-
-    /// (self^(2^250 - 1), self^11): the shared start of inversion and square roots, the
-    /// standard addition chain.
-    fn pow22501(self) -> (Fe, Fe) {
-        let t0 = self.square(); // 2
-        let t1 = t0.square().square(); // 8
-        let t1 = self.mul(t1); // 9
-        let t0 = t0.mul(t1); // 11
-        let t2 = t0.square(); // 22
-        let t1 = t1.mul(t2); // 31 = 2^5 - 1
-        let t2 = t1.pow2k(5).mul(t1); // 2^10 - 1
-        let t3 = t2.pow2k(10).mul(t2); // 2^20 - 1
-        let t3 = t3.pow2k(20).mul(t3); // 2^40 - 1
-        let t3 = t3.pow2k(10).mul(t2); // 2^50 - 1
-        let t4 = t3.pow2k(50).mul(t3); // 2^100 - 1
-        let t4 = t4.pow2k(100).mul(t4); // 2^200 - 1
-        let t4 = t4.pow2k(50).mul(t3); // 2^250 - 1
-        (t4, t0)
-    }
-
-    /// 1/self, as self^(p-2) (0 for 0).
-    fn invert(self) -> Fe {
-        let (t, eleven) = self.pow22501();
-        t.pow2k(5).mul(eleven) // 2^255 - 21 = p - 2
-    }
-
-    /// self^((p-5)/8), used to take square roots.
-    fn pow_p58(self) -> Fe {
-        let (t, _) = self.pow22501();
-        t.pow2k(2).mul(self) // 2^252 - 3 = (p - 5) / 8
-    }
-
-    fn is_zero(self) -> bool {
-        self.to_bytes().iter().fold(0u8, |a, b| a | b) == 0
-    }
-
-    /// The low bit of the canonical value: RFC 8032's "negative".
-    fn is_negative(self) -> bool {
-        self.to_bytes()[0] & 1 == 1
-    }
-
-    fn equals(self, o: Fe) -> bool {
-        crate::poly1305::equal(&self.to_bytes(), &o.to_bytes())
-    }
-
-    /// `b` if `choose`, else `a`, with no branch.
-    fn select(a: Fe, b: Fe, choose: bool) -> Fe {
-        let mask = 0u64.wrapping_sub(u64::from(choose));
-        let mut r = [0u64; 5];
-        for (i, v) in r.iter_mut().enumerate() {
-            *v = (a.0[i] & !mask) | (b.0[i] & mask);
-        }
-        Fe(r)
-    }
-}
 
 /// A point on the curve, in extended coordinates.
 #[derive(Clone, Copy)]

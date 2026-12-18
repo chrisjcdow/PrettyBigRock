@@ -552,6 +552,107 @@ fn ed25519_against_openssl() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---- X25519 ------------------------------------------------------------------------------
+
+use crate::x25519;
+
+#[test]
+fn x25519_rfc7748_vectors() {
+    // Section 5.2: two scalar and u-coordinate pairs.
+    for (k, u, want) in [
+        (
+            "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
+            "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",
+            "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+        ),
+        (
+            "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d",
+            "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493",
+            "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957",
+        ),
+    ] {
+        let k: [u8; 32] = unhex(k).try_into().unwrap();
+        let u: [u8; 32] = unhex(u).try_into().unwrap();
+        assert_eq!(hex(&x25519::x25519(&k, &u)), want);
+    }
+    // Section 5.2's iteration: k and u start as the base point's 9, and each round k becomes
+    // X25519(k, u) and u the old k; after 1 and 1000 rounds k is given. (The million-round one
+    // takes minutes, so it isn't here.)
+    let mut k = [0u8; 32];
+    k[0] = 9;
+    let mut u = k;
+    for round in 1..=1000 {
+        let next = x25519::x25519(&k, &u);
+        u = k;
+        k = next;
+        if round == 1 {
+            assert_eq!(hex(&k), "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079");
+        }
+    }
+    assert_eq!(hex(&k), "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51");
+}
+
+#[test]
+fn x25519_agreement_and_refusal() {
+    // Section 6.1: Alice and Bob.
+    let alice = x25519::SecretKey::from_bytes(
+        unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+            .try_into()
+            .unwrap(),
+    );
+    let bob = x25519::SecretKey::from_bytes(
+        unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+            .try_into()
+            .unwrap(),
+    );
+    let (a, b) = (alice.public_key(), bob.public_key());
+    assert_eq!(hex(&a), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    assert_eq!(hex(&b), "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+    let shared = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
+    assert_eq!(hex(&alice.agree(&b).unwrap()), shared);
+    assert_eq!(hex(&bob.agree(&a).unwrap()), shared);
+    // A point of small order (here u = 0, and u = 1) makes the result all zeros: refused.
+    assert!(alice.agree(&[0; 32]).is_none());
+    let mut one = [0u8; 32];
+    one[0] = 1;
+    assert!(alice.agree(&one).is_none());
+}
+
+#[test]
+fn x25519_against_openssl() {
+    let dir = std::env::temp_dir().join(format!("pbr-x25519-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(0x2551_9255);
+    for round in 0..12 {
+        let (ours, theirs): ([u8; 32], [u8; 32]) =
+            (rng.bytes(32).try_into().unwrap(), rng.bytes(32).try_into().unwrap());
+        let their_public = x25519::SecretKey::from_bytes(theirs).public_key();
+        // OpenSSL's files: our private key wrapped in PKCS #8, their public key in
+        // SubjectPublicKeyInfo, both DER, with X25519's OID 1.3.101.110.
+        let mut key = unhex("302e020100300506032b656e04220420");
+        key.extend_from_slice(&ours);
+        let mut peer = unhex("302a300506032b656e032100");
+        peer.extend_from_slice(&their_public);
+        let (key_path, peer_path) = (dir.join("key.der"), dir.join("peer.der"));
+        std::fs::write(&key_path, &key).unwrap();
+        std::fs::write(&peer_path, &peer).unwrap();
+        let out = Command::new("openssl")
+            .args(["pkeyutl", "-derive", "-keyform", "DER", "-inkey"])
+            .arg(&key_path)
+            .args(["-peerform", "DER", "-peerkey"])
+            .arg(&peer_path)
+            .output();
+        let Ok(out) = out else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        assert!(out.status.success(), "openssl couldn't derive");
+        let mine = x25519::SecretKey::from_bytes(ours).agree(&their_public).unwrap();
+        assert_eq!(hex(&mine), hex(&out.stdout), "round {round}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- SLH-DSA-SHAKE-256s ------------------------------------------------------------------
 
 use crate::slhdsa;
