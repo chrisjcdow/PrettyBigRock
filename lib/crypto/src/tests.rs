@@ -1354,6 +1354,84 @@ fn aes_gcm_against_python() {
     assert_eq!(out.lines().count(), cases.len());
 }
 
+// ---- AES-SIV ------------------------------------------------------------------------------
+
+use crate::aes::AesSiv;
+
+const RFC5297: &[(&str, &[&str], &str, &str)] = &[
+    (
+        "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        &["101112131415161718191a1b1c1d1e1f2021222324252627"],
+        "112233445566778899aabbccddee",
+        "85632d07c6e8f37f950acd320a2ecc9340c02b9690c4dc04daef7f6afe5c",
+    ),
+    (
+        "7f7e7d7c7b7a79787776757473727170404142434445464748494a4b4c4d4e4f",
+        &[
+            "00112233445566778899aabbccddeeffdeaddadadeaddadaffeeddccbbaa99887766554433221100",
+            "102030405060708090a0",
+            "09f911029d74e35bd84156c5635688c0",
+        ],
+        "7468697320697320736f6d6520706c61696e7465787420746f20656e6372797074207573696e67205349562d414553",
+        "7bdb6e3b432667eb06f4d14bff2fbd0fcb900f2fddbe404326601965c889bf17dba77ceb094fa663b7a3f748ba8af829ea64ad544a272e9c485b62a3fd5c0d",
+    ),
+];
+
+#[test]
+fn aes_siv_rfc5297_vectors() {
+    for (key, ad, pt, want) in RFC5297 {
+        let siv = AesSiv::new(&unhex(key)).unwrap();
+        let ad: Vec<Vec<u8>> = ad.iter().map(|a| unhex(a)).collect();
+        let ad: Vec<&[u8]> = ad.iter().map(|a| a.as_slice()).collect();
+        let mut data = unhex(pt);
+        let iv = siv.seal(&ad, &mut data);
+        assert_eq!(format!("{}{}", hex(&iv), hex(&data)), *want);
+        let mut back = data.clone();
+        assert!(siv.open(&ad, &mut back, &iv));
+        assert_eq!(back, unhex(pt));
+        // Any change: refused, and what was decrypted is zeroed.
+        let mut bent = data.clone();
+        bent[3] ^= 1;
+        assert!(!siv.open(&ad, &mut bent, &iv));
+        assert!(bent.iter().all(|b| *b == 0));
+        assert!(!siv.open(&ad[..ad.len() - 1], &mut data.clone(), &iv));
+    }
+}
+
+#[test]
+fn aes_siv_against_python() {
+    let mut rng = Rng(0x0005_1f51);
+    let mut cases = Vec::new();
+    for round in 0..30 {
+        let (key, ad, nonce, pt) =
+            (rng.bytes(32), rng.bytes(round * 5 % 30), rng.bytes(16), rng.bytes(round * 23 % 100));
+        cases.push((key, ad, nonce, pt));
+    }
+    let input: String = cases
+        .iter()
+        .map(|(k, a, n, p)| format!("{} {} {} {}\n", hex(k), hex(a), hex(n), hex(p)))
+        .collect();
+    // `cryptography`'s AESSIV takes the associated data as a list (here the data, then the
+    // nonce, as NTS gives them) and answers IV ‖ C, as RFC 5297 writes it.
+    let script = "import sys\n\
+        from cryptography.hazmat.primitives.ciphers.aead import AESSIV\n\
+        for line in sys.stdin:\n\
+        \x20   k, a, n, p = (bytes.fromhex(x) for x in line.split(' '))\n\
+        \x20   print(AESSIV(k).encrypt(p, [a, n]).hex())\n";
+    let Some(out) = run("python3", &["-I", "-c", script], input.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let out = String::from_utf8(out).unwrap();
+    for ((key, ad, nonce, pt), want) in cases.iter().zip(out.lines()) {
+        let siv = AesSiv::new(key).unwrap();
+        let mut data = pt.clone();
+        let iv = siv.seal(&[ad, nonce], &mut data);
+        assert_eq!(format!("{}{}", hex(&iv), hex(&data)), want);
+    }
+    assert_eq!(out.lines().count(), cases.len());
+}
+
 // ---- X25519 ------------------------------------------------------------------------------
 
 use crate::x25519;

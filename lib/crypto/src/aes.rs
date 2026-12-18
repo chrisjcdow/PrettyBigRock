@@ -259,6 +259,120 @@ impl AesGcm {
     }
 }
 
+// ---- AES-SIV-CMAC-256 (RFC 5297), for NTS (RFC 8915) ----------------------------------------
+
+/// Doubling in GF(2^128) as CMAC and S2V define it (RFC 4493, 2.3; RFC 5297, 2.3): a shift
+/// left, and 0x87 added if the top bit fell off, chosen by a mask.
+fn dbl(x: u128) -> u128 {
+    (x << 1) ^ (0x87 & 0u128.wrapping_sub(x >> 127))
+}
+
+/// CMAC with AES (RFC 4493).
+fn cmac(aes: &Aes, data: &[u8]) -> u128 {
+    let l = u128::from_be_bytes(aes.encrypt_block(&[0; 16]));
+    let (k1, k2) = (dbl(l), dbl(dbl(l)));
+    let mut x = 0u128;
+    let full = !data.is_empty() && data.len().is_multiple_of(16);
+    let last = if data.is_empty() { 0 } else { (data.len() - 1) / 16 };
+    for (i, chunk) in data.chunks(16).enumerate() {
+        let mut b = [0u8; 16];
+        b[..chunk.len()].copy_from_slice(chunk);
+        let mut m = u128::from_be_bytes(b);
+        if i == last {
+            if full {
+                m ^= k1;
+            } else {
+                // Padded with a 1 bit and zeros.
+                m ^= (0x80u128 << (8 * (15 - chunk.len()))) ^ k2;
+            }
+        }
+        x = u128::from_be_bytes(aes.encrypt_block(&(x ^ m).to_be_bytes()));
+    }
+    if data.is_empty() {
+        x = u128::from_be_bytes(aes.encrypt_block(&((0x80u128 << 120) ^ k2).to_be_bytes()));
+    }
+    x
+}
+
+/// AES-SIV-CMAC-256 (RFC 5297): a 32-byte key, the first half for S2V, the second for counter
+/// mode. It stays safe even if a nonce is repeated (it then only shows that two messages were
+/// the same), which is why NTS uses it.
+pub struct AesSiv {
+    mac: Aes,
+    ctr: Aes,
+}
+
+impl AesSiv {
+    /// With a 32-byte key.
+    pub fn new(key: &[u8]) -> Option<AesSiv> {
+        if key.len() != 32 {
+            return None;
+        }
+        Some(AesSiv { mac: Aes::new(&key[..16])?, ctr: Aes::new(&key[16..])? })
+    }
+
+    /// S2V (RFC 5297, 2.4) over the associated data, in order, then the plaintext.
+    fn s2v(&self, ad: &[&[u8]], plaintext: &[u8]) -> u128 {
+        let mut d = cmac(&self.mac, &[0; 16]);
+        for a in ad {
+            d = dbl(d) ^ cmac(&self.mac, a);
+        }
+        if plaintext.len() >= 16 {
+            // T = plaintext with D XORed into its last 16 bytes.
+            let mut t = plaintext.to_vec();
+            let end = t.len() - 16;
+            for (x, y) in t[end..].iter_mut().zip(d.to_be_bytes()) {
+                *x ^= y;
+            }
+            let v = cmac(&self.mac, &t);
+            wipe(&mut t);
+            v
+        } else {
+            let mut padded = [0u8; 16];
+            padded[..plaintext.len()].copy_from_slice(plaintext);
+            padded[plaintext.len()] = 0x80;
+            let v = cmac(&self.mac, &(dbl(d) ^ u128::from_be_bytes(padded)).to_be_bytes());
+            wipe(&mut padded);
+            v
+        }
+    }
+
+    /// Counter mode from the synthetic IV `v`, with its bits 63 and 31 (from the right) cleared
+    /// (RFC 5297, 2.5), counting as a 128-bit big-endian number.
+    fn ctr(&self, v: u128, data: &mut [u8]) {
+        let mut q = v & !(1u128 << 63) & !(1u128 << 31);
+        for chunk in data.chunks_mut(16) {
+            let mut ks = self.ctr.encrypt_block(&q.to_be_bytes());
+            for (d, k) in chunk.iter_mut().zip(&ks) {
+                *d ^= k;
+            }
+            wipe(&mut ks);
+            q = q.wrapping_add(1);
+        }
+    }
+
+    /// Encrypts `data` in place and answers the synthetic IV (the 16-byte tag), over `ad` (each
+    /// piece of associated data, in order: NTS gives its nonce as the last) and `data`.
+    pub fn seal(&self, ad: &[&[u8]], data: &mut [u8]) -> [u8; 16] {
+        let v = self.s2v(ad, data);
+        self.ctr(v, data);
+        v.to_be_bytes()
+    }
+
+    /// Decrypts `data` in place and checks `iv` over it; if the check fails, `data` is zeroed
+    /// (RFC 5297, 2.7, which must decrypt before it can check) and the answer is `false`.
+    pub fn open(&self, ad: &[&[u8]], data: &mut [u8], iv: &[u8; 16]) -> bool {
+        let v = u128::from_be_bytes(*iv);
+        self.ctr(v, data);
+        let t = self.s2v(ad, data);
+        if !crate::poly1305::equal(&t.to_be_bytes(), iv) {
+            wipe(data);
+            return false;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod internals {
     //! For the tests: the S-box, checked against FIPS 197's table.
