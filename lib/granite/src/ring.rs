@@ -73,6 +73,21 @@ impl Shared {
     }
 }
 
+/// A full fence between a store and the load after it, for the doorbell handshake.
+///
+/// Each side tells the other it is waiting by setting a flag, then looks again before sleeping;
+/// the other side publishes its progress (the head or tail), then looks at the flag to decide
+/// whether to ring. That is only safe if neither side's load can happen before its own store
+/// has reached the other: otherwise both can look before either has written, the waiter sees
+/// nothing new and sleeps, the other sees nobody waiting and doesn't ring, and the waiter
+/// sleeps until something else wakes it. Release and Acquire don't forbid that (a processor
+/// may let a load go ahead of an earlier store to another address: x86's store buffer does
+/// exactly this); a sequentially consistent fence does (`mfence` on x86, `dmb ish` on ARM).
+/// Seen as a TCP connection stalling until its read's deadline (DEVLOG, 18 December 2026).
+fn store_then_load() {
+    core::sync::atomic::fence(Ordering::SeqCst);
+}
+
 /// The geometry both sides agree on, read once and checked.
 #[derive(Clone, Copy, Debug)]
 struct Geometry {
@@ -205,6 +220,7 @@ impl Producer {
         }
         if self.free()? == 0 {
             self.s.set(OFF_PRODUCER_WAITING, 1);
+            store_then_load();
             // The consumer may have made room just before seeing that flag.
             if self.free()? == 0 {
                 return Err(RingError::WouldBlock);
@@ -214,6 +230,7 @@ impl Producer {
         self.put(self.head, entry);
         self.head = self.head.wrapping_add(1);
         self.s.set(OFF_HEAD, self.head);
+        store_then_load();
         Ok(self.s.get(OFF_CONSUMER_WAITING) == 1)
     }
 
@@ -226,14 +243,17 @@ impl Producer {
         let n = (self.free()? as usize).min(data.len());
         if n == 0 && !data.is_empty() {
             self.s.set(OFF_PRODUCER_WAITING, 1);
+            store_then_load();
             if self.free()? == 0 {
                 return Err(RingError::WouldBlock);
             }
             return self.write(data);
         }
+        self.s.set(OFF_PRODUCER_WAITING, 0);
         self.copy_in(self.head, &data[..n]);
         self.head = self.head.wrapping_add(n as u32);
         self.s.set(OFF_HEAD, self.head);
+        store_then_load();
         Ok((n, self.s.get(OFF_CONSUMER_WAITING) == 1))
     }
 
@@ -280,6 +300,7 @@ impl Producer {
         }
         self.head = self.head.wrapping_add(n as u32);
         self.s.set(OFF_HEAD, self.head);
+        store_then_load();
         Ok(self.s.get(OFF_CONSUMER_WAITING) == 1)
     }
 }
@@ -320,6 +341,7 @@ impl Consumer {
         }
         if self.available()? == 0 {
             self.s.set(OFF_CONSUMER_WAITING, 1);
+            store_then_load();
             if self.available()? == 0 {
                 return Err(RingError::WouldBlock);
             }
@@ -328,6 +350,7 @@ impl Consumer {
         self.get(self.tail, out);
         self.tail = self.tail.wrapping_add(1);
         self.s.set(OFF_TAIL, self.tail);
+        store_then_load();
         Ok(self.s.get(OFF_PRODUCER_WAITING) == 1)
     }
 
@@ -340,14 +363,17 @@ impl Consumer {
         let n = (self.available()? as usize).min(out.len());
         if n == 0 && !out.is_empty() {
             self.s.set(OFF_CONSUMER_WAITING, 1);
+            store_then_load();
             if self.available()? == 0 {
                 return Err(RingError::WouldBlock);
             }
             return self.read(out);
         }
+        self.s.set(OFF_CONSUMER_WAITING, 0);
         self.copy_out(self.tail, &mut out[..n]);
         self.tail = self.tail.wrapping_add(n as u32);
         self.s.set(OFF_TAIL, self.tail);
+        store_then_load();
         Ok((n, self.s.get(OFF_PRODUCER_WAITING) == 1))
     }
 
@@ -393,6 +419,7 @@ impl Consumer {
         }
         self.tail = self.tail.wrapping_add(n as u32);
         self.s.set(OFF_TAIL, self.tail);
+        store_then_load();
         Ok(self.s.get(OFF_PRODUCER_WAITING) == 1)
     }
 }
@@ -602,5 +629,76 @@ mod tests {
             }
         }
         t.join().unwrap();
+    }
+
+    /// The doorbell is never missed: if the consumer finds the ring empty (and so asks to be
+    /// woken) while the producer is adding a byte, the producer must see that it asked. Two
+    /// threads race in step, many times over, released together each round with a little
+    /// jitter so that every alignment of their steps is tried. Without the fences in
+    /// `store_then_load`, x86 lets both look before either's store is seen, and this fails.
+    #[test]
+    fn the_doorbell_is_never_missed() {
+        use core::sync::atomic::AtomicU64;
+        const ROUNDS: u64 = 200_000;
+        let m = Arc::new(Mem::new(4096));
+        ring(m.ptr(), 4096, Kind::Bytes, 1).unwrap();
+        let base = m.ptr() as usize;
+        // `go` is the round both threads may start; each counts its finished rounds in `done`.
+        let go = Arc::new(AtomicU64::new(0));
+        let done = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let asked = Arc::new(AtomicU64::new(0));
+        let empty = Arc::new(AtomicU64::new(0));
+        // A small pause of a varying length: spins, never sleeps.
+        let jitter = |round: u64, salt: u64| {
+            for _ in 0..(round.wrapping_mul(2_654_435_761) ^ salt) % 16 {
+                core::hint::spin_loop();
+            }
+        };
+        let (m2, go2, done2, asked2) = (m.clone(), go.clone(), done.clone(), asked.clone());
+        let producing = std::thread::spawn(move || {
+            let _keep = m2;
+            let mut p = producer(base as *mut u8, 4096).unwrap();
+            for round in 1..=ROUNDS {
+                while go2.load(Ordering::Acquire) != round {
+                    core::hint::spin_loop();
+                }
+                jitter(round, 7);
+                let (_, rang) = p.write(&[1]).unwrap();
+                asked2.store(u64::from(rang), Ordering::Relaxed);
+                done2[0].store(round, Ordering::Release);
+            }
+        });
+        let (m3, go3, done3, empty3) = (m.clone(), go.clone(), done.clone(), empty.clone());
+        let consuming = std::thread::spawn(move || {
+            let _keep = m3;
+            let mut c = consumer(base as *mut u8, 4096).unwrap();
+            let mut out = [0u8; 8];
+            for round in 1..=ROUNDS {
+                while go3.load(Ordering::Acquire) != round {
+                    core::hint::spin_loop();
+                }
+                jitter(round, 3);
+                let was_empty = c.read(&mut out) == Err(RingError::WouldBlock);
+                empty3.store(u64::from(was_empty), Ordering::Relaxed);
+                done3[1].store(round, Ordering::Release);
+            }
+        });
+        let mut missed = 0;
+        for round in 1..=ROUNDS {
+            go.store(round, Ordering::Release);
+            while done[0].load(Ordering::Acquire) != round
+                || done[1].load(Ordering::Acquire) != round
+            {
+                core::hint::spin_loop();
+            }
+            if empty.load(Ordering::Relaxed) == 1 && asked.load(Ordering::Relaxed) == 0 {
+                missed += 1;
+            }
+            // A byte the consumer didn't take stays: the next round's read takes it (and isn't
+            // empty), which only makes that round not count.
+        }
+        producing.join().unwrap();
+        consuming.join().unwrap();
+        assert_eq!(missed, 0, "the consumer slept without the producer knowing, {missed} times");
     }
 }
