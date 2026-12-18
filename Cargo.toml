@@ -87,6 +87,7 @@ members = [
     "lib/supervise",
     "lib/terminal",
     "lib/testpng",
+    "lib/tls",
     "lib/tz",
     "lib/virtio",
     "lib/ahci",

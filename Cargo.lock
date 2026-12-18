@@ -913,6 +913,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-tls"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
+ "pbr-x509",
+]
+
+[[package]]
 name = "pbr-tz"
 version = "0.0.0"
 

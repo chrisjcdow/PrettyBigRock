@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! TLS 1.3's key schedule (RFC 8446, section 7).
+//!
+//! Every key of a connection comes from one shared secret (the key exchange's result) through
+//! a chain of HKDF steps: an *early* secret, then a *handshake* secret mixed with the shared
+//! secret, then a *master* secret. From each, labelled secrets are drawn for each direction,
+//! each bound to the **transcript** so far (the hash of every handshake message sent and
+//! received), so that a change to any message changes every key after it. From each traffic
+//! secret come the cipher's key and IV, and the *finished* key that proves both sides saw the
+//! same handshake.
+
+use crate::suite::Suite;
+use alloc::vec::Vec;
+use pbr_crypto::hmac::{Hmac, hkdf_expand, hkdf_extract};
+use pbr_crypto::sha2::{Sha256, Sha384};
+
+/// HKDF-Expand-Label (section 7.1): `len` bytes from `secret` for `label` (to which "tls13 " is
+/// prefixed) and `context`.
+pub fn expand_label(
+    suite: Suite,
+    secret: &[u8],
+    label: &[u8],
+    context: &[u8],
+    len: usize,
+) -> Vec<u8> {
+    let mut info = Vec::with_capacity(10 + label.len() + context.len());
+    info.extend_from_slice(&(len as u16).to_be_bytes());
+    info.push((6 + label.len()) as u8);
+    info.extend_from_slice(b"tls13 ");
+    info.extend_from_slice(label);
+    info.push(context.len() as u8);
+    info.extend_from_slice(context);
+    let mut out = alloc::vec![0u8; len];
+    // `len` is never more than a hash's worth here, well within HKDF's limit.
+    let _ = match suite.hash_len() {
+        32 => hkdf_expand::<Sha256>(secret, &info, &mut out),
+        _ => hkdf_expand::<Sha384>(secret, &info, &mut out),
+    };
+    out
+}
+
+/// HKDF-Extract with the suite's hash.
+pub fn extract(suite: Suite, salt: &[u8], ikm: &[u8]) -> Vec<u8> {
+    match suite.hash_len() {
+        32 => hkdf_extract::<Sha256>(salt, ikm).to_vec(),
+        _ => hkdf_extract::<Sha384>(salt, ikm).to_vec(),
+    }
+}
+
+/// Derive-Secret (section 7.1): a hash's worth from `secret` for `label` and a transcript hash.
+pub fn derive_secret(suite: Suite, secret: &[u8], label: &[u8], transcript_hash: &[u8]) -> Vec<u8> {
+    expand_label(suite, secret, label, transcript_hash, suite.hash_len())
+}
+
+/// The hash of nothing, for the "derived" steps.
+fn empty_hash(suite: Suite) -> Vec<u8> {
+    match suite.hash_len() {
+        32 => Sha256::digest(b"").to_vec(),
+        _ => Sha384::digest(b"").to_vec(),
+    }
+}
+
+/// The handshake secret, from the key exchange's shared secret (no pre-shared key: the early
+/// secret is extracted from zeros).
+pub fn handshake_secret(suite: Suite, shared: &[u8]) -> Vec<u8> {
+    let zeros = alloc::vec![0u8; suite.hash_len()];
+    let early = extract(suite, &[], &zeros);
+    let salt = derive_secret(suite, &early, b"derived", &empty_hash(suite));
+    extract(suite, &salt, shared)
+}
+
+/// The master secret, from the handshake secret.
+pub fn master_secret(suite: Suite, handshake: &[u8]) -> Vec<u8> {
+    let salt = derive_secret(suite, handshake, b"derived", &empty_hash(suite));
+    let zeros = alloc::vec![0u8; suite.hash_len()];
+    extract(suite, &salt, &zeros)
+}
+
+/// The cipher key and IV for a traffic secret (section 7.3).
+pub fn traffic_keys(suite: Suite, secret: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    (
+        expand_label(suite, secret, b"key", b"", suite.key_len()),
+        expand_label(suite, secret, b"iv", b"", 12),
+    )
+}
+
+/// A Finished message's verify_data (section 4.4.4): HMAC, with the finished key drawn from
+/// `base` (a handshake traffic secret), of the transcript hash.
+pub fn finished(suite: Suite, base: &[u8], transcript_hash: &[u8]) -> Vec<u8> {
+    let key = expand_label(suite, base, b"finished", b"", suite.hash_len());
+    match suite.hash_len() {
+        32 => Hmac::<Sha256>::mac(&key, transcript_hash).to_vec(),
+        _ => Hmac::<Sha384>::mac(&key, transcript_hash).to_vec(),
+    }
+}
+
+/// The next traffic secret after a key update (section 7.2).
+pub fn next_secret(suite: Suite, secret: &[u8]) -> Vec<u8> {
+    expand_label(suite, secret, b"traffic upd", b"", suite.hash_len())
+}
