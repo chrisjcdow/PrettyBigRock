@@ -13,5 +13,11 @@ publish.workspace = true
 pbr-crypto = { path = "../crypto" }
 pbr-x509 = { path = "../x509" }
 
+# The stream over a connection (`stream`), built only for PrettyBigRock; the protocol itself
+# (everything else) is plain computation, built and tested on the host too.
+[target.'cfg(target_os = "prettybigrock")'.dependencies]
+pbr-granite = { path = "../granite" }
+pbr-socket = { path = "../socket" }
+
 [lints]
 workspace = true

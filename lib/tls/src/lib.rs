@@ -21,6 +21,7 @@
 //! - [`keys`]: the key schedule.
 //! - [`record`]: records, in the clear and encrypted.
 //! - [`client`]: the client's state machine, the handshake and after.
+//! - `stream` (programs only): a TLS connection over a TCP connection.
 
 #![no_std]
 
@@ -32,6 +33,8 @@ pub mod client;
 pub mod codec;
 pub mod keys;
 pub mod record;
+#[cfg(target_os = "prettybigrock")]
+pub mod stream;
 pub mod suite;
 
 #[cfg(test)]

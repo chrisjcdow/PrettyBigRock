@@ -748,7 +748,9 @@ dependencies = [
  "pbr-interfaces",
  "pbr-manifest",
  "pbr-socket",
+ "pbr-tls",
  "pbr-tz",
+ "pbr-x509",
 ]
 
 [[package]]
@@ -917,6 +919,8 @@ name = "pbr-tls"
 version = "0.0.0"
 dependencies = [
  "pbr-crypto",
+ "pbr-granite",
+ "pbr-socket",
  "pbr-x509",
 ]
 

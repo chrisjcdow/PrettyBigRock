@@ -22,6 +22,8 @@ pbr-tz = { path = "../tz" }
 [target.'cfg(target_os = "prettybigrock")'.dependencies]
 pbr-files = { path = "../files" }
 pbr-socket = { path = "../socket" }
+pbr-tls = { path = "../tls" }
+pbr-x509 = { path = "../x509" }
 
 [lints]
 workspace = true

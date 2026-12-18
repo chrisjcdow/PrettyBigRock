@@ -50,6 +50,7 @@ use pbr_interfaces::pbr_network::{self as network, NetworkError};
 use pbr_interfaces::pbr_sandbox as sandbox;
 use pbr_interfaces::pbr_sysinfo as sysinfo;
 use pbr_interfaces::pbr_users::{self as users, User, UserKind};
+use pbr_tls::stream::{StreamError, TlsStream};
 
 /// The start-up roles of the session's `pbr.sandbox`, `pbr.users` and `pbr.sysinfo`
 /// capabilities (the sandbox manager gives trusted apps the first two, and the third to apps
@@ -175,6 +176,73 @@ fn connection_reason(e: pbr_socket::Error) -> Reason {
         }
         pbr_socket::Error::TimedOut => Reason::text("nothing arrived in time"),
         pbr_socket::Error::BadSize => Reason::text("the connection's rings are the wrong size"),
+    }
+}
+
+/// Why a TLS connection failed, in words (note 0039: the clock not being set is said as such).
+fn tls_reason(e: StreamError) -> Reason {
+    use pbr_tls::client::Error as Tls;
+    use pbr_x509::path::Error as Path;
+    let certificate =
+        |why: &str| Reason::Text(format!("the site's certificate isn't trusted: {why}"));
+    match e {
+        StreamError::Socket(e) => connection_reason(e),
+        StreamError::Tls(Tls::ClockNotSet) => Reason::text(
+            "this computer's clock isn't set yet, so the site's certificate can't be checked \
+             (it is set from the network a few seconds after starting)",
+        ),
+        StreamError::Tls(Tls::Certificate(p)) => certificate(match p {
+            Path::Expired => "it has expired",
+            Path::NotYetValid => "it isn't valid yet",
+            Path::UnknownIssuer => "it wasn't issued by an authority this computer trusts",
+            Path::NameMismatch => "it is for another name",
+            Path::BadSignature => "a signature on it is wrong",
+            Path::NotForServers => "it isn't for websites",
+            Path::Distrusted => "its authority is no longer trusted for certificates this new",
+            Path::NameConstraints => "its name is outside what its authority may vouch for",
+            Path::NotCa | Path::PathTooLong | Path::BadEndEntity => {
+                "an authority in its chain isn't allowed to issue it"
+            }
+            Path::BadChain | Path::TooMuchWork => "its chain of authorities is too long or tangled",
+            Path::Certificate(_) => "it couldn't be read",
+            Path::ClockNotSet => "this computer's clock isn't set",
+        }),
+        StreamError::Tls(Tls::Version) => Reason::text("the site doesn't speak TLS 1.3"),
+        StreamError::Tls(Tls::Protocol(a)) => {
+            Reason::Text(format!("the site broke the TLS protocol (we sent alert {a})"))
+        }
+        StreamError::Tls(Tls::PeerAlert(40)) => {
+            Reason::text("the site refused the connection: it has nothing in common with us")
+        }
+        StreamError::Tls(Tls::PeerAlert(70)) => {
+            Reason::text("the site refused the connection: it doesn't speak TLS 1.3")
+        }
+        StreamError::Tls(Tls::PeerAlert(a)) => {
+            Reason::Text(format!("the site refused the connection (TLS alert {a})"))
+        }
+        StreamError::Tls(Tls::Closed) => Reason::text("the site closed the connection"),
+    }
+}
+
+/// What `fetch` reads a page over: plain TCP, or TLS over it.
+enum Fetching {
+    Plain(pbr_socket::Connection),
+    Tls(alloc::boxed::Box<TlsStream>),
+}
+
+impl Fetching {
+    fn write_all(&mut self, data: &[u8], deadline: u64) -> Result<(), Reason> {
+        match self {
+            Fetching::Plain(c) => c.write_all(data, deadline).map_err(connection_reason),
+            Fetching::Tls(t) => t.write_all(data, deadline).map_err(tls_reason),
+        }
+    }
+
+    fn read(&mut self, out: &mut [u8], deadline: u64) -> Result<usize, Reason> {
+        match self {
+            Fetching::Plain(c) => c.read(out, deadline).map_err(connection_reason),
+            Fetching::Tls(t) => t.read(out, deadline).map_err(tls_reason),
+        }
     }
 }
 
@@ -567,20 +635,33 @@ impl<C: Console> Shell<C> {
     /// and what came back.
     fn fetch_url(&self, typed: &str) -> Result<String, Reason> {
         let url = Url::parse(typed).map_err(Reason::text)?;
-        let (mut connection, remote) = self
-            .network_grant()?
-            .connect(&url.host, url.port, FETCH_CONNECT_MS)
-            .map_err(connection_reason)?;
-        let _ = self.say(&format!(
-            "Connected to {} port {}.\n",
-            net::ip(remote.v6, remote.bytes),
-            url.port
-        ));
+        let mut connection = if url.secure {
+            // The TCP connection, the handshake and the certificate's check, all at once.
+            let t =
+                TlsStream::connect(self.network_grant()?, &url.host, url.port, FETCH_CONNECT_MS)
+                    .map_err(tls_reason)?;
+            let _ = self.say(&format!(
+                "Connected to {} port {}, with TLS 1.3 ({}).\n",
+                url.host,
+                url.port,
+                t.suite().map_or("?", pbr_tls::suite::Suite::name)
+            ));
+            Fetching::Tls(alloc::boxed::Box::new(t))
+        } else {
+            let (c, remote) = self
+                .network_grant()?
+                .connect(&url.host, url.port, FETCH_CONNECT_MS)
+                .map_err(connection_reason)?;
+            let _ = self.say(&format!(
+                "Connected to {} port {}.\n",
+                net::ip(remote.v6, remote.bytes),
+                url.port
+            ));
+            Fetching::Plain(c)
+        };
         let started = time::now();
         let deadline = || time::after_ms(FETCH_IDLE_MS);
-        connection
-            .write_all(net::request(&url).as_bytes(), deadline())
-            .map_err(connection_reason)?;
+        connection.write_all(net::request(&url).as_bytes(), deadline())?;
         // (The connection isn't half-closed after the request, though nothing more is sent:
         // some servers take that as the client giving up. HTTP/1.0 and `Connection: close` have
         // the server end it once it has answered.)
@@ -592,7 +673,7 @@ impl<C: Console> Shell<C> {
         let mut total: u64 = 0;
         let mut buf = alloc::vec![0u8; 16 * 1024];
         loop {
-            let n = connection.read(&mut buf, deadline()).map_err(connection_reason)?;
+            let n = connection.read(&mut buf, deadline())?;
             if n == 0 {
                 break;
             }

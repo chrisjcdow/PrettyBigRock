@@ -685,6 +685,7 @@ fn build_program(
         cmd.arg("--release");
     }
     cmd.env("RUSTFLAGS", repeatable_flags(root, ""));
+    cmd.env("PBR_BUILT", source_time(root));
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
     let built = root.join("target/programs").join(arch.program_target).join(profile).join(bin);
@@ -904,6 +905,22 @@ fn cmdline_words() -> String {
 
 /// Compiler flags that keep the folder the repository is in out of what's built, so the same
 /// source gives the same image wherever it's built.
+/// When the source was last changed: the last commit's time, in seconds since 1970, which a
+/// program may build in as "when I was made" without the build depending on the day it runs
+/// (note 0042's reproducible builds). `lib/tls` uses it to tell an unset clock from a
+/// certificate that isn't valid yet (note 0039, section 3). "0" outside a git checkout.
+fn source_time(root: &Path) -> String {
+    Command::new("git")
+        .current_dir(root)
+        .args(["log", "-1", "--format=%ct"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| String::from("0"))
+}
+
 fn repeatable_flags(root: &Path, extra: &str) -> String {
     let home = env::var("CARGO_HOME")
         .or_else(|_| env::var("HOME").map(|h| format!("{h}/.cargo")))

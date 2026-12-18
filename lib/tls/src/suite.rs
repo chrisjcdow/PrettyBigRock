@@ -38,6 +38,15 @@ impl Suite {
         }
     }
 
+    /// Its name, as RFC 8446 writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Suite::Aes128GcmSha256 => "TLS_AES_128_GCM_SHA256",
+            Suite::Aes256GcmSha384 => "TLS_AES_256_GCM_SHA384",
+            Suite::ChaCha20Poly1305Sha256 => "TLS_CHACHA20_POLY1305_SHA256",
+        }
+    }
+
     /// The hash's length (SHA-256 or SHA-384).
     pub fn hash_len(self) -> usize {
         if self == Suite::Aes256GcmSha384 { 48 } else { 32 }

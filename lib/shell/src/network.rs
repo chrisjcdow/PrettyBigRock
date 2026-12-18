@@ -192,12 +192,15 @@ pub fn ping_summary(sent: u32, times: &[u64]) -> String {
     out
 }
 
-/// A URL `fetch` can follow: `http://HOST[:PORT][/PATH]`, or the same without `http://`.
+/// A URL `fetch` can follow: `http://` or `https://`, then `HOST[:PORT][/PATH]`, or the same
+/// without a scheme (plain HTTP).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Url {
+    /// `https://`: over TLS (note 0039).
+    pub secure: bool,
     /// A name or an address (an IPv6 address without its brackets).
     pub host: String,
-    /// The TCP port (80 if the URL doesn't say).
+    /// The TCP port (80, or 443 for https, if the URL doesn't say).
     pub port: u16,
     /// From the first `/`; `/` if there was none.
     pub path: String,
@@ -206,14 +209,14 @@ pub struct Url {
 impl Url {
     /// Reads a URL, or says what is wrong with it.
     pub fn parse(text: &str) -> Result<Url, &'static str> {
-        let rest = if let Some((scheme, rest)) = text.split_once("://") {
+        let (secure, rest) = if let Some((scheme, rest)) = text.split_once("://") {
             match scheme.to_ascii_lowercase().as_str() {
-                "http" => rest,
-                "https" => return Err("https needs TLS, which PrettyBigRock doesn't have yet"),
-                _ => return Err("only http:// URLs can be fetched"),
+                "http" => (false, rest),
+                "https" => (true, rest),
+                _ => return Err("only http:// and https:// URLs can be fetched"),
             }
         } else {
-            text
+            (false, text)
         };
         let (authority, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
@@ -246,6 +249,7 @@ impl Url {
             return Err("the host's name is too long");
         }
         let port = match port {
+            None if secure => 443,
             None => 80,
             Some(p) => match p.parse::<u16>() {
                 Ok(n) if n != 0 && p.bytes().all(|b| b.is_ascii_digit()) => n,
@@ -257,15 +261,16 @@ impl Url {
         if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
             return Err("the path has spaces or control characters in it");
         }
-        Ok(Url { host: String::from(host), port, path: String::from(path) })
+        Ok(Url { secure, host: String::from(host), port, path: String::from(path) })
     }
 
     /// The `Host` header's value: the host, bracketed if an IPv6 address, and the port unless
-    /// it is 80.
+    /// it is the scheme's own (80, or 443 for https).
     fn host_header(&self) -> String {
         let host =
             if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        if self.port == 80 { host } else { format!("{host}:{}", self.port) }
+        let default = if self.secure { 443 } else { 80 };
+        if self.port == default { host } else { format!("{host}:{}", self.port) }
     }
 }
 
@@ -484,7 +489,7 @@ mod tests {
     }
 
     fn url(host: &str, port: u16, path: &str) -> Url {
-        Url { host: host.into(), port, path: path.into() }
+        Url { secure: false, host: host.into(), port, path: path.into() }
     }
 
     #[test]
@@ -497,8 +502,11 @@ mod tests {
         assert_eq!(Url::parse("http://10.0.2.2:7007"), Ok(url("10.0.2.2", 7007, "/")));
         assert_eq!(Url::parse("http://[::1]:8000/x"), Ok(url("::1", 8000, "/x")));
         assert_eq!(Url::parse("[fe80::1]"), Ok(url("fe80::1", 80, "/")));
+        let secure = Url { secure: true, ..url("example.com", 443, "/") };
+        assert_eq!(Url::parse("https://example.com"), Ok(secure.clone()));
+        assert_eq!(secure.host_header(), "example.com");
+        assert_eq!(Url::parse("https://example.com:8443/"), Ok(Url { port: 8443, ..secure }));
         for bad in [
-            "https://example.com",
             "ftp://example.com",
             "http://",
             "http://:80/",
