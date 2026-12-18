@@ -255,6 +255,14 @@ fn server(dir: &Path, extra: &[&str]) -> Server {
     Server { child, port }
 }
 
+/// Whether this computer's OpenSSL has ML-KEM (3.5 and later).
+fn openssl_has_ml_kem() -> bool {
+    Command::new("openssl")
+        .args(["list", "-kem-algorithms"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ML-KEM-768"))
+}
+
 /// Seconds since 1970, now.
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
@@ -352,6 +360,11 @@ fn against_openssl_every_key_suite_and_group() {
             (&["-groups", "P-256"], false, "TLSv1.3"),
         ];
         for (extra, aes_first, want) in cases {
+            // OpenSSL before 3.5 (GitHub's runners have 3.0) has no ML-KEM to serve the hybrid.
+            if extra.contains(&"X25519MLKEM768") && !openssl_has_ml_kem() {
+                std::eprintln!("skipped X25519MLKEM768: this OpenSSL has no ML-KEM");
+                continue;
+            }
             let s = server(&dir.0, extra);
             let result = fetch(config(root.clone(), now(), *aes_first), s.port, "www.test.pbr");
             let (c, reply) = result.unwrap_or_else(|e| panic!("{kind} {extra:?}: {e:?}"));

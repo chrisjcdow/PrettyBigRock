@@ -1118,6 +1118,14 @@ fn ml_kem_division_free() {
     }
 }
 
+/// Whether this computer's OpenSSL has ML-KEM (3.5 and later; GitHub's runners have 3.0).
+fn openssl_has_ml_kem() -> bool {
+    Command::new("openssl")
+        .args(["list", "-kem-algorithms"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ML-KEM-768"))
+}
+
 /// Runs openssl, answering its success, or `None` if it isn't installed or lacks ML-KEM.
 fn openssl_status(args: &[&std::ffi::OsStr]) -> Option<bool> {
     let out = Command::new("openssl").args(args).output().ok()?;
@@ -1130,6 +1138,10 @@ fn openssl_status(args: &[&std::ffi::OsStr]) -> Option<bool> {
 #[test]
 fn ml_kem_against_openssl() {
     use std::ffi::OsStr;
+    if !openssl_has_ml_kem() {
+        std::eprintln!("skipped: this OpenSSL has no ML-KEM");
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("pbr-mlkem-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (key, public, ct_path, ss_path) =
@@ -1403,8 +1415,14 @@ fn aes_siv_against_python() {
     let mut rng = Rng(0x0005_1f51);
     let mut cases = Vec::new();
     for round in 0..30 {
-        let (key, ad, nonce, pt) =
-            (rng.bytes(32), rng.bytes(round * 5 % 30), rng.bytes(16), rng.bytes(round * 23 % 100));
+        // (At least a byte of each: older versions of `cryptography`, as on GitHub's runners,
+        // refuse empty ones.)
+        let (key, ad, nonce, pt) = (
+            rng.bytes(32),
+            rng.bytes(round * 5 % 30 + 1),
+            rng.bytes(16),
+            rng.bytes(round * 23 % 100 + 1),
+        );
         cases.push((key, ad, nonce, pt));
     }
     let input: String = cases
