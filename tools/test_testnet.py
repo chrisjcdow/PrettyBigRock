@@ -719,6 +719,167 @@ def test_tcp_resets():
     assert not c.segments() and not w.router.conns
 
 
+# ------------------------------------------------------------------------------------------
+# Hostile mode.
+
+ME4 = socket.inet_aton("192.168.77.100")
+
+
+def attack(w, text, family=4):
+    """Asks for an attack from port 41000; answers the frames it sent besides the answer, and
+    the answer's text."""
+    if family == 4:
+        w.put(udp4_frame(ME4, R4, 41000, 7777, text.encode()))
+    else:
+        w.put(eth(ROUTER_MAC, 0x86DD, ip6(C6, R6, 17, udp(C6, R6, 41000, 7777, text.encode()))))
+    frames = w.take()
+    assert frames, "no answer to %r" % text
+    d = parse(frames[-1])
+    assert d["proto"] == 17 and d["l4"][:4] == struct.pack("!HH", 7777, 41000)
+    return frames[:-1], d["l4"][8:].decode()
+
+
+def checksums_right(frame):
+    """Whether every checksum in an IP frame adds up (parse's checks, without failing)."""
+    try:
+        parse(frame)
+        return True
+    except AssertionError:
+        return False
+
+
+def test_hostile_mode_only_when_asked():
+    w = Wire()
+    w.put(udp4_frame(ME4, R4, 41000, 7777, b"attack hello 5000"))
+    d = only(w.take())
+    assert d["proto"] == 1 and d["l4"][:2] == b"\x03\x03", "port 7777 closed without --hostile"
+    w = Wire(hostile=True)
+    assert attack(w, "attack hello 5000") == ([], "done hello")
+    assert attack(w, "attack nothing 5000") == ([], "unknown nothing")
+    assert attack(w, "hello") == ([], "what?")
+
+
+def test_hostile_checksums():
+    for family in (4, 6):
+        w = Wire(hostile=True)
+        frames, said = attack(w, "attack checksums 5000", family)
+        assert said == "done checksums"
+        assert len(frames) == (4 if family == 4 else 3)
+        assert not any(checksums_right(f) for f in frames), "each one has a wrong checksum"
+
+
+def reassemble(frames, family):
+    """{identification: (pieces as (offset, bytes, more))} from IPv4 or IPv6 fragments."""
+    out = {}
+    for f in frames:
+        p = f[14:]
+        if family == 4:
+            ident, frag = struct.unpack("!HH", p[4:8])
+            n = int.from_bytes(p[2:4], "big")
+            out.setdefault(ident, []).append(((frag & 0x1FFF) * 8, p[20:n], bool(frag & 0x2000)))
+        else:
+            assert p[6] == 44
+            nh, _, off, ident = struct.unpack("!BBHI", p[40:48])
+            assert nh == 17
+            out.setdefault(ident, []).append(((off >> 3) * 8, p[48:], bool(off & 1)))
+    return out
+
+
+def test_hostile_fragments():
+    for family in (4, 6):
+        w = Wire(hostile=True)
+        frames, said = attack(w, "attack fragments 5000", family)
+        assert said == "done fragments"
+        sets = list(reassemble(frames, family).values())
+        assert len(sets) == 3
+        whole, overlapping, far = sets
+        # The first: three pieces out of order that join into one good datagram to port 5000.
+        assert [o for o, _, _ in whole] == [1200, 0, 600] and not whole[0][2]
+        seg = b"".join(b for _, b, _ in sorted(whole))
+        src, dst = (R4, ME4) if family == 4 else (R6, C6)
+        assert csum(pseudo(src, dst, 17, len(seg)) + seg) == 0
+        assert seg[2:4] == struct.pack("!H", 5000)
+        assert seg[8:].startswith(b"whole, from three fragments out of order: ")
+        # The second overlaps; the third would end past 65535.
+        (o1, b1, _), (o2, _, _) = overlapping
+        assert o2 < o1 + len(b1)
+        (o, b, more), = far
+        assert o + len(b) + (20 if family == 4 else 0) > 65535 - 8 and more
+
+
+def test_hostile_flood():
+    w = Wire(hostile=True)
+    frames, said = attack(w, "attack flood 5000")
+    assert said == "done flood" and len(frames) == 8000
+    arps = [f for f in frames if f[12:14] == b"\x08\x06"]
+    assert len(arps) == 2000 and len({f[6:12] for f in arps}) > 1900, "from made-up machines"
+    w = Wire(hostile=True)
+    frames, said = attack(w, "attack flood 5000", 6)
+    nss = [f for f in frames if f[12:14] == b"\x86\xdd" and f[20] == 58 and f[54] == 135]
+    assert said == "done flood" and len(nss) == 2000 and all(f[21] == 255 for f in nss)
+
+
+def test_hostile_reset():
+    w = Wire(hostile=True)
+    c = Client(w, 7)
+    c.connect()
+    frames, said = attack(w, "attack reset 5000 %d" % c.sport)
+    assert said == "done reset" and len(frames) == 5
+    segs = [parse(f)["l4"] for f in frames]
+    flags = [struct.unpack("!H", s[12:14])[0] & 0x3F for s in segs]
+    seqs = [struct.unpack("!I", s[4:8])[0] for s in segs]
+    acks = [struct.unpack("!I", s[8:12])[0] for s in segs]
+    assert flags == [0x14, 0x14, 0x02, 0x18, 0x18]
+    assert seqs[0] == (c.rcv + (1 << 30)) & 0xFFFFFFFF, "a reset outside the window"
+    assert seqs[1] == c.rcv + 1, "a reset inside it, but not exactly next"
+    assert seqs[3] == (c.rcv + (1 << 30)) & 0xFFFFFFFF and segs[3][20:] == b"forged data"
+    assert acks[4] == c.seq + (1 << 20), "acknowledging bytes never sent"
+    # The connection is still there afterwards (on testnet's side).
+    assert w.router.conns
+    assert attack(w, "attack reset 5000 1") == ([], "done reset")
+
+
+def test_hostile_router_advertisements():
+    w = Wire(hostile=True)
+    frames, said = attack(w, "attack ra 5000", 6)
+    assert said == "done ra" and len(frames) == 5
+    hops = [f[21] for f in frames]
+    srcs = [f[22:38] for f in frames]
+    assert hops == [64, 255, 255, 255, 255]
+    assert srcs[1][:2] == b"\xfd\x77" and all(s[:2] == b"\xfe\x80" for i, s in
+                                                enumerate(srcs) if i != 1)
+    assert not checksums_right(frames[2]) and checksums_right(frames[3])
+    valid, preferred = struct.unpack("!II", frames[3][54 + 16 + 8 + 4:54 + 16 + 8 + 12])
+    assert preferred > valid
+    assert frames[4][54 + 16 + 8 + 2] == 96, "a 96-bit prefix"
+    assert all(f[54 + 16 + 8 + 16:54 + 16 + 8 + 22] == bytes.fromhex("20010db80bad")
+               for f in frames)
+
+
+def test_hostile_dns():
+    w = Wire(hostile=True)
+    q = dns_query("slow.test.pbr", 1, ident=0x1234)
+    w.put(udp4_frame(ME4, R4, 5353, 53, q))
+    assert len(w.take()) == 1, "not armed yet: the true answer only"
+    assert attack(w, "attack dns 5000") == ([], "done dns")
+    w.put(udp4_frame(ME4, R4, 5353, 53, q))
+    lies = [parse(f) for f in w.take()]
+    assert len(lies) == 4
+    for d in lies:
+        a = dns_parse(d["l4"][8:])
+        assert a["an"] and a["an"][0][-1] == b"\x06\x06\x06\x06"
+    ids = [struct.unpack("!H", d["l4"][8:10])[0] for d in lies]
+    sports = [struct.unpack("!H", d["l4"][:2])[0] for d in lies]
+    assert ids[0] != 0x1234 and ids[1:] == [0x1234] * 3
+    assert sports == [53, 5353, 53, 53]
+    assert b"\x04slox" in lies[2]["l4"] and lies[3]["src"] == socket.inet_aton("192.168.77.2")
+    w.tick(0.3)
+    d = only(w.take())
+    a = dns_parse(d["l4"][8:])
+    assert struct.unpack("!H", d["l4"][8:10])[0] == 0x1234
+    assert a["an"][0][-1] == R4
+
+
 def test_retransmitted_syn_ack():
     w = Wire()
     c = Client(w, 80)

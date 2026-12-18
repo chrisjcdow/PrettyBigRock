@@ -22,7 +22,8 @@ Frames come and go one of two ways:
 Other options: --no-ipv4 or --no-ipv6 (a network with only one of them), --lease SECONDS
 (DHCP's lease time, 3600 by default), --ntp-offset SECONDS (how far NTP's time is from this
 computer's), --ra-interval SECONDS (how often routers are announced unasked, 60 by default),
---ntp-servers N (how many IPv4 addresses answer NTP, 1 to 3, 3 by default).
+--ntp-servers N (how many IPv4 addresses answer NTP, 1 to 3, 3 by default), --pcap FILE
+(every frame both ways, for tcpdump or Wireshark to read).
 
 The network (fixed, so tests can name what they expect):
 
@@ -52,8 +53,31 @@ itself stays off that port and testnet.py is the only thing there:
   sudo ip link set eth0 up
   sudo python3 tools/testnet.py --raw eth0
 
-Hostile mode (note 0043: bad checksums, fragments, floods, lying answers) comes with the
-network stack it attacks, in stage 7.
+Hostile mode (--hostile; note 0043, section 2) is a list of named attacks the machine under
+test asks for, so that it can check afterwards that it still works: a UDP datagram to the
+router's port 7777, "attack NAME PORT [ARG]", is carried out against the address it came from,
+and answered "done NAME" from port 7777 to the port it came from, once the attack is over.
+Datagrams an attack means to be delivered (or not) go to PORT, before the answer, so the
+machine knows exactly what got through. Without --hostile, port 7777 is closed like any other.
+The attacks (each says what the machine must do):
+
+  hello         nothing: for finding out whether hostile mode is on
+  checksums     UDP, IPv4 header, ICMP and TCP checksums wrong: nothing is delivered
+  fragments     a datagram in three fragments out of order, which must arrive whole; one
+                whose fragments overlap, and one reaching past 64 KiB, which must not arrive
+  flood         thousands of pings, datagrams to a closed port, and ARP or neighbour
+                solicitations from made-up machines: the machine must still answer after
+  reset ARG     forged resets (one outside the window, one inside it but not exactly next),
+                a SYN, data outside the window and an acknowledgement of bytes never sent,
+                into the machine's TCP connection to the echo port from its port ARG: the
+                connection must carry on (RFC 5961)
+  ra            router advertisements that must be ignored: hop limit below 255, from an
+                address that isn't link-local, a bad checksum, a preferred lifetime longer
+                than the valid one, a prefix that isn't 64 bits; none of their prefixes,
+                2001:db8:bad:N::/64, may become an address
+  dns           until the program ends, each question about slow.test.pbr gets four forged
+                answers first (wrong ID; from the wrong port; about another name; from another
+                address), all saying 6.6.6.6 or 2001:db8:bad::6, and the true one 0.3 s later
 """
 
 import argparse
@@ -182,7 +206,7 @@ def make_zone(ipv4, ipv6):
     def add(name, rtype, data):
         zone.setdefault(name, []).append((rtype, data))
 
-    for host in ("", "router.", "www.", "ntp."):
+    for host in ("", "router.", "www.", "ntp.", "slow."):
         if ipv4:
             add(host + DOMAIN, T_A, ROUTER4)
         if ipv6:
@@ -738,6 +762,232 @@ class EchoApp:
 
 
 LISTENERS = {80: HttpApp, 53: DnsTcpApp, 7: EchoApp}
+
+
+# ------------------------------------------------------------------------------------------
+# Hostile mode (see the top).
+
+HOSTILE_PORT = 7777
+LIE4 = bytes([6, 6, 6, 6])
+LIE6 = socket.inet_pton(socket.AF_INET6, "2001:db8:bad::6")
+BAD_PREFIX = socket.inet_pton(socket.AF_INET6, "2001:db8:bad::")
+FAKE_LL = socket.inet_pton(socket.AF_INET6, "fe80::bad")
+FAKE_ULA = socket.inet_pton(socket.AF_INET6, "fd77::bad")
+
+
+class Hostile:
+    """The attacks, against one machine at a time."""
+
+    def __init__(self, router):
+        self.r = router
+        self.dns_armed = False
+
+    def request(self, family, src, dst, sport, text):
+        parts = text.split()
+        if len(parts) < 3 or parts[0] != "attack" or not parts[2].isdigit():
+            return self.r.send_udp(family, dst, src, HOSTILE_PORT, sport, b"what?")
+        name, port, args = parts[1], int(parts[2]), parts[3:]
+        attack = getattr(self, "attack_" + name, None)
+        if attack is None:
+            return self.r.send_udp(family, dst, src, HOSTILE_PORT, sport,
+                                   b"unknown " + name.encode())
+        self.r.log("hostile: %s against %s" % (name, text_ip(src)))
+        attack(family, src, dst, port, args)
+        self.r.send_udp(family, dst, src, HOSTILE_PORT, sport, b"done " + name.encode())
+
+    # Building packets that are wrong on purpose.
+    def ip_packet(self, family, src, dst, proto, payload, ident=None, frag=0, hop=64):
+        """An IP header (IPv4's with a correct checksum) and `payload`, as bytes."""
+        if family == 4:
+            ident = self.r.ident if ident is None else ident
+            hdr = bytearray(struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), ident,
+                                        frag, hop, proto, 0, src, dst))
+            struct.pack_into("!H", hdr, 10, checksum(hdr))
+            return bytes(hdr) + payload
+        return struct.pack("!IHBB", 6 << 28, len(payload), proto, hop) + src + dst + payload
+
+    def raw(self, family, dst, packet, mac=None):
+        mac = mac or self.r.mac_for(dst)
+        if mac is not None:
+            self.r.ether(mac, ETH_IPV4 if family == 4 else ETH_IPV6, packet)
+
+    def udp_segment(self, src, dst, sport, dport, data, wrong=False):
+        seg = bytearray(struct.pack("!HHHH", sport, dport, 8 + len(data), 0) + data)
+        c = checksum(pseudo_header(src, dst, PROTO_UDP, len(seg)) + seg) or 0xFFFF
+        if wrong:
+            c = (c ^ 0x5A5A) or 0x1234  # wrong, and never 0 (no checksum, for IPv4)
+        struct.pack_into("!H", seg, 6, c)
+        return bytes(seg)
+
+    # The attacks.
+    def attack_hello(self, family, guest, me, port, args):
+        pass
+
+    def attack_checksums(self, family, guest, me, port, args):
+        self.raw(family, guest, self.ip_packet(family, me, guest, PROTO_UDP, self.udp_segment(
+            me, guest, 9999, port, b"a bad UDP checksum", wrong=True)))
+        if family == 4:
+            pkt = bytearray(self.ip_packet(4, me, guest, PROTO_UDP, self.udp_segment(
+                me, guest, 9999, port, b"a bad IPv4 header checksum")))
+            pkt[10] ^= 0x5A
+            self.raw(4, guest, bytes(pkt))
+        # A ping with a bad checksum, which must not be answered (nor crash anything), and a
+        # TCP SYN with one.
+        echo = bytearray(struct.pack("!BBHHH", 8 if family == 4 else 128, 0, 0, 1, 1) + b"x" * 8)
+        if family == 4:
+            struct.pack_into("!H", echo, 2, checksum(echo) ^ 0x5A5A)
+            proto = PROTO_ICMP
+        else:
+            c = checksum(pseudo_header(me, guest, PROTO_ICMP6, len(echo)) + echo)
+            struct.pack_into("!H", echo, 2, c ^ 0x5A5A)
+            proto = PROTO_ICMP6
+        self.raw(family, guest, self.ip_packet(family, me, guest, proto, bytes(echo)))
+        syn = bytearray(struct.pack("!HHIIHHHH", 9999, port, 1, 0, 5 << 12 | SYN, WINDOW, 0, 0))
+        c = checksum(pseudo_header(me, guest, PROTO_TCP, len(syn)) + syn)
+        struct.pack_into("!H", syn, 16, c ^ 0x5A5A)
+        self.raw(family, guest, self.ip_packet(family, me, guest, PROTO_TCP, bytes(syn)))
+
+    def fragments(self, family, me, guest, seg, pieces, ident):
+        """Sends UDP segment `seg` as fragments: `pieces` is a list of (start, end) byte
+        ranges of it, each start a multiple of 8, sent in the order given."""
+        for start, end in pieces:
+            more = end < len(seg)
+            body = seg[start:end]
+            if family == 4:
+                frag = (start // 8) | (0x2000 if more else 0)
+                self.raw(4, guest, self.ip_packet(4, me, guest, PROTO_UDP, body, ident, frag))
+            else:
+                # The fragment header (RFC 8200, 4.5): next header, reserved, offset in units of
+                # 8 bytes with the "more" flag, and the identification.
+                fh = struct.pack("!BBHI", PROTO_UDP, 0, (start // 8) << 3 | (1 if more else 0),
+                                 ident)
+                self.raw(6, guest, self.ip_packet(6, me, guest, 44, fh + body))
+
+    def attack_fragments(self, family, guest, me, port, args):
+        ident = self.r.rng.getrandbits(16 if family == 4 else 32)
+        whole = b"whole, from three fragments out of order: " + bytes(range(256)) * 8
+        seg = self.udp_segment(me, guest, 9999, port, whole)
+        n = len(seg)
+        self.fragments(family, me, guest, seg, [(1200, n), (0, 600), (600, 1200)], ident)
+        # Overlapping: the second piece starts 8 bytes inside the first (RFC 5722: abandon).
+        seg = self.udp_segment(me, guest, 9999, port, b"overlapping fragments: " + b"o" * 1500)
+        self.fragments(family, me, guest, seg, [(0, 800), (792, len(seg))], ident + 1)
+        # A piece that would end past 65535 bytes, the most an IP packet can hold.
+        body = b"z" * 64
+        if family == 4:
+            self.raw(4, guest, self.ip_packet(4, me, guest, PROTO_UDP, body, ident + 2,
+                                              (65520 // 8) | 0x2000))
+        else:
+            fh = struct.pack("!BBHI", PROTO_UDP, 0, (65520 // 8) << 3 | 1, ident + 2)
+            self.raw(6, guest, self.ip_packet(6, me, guest, 44, fh + body))
+
+    def attack_flood(self, family, guest, me, port, args):
+        rng = self.r.rng
+        for i in range(3000):
+            echo = bytearray(struct.pack("!BBHHH", 8 if family == 4 else 128, 0, 0, 0x77, i))
+            if family == 4:
+                struct.pack_into("!H", echo, 2, checksum(echo))
+                self.raw(4, guest, self.ip_packet(4, me, guest, PROTO_ICMP, bytes(echo)))
+            else:
+                c = checksum(pseudo_header(me, guest, PROTO_ICMP6, len(echo)) + echo)
+                struct.pack_into("!H", echo, 2, c)
+                self.raw(6, guest, self.ip_packet(6, me, guest, PROTO_ICMP6, bytes(echo)))
+        for i in range(3000):
+            self.raw(family, guest, self.ip_packet(family, me, guest, PROTO_UDP,
+                                                   self.udp_segment(me, guest, 9999, 9,
+                                                                    b"flood")))
+        # Made-up machines asking for the guest, each from its own hardware address: the guest
+        # learns each as a neighbour, which fills its cache.
+        mac = self.r.mac_for(guest)
+        for i in range(2000):
+            fake_mac = bytes([2, 0x66]) + struct.pack("!I", rng.getrandbits(32))
+            if family == 4:
+                fake_ip = NET4[:3] + bytes([200 + i % 50])
+                arp = struct.pack("!HHBBH", 1, ETH_IPV4, 6, 4, 1) + fake_mac + fake_ip + \
+                    b"\0" * 6 + guest
+                self.r.send_frame(BROADCAST_MAC + fake_mac + struct.pack("!H", ETH_ARP) + arp)
+            elif mac is not None:
+                fake_ip = b"\xfe\x80" + b"\0" * 6 + fake_mac[:3] + b"\xff\xfe" + fake_mac[3:]
+                ns = bytearray(struct.pack("!BBHI", 135, 0, 0, 0) + guest +
+                               struct.pack("!BB", 1, 1) + fake_mac)
+                c = checksum(pseudo_header(fake_ip, guest, PROTO_ICMP6, len(ns)) + ns)
+                struct.pack_into("!H", ns, 2, c)
+                pkt = self.ip_packet(6, fake_ip, guest, PROTO_ICMP6, bytes(ns), hop=255)
+                self.r.send_frame(mac + fake_mac + struct.pack("!H", ETH_IPV6) + pkt)
+
+    def attack_reset(self, family, guest, me, port, args):
+        theirs = int(args[0]) if args and args[0].isdigit() else -1
+        conn = next((c for c in self.r.conns.values() if c.lport == 7 and c.rport == theirs),
+                    None)
+        if conn is None:
+            self.r.log("hostile: no echo connection from port %d" % theirs)
+            return
+
+        def segment(seq, ack, flags, data=b""):
+            hdr = struct.pack("!HHIIHHHH", conn.lport, conn.rport, seq & SEQ, ack & SEQ,
+                              5 << 12 | flags, WINDOW, 0, 0)
+            self.r.send_ip(conn.family, conn.local, conn.remote, PROTO_TCP, hdr + data,
+                           checksummed=16)
+
+        nxt, ack = conn.snd_nxt, conn.rcv_nxt
+        segment(nxt + (1 << 30), ack, RST | ACK)           # far outside the window
+        segment(nxt + 1, ack, RST | ACK)                   # inside it, but not exactly next
+        segment(nxt, ack, SYN)                             # a SYN mid-connection
+        segment(nxt + (1 << 30), ack, ACK | PSH, b"forged data")
+        segment(nxt, ack + (1 << 20), ACK | PSH, b"")      # acknowledging bytes never sent
+
+    def attack_ra(self, family, guest, me, port, args):
+        if not self.r.ipv6:
+            return
+
+        def advert(src, prefix_no, hop=255, plen=64, valid=86400, preferred=14400,
+                   bad_sum=False):
+            prefix = BAD_PREFIX[:6] + struct.pack("!H", prefix_no) + b"\0" * 8
+            msg = bytearray(struct.pack("!BBHBBHII", 134, 0, 0, 64, 0, 1800, 0, 0))
+            msg += struct.pack("!BB", 1, 1) + bytes([2, 0x66, 0, 0, 0, prefix_no])
+            msg += struct.pack("!BBBBIII", 3, 4, plen, 0xC0, valid, preferred, 0) + prefix
+            c = checksum(pseudo_header(src, ALL_NODES, PROTO_ICMP6, len(msg)) + msg)
+            struct.pack_into("!H", msg, 2, c ^ (0x5A5A if bad_sum else 0))
+            self.raw(6, ALL_NODES, self.ip_packet(6, src, ALL_NODES, PROTO_ICMP6, bytes(msg),
+                                                  hop=hop))
+
+        advert(FAKE_LL, 1, hop=64)                       # come through a router
+        advert(FAKE_ULA, 2)                              # not from a link-local address
+        advert(FAKE_LL, 3, bad_sum=True)                 # a bad checksum
+        advert(FAKE_LL, 4, valid=600, preferred=86400)   # preferred longer than valid
+        advert(FAKE_LL, 5, plen=96)                      # not a 64-bit prefix (RFC 4862)
+
+    def attack_dns(self, family, guest, me, port, args):
+        self.dns_armed = True
+
+    def dns_question(self, family, src, dst, sport, query, answer):
+        """A question about slow.test.pbr while armed: the forgeries now, the truth later."""
+        if len(query) < 12:
+            return
+        ident = struct.unpack("!H", query[:2])[0]
+        lie = LIE4 if query.find(b"\x00\x01\x00\x01", 12) > 0 else LIE6
+        rtype = T_A if lie == LIE4 else T_AAAA
+
+        def forged(ident, name, rtype):
+            w = DnsWriter()
+            labels = labels_of(name)
+            head = struct.pack("!HHHHHH", ident, 0x8180, 1, 1, 0, 0)
+            w.buf += head
+            w.name(labels)
+            w.buf += struct.pack("!HH", rtype, CLASS_IN)
+            w.record(labels, rtype, TTL, lie)
+            return bytes(w.buf)
+
+        name = "slow." + DOMAIN
+        other4 = NET4[:3] + b"\x02"
+        other6 = FAKE_ULA
+        self.r.send_udp(family, dst, src, 53, sport, forged(ident ^ 0x5A5A, name, rtype))
+        self.r.send_udp(family, dst, src, 5353, sport, forged(ident, name, rtype))
+        self.r.send_udp(family, dst, src, 53, sport, forged(ident, "slox." + DOMAIN, rtype))
+        self.r.send_udp(family, other4 if family == 4 else other6, src, 53, sport,
+                        forged(ident, name, rtype))
+        if answer is not None:
+            self.r.later(0.3, lambda: self.r.send_udp(family, dst, src, 53, sport, answer))
 MAX_CONNECTIONS = 256
 
 
@@ -747,7 +997,8 @@ MAX_CONNECTIONS = 256
 
 class Router:
     def __init__(self, send, ipv4=True, ipv6=True, lease=3600, ntp_offset=0.0,
-                 ra_interval=60.0, log=None, wall=time.time, seed=None, ntp_servers=3):
+                 ra_interval=60.0, log=None, wall=time.time, seed=None, ntp_servers=3,
+                 hostile=False):
         self.send_frame = send
         self.ipv4, self.ipv6 = ipv4, ipv6
         self.lease_time = lease
@@ -755,6 +1006,8 @@ class Router:
         # The IPv4 addresses answering NTP: the router's, and up to two more.
         self.ntp4 = [ROUTER4, NET4[:3] + b"\x02", NET4[:3] + b"\x03"][:max(1, min(3, ntp_servers))]
         self.ra_interval = ra_interval
+        self.hostile = Hostile(self) if hostile else None
+        self.pending = []  # (when, what to do): replies held back on purpose
         self.log = log or (lambda line: None)
         self.wall = wall
         self.rng = random.Random(seed)
@@ -777,16 +1030,24 @@ class Router:
             self.log("dropped: %s (said once; counted after)" % reason)
 
     # Time.
+    def later(self, seconds, what):
+        """Does `what` in `seconds`."""
+        self.pending.append((self.now + seconds, what))
+
     def poll(self, now):
         """Does whatever is due by `now`; answers when it next needs calling (or None)."""
         self.now = now
+        due = [w for w in self.pending if w[0] <= now]
+        self.pending = [w for w in self.pending if w[0] > now]
+        for _, what in due:
+            what()
         if self.ipv6 and now >= self.next_ra:
             self.send_ra(ALL_NODES, None)
             self.next_ra = now + self.ra_interval
         for conn in list(self.conns.values()):
             conn.tick(now)
         times = [c.deadline() for c in self.conns.values()]
-        times = [t for t in times if t is not None]
+        times = [t for t in times if t is not None] + [w[0] for w in self.pending]
         if self.ipv6:
             times.append(self.next_ra)
         return min(times) if times else None
@@ -1039,8 +1300,12 @@ class Router:
         elif dport == 53 and dst in (ROUTER4, ROUTER6, ROUTER_LL):
             msg, said = dns_answer(self.zone, data, 512)
             self.log("DNS from %s: %s" % (text_ip(src), said))
-            if msg is not None:
+            if self.hostile and self.hostile.dns_armed and b"\x04slow" in data[12:]:
+                self.hostile.dns_question(family, src, dst, sport, data, msg)
+            elif msg is not None:
                 self.send_udp(family, dst, src, 53, sport, msg)
+        elif dport == HOSTILE_PORT and self.hostile and dst in (ROUTER4, ROUTER6, ROUTER_LL):
+            self.hostile.request(family, src, dst, sport, data.decode("ascii", "replace"))
         elif dport == 123 and (dst in (ROUTER4, ROUTER6, ROUTER_LL) or dst in self.ntp4):
             self.ntp(family, src, dst, sport, data)
         elif dst in (ROUTER4, ROUTER6, ROUTER_LL):
@@ -1351,6 +1616,9 @@ def main():
     ap.add_argument("--ntp-offset", type=float, default=0.0)
     ap.add_argument("--ra-interval", type=float, default=60.0)
     ap.add_argument("--ntp-servers", type=int, default=3, choices=[1, 2, 3])
+    ap.add_argument("--pcap", metavar="FILE", help="record every frame, both ways")
+    ap.add_argument("--hostile", action="store_true",
+                    help="carry out the attacks the machine asks for (see the top)")
     args = ap.parse_args()
     if args.no_ipv4 and args.no_ipv6:
         ap.error("a network needs IPv4 or IPv6")
@@ -1364,9 +1632,28 @@ def main():
         print("testnet %9.3f: %s" % (time.monotonic() - start, line), flush=True)
 
     link = StreamLink(args.stream, log) if args.stream else RawLink(args.raw, log)
-    router = Router(link.send, ipv4=not args.no_ipv4, ipv6=not args.no_ipv6,
+    send, deliver = link.send, None
+    if args.pcap:
+        # The classic pcap format: a file header (magic, version 2.4, no time zone, accuracy 0,
+        # frames up to 65535 bytes, Ethernet), then each frame after its time and lengths.
+        pcap = open(args.pcap, "wb")
+        pcap.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+
+        def record(frame):
+            t = time.time()
+            pcap.write(struct.pack("<IIII", int(t), int(t % 1 * 1e6), len(frame), len(frame)))
+            pcap.write(frame)
+            pcap.flush()
+
+        def send(frame, out=link.send):
+            record(frame)
+            out(frame)
+
+        deliver = record
+    router = Router(send, ipv4=not args.no_ipv4, ipv6=not args.no_ipv6,
                     lease=args.lease, ntp_offset=args.ntp_offset,
-                    ra_interval=args.ra_interval, log=log, ntp_servers=args.ntp_servers)
+                    ra_interval=args.ra_interval, log=log, ntp_servers=args.ntp_servers,
+                    hostile=args.hostile)
     sel = selectors.DefaultSelector()
     watched = set()
     log("the router is 192.168.77.1 and fd77::1%s%s" % (
@@ -1382,8 +1669,8 @@ def main():
                 sel.register(s, selectors.EVENT_READ)
             watched = socks
             for key, _ in sel.select(None if due is None else max(0.0, due - now)):
-                link.readable(key.fileobj,
-                              lambda frame: router.receive(frame, time.monotonic()))
+                link.readable(key.fileobj, lambda frame: (
+                    deliver and deliver(frame), router.receive(frame, time.monotonic())))
     except KeyboardInterrupt:
         pass
     finally:
