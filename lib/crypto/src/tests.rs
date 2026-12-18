@@ -552,6 +552,137 @@ fn ed25519_against_openssl() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---- HMAC and HKDF ------------------------------------------------------------------------
+
+use crate::hmac::{Hmac, hkdf_expand, hkdf_extract};
+
+// RFC 4231, section 4: (key, data, HMAC-SHA-256, HMAC-SHA-384, HMAC-SHA-512); test case 5,
+// whose output is cut short, left out.
+const RFC4231: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "4869205468657265",
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+        "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6",
+        "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+    ),
+    (
+        "4a656665",
+        "7768617420646f2079612077616e7420666f72206e6f7468696e673f",
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+        "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649",
+        "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+    ),
+    (
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+        "88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27",
+        "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb",
+    ),
+    (
+        "0102030405060708090a0b0c0d0e0f10111213141516171819",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+        "3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb",
+        "b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd",
+    ),
+    (
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+        "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952",
+        "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+    ),
+    (
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e",
+        "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+        "6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e",
+        "e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58",
+    ),
+];
+
+#[test]
+fn hmac_rfc4231_vectors() {
+    for (key, data, h256, h384, h512) in RFC4231 {
+        let (key, data) = (unhex(key), unhex(data));
+        assert_eq!(hex(&Hmac::<Sha256>::mac(&key, &data)), *h256);
+        assert_eq!(hex(&Hmac::<Sha384>::mac(&key, &data)), *h384);
+        assert_eq!(hex(&Hmac::<Sha512>::mac(&key, &data)), *h512);
+        // In pieces, the same.
+        let mut h = Hmac::<Sha256>::new(&key);
+        for piece in data.chunks(7) {
+            h.update(piece);
+        }
+        assert_eq!(hex(&h.finish()), *h256);
+    }
+}
+
+#[test]
+fn hmac_against_openssl() {
+    let mut rng = Rng(0x4d4a_c000);
+    for round in 0..20 {
+        let key = rng.bytes(round * 13 % 200);
+        let data = rng.bytes(round * 71 % 500);
+        for (digest, ours) in [
+            ("SHA256", hex(&Hmac::<Sha256>::mac(&key, &data))),
+            ("SHA384", hex(&Hmac::<Sha384>::mac(&key, &data))),
+        ] {
+            let args =
+                ["mac", "-digest", digest, "-macopt", &format!("hexkey:{}", hex(&key)), "HMAC"];
+            let Some(out) = run("openssl", &args, &data) else {
+                std::eprintln!("skipped: no openssl");
+                return;
+            };
+            let theirs = String::from_utf8(out).unwrap().trim().to_lowercase();
+            assert_eq!(ours, theirs, "{digest}, round {round}");
+        }
+    }
+}
+
+// RFC 5869, appendix A, test cases 1 to 3 (SHA-256): (IKM, salt, info, PRK, OKM).
+const RFC5869: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "000102030405060708090a0b0c",
+        "f0f1f2f3f4f5f6f7f8f9",
+        "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+    ),
+    (
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+        "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244",
+        "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87",
+    ),
+    (
+        "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "",
+        "",
+        "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04",
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+    ),
+];
+
+#[test]
+fn hkdf_rfc5869_vectors() {
+    for (ikm, salt, info, prk, okm) in RFC5869 {
+        let got = hkdf_extract::<Sha256>(&unhex(salt), &unhex(ikm));
+        assert_eq!(hex(&got), *prk);
+        let mut out = std::vec![0u8; okm.len() / 2];
+        assert!(hkdf_expand::<Sha256>(&got, &unhex(info), &mut out));
+        assert_eq!(hex(&out), *okm);
+    }
+    // At most 255 hashes' worth.
+    let mut too_long = std::vec![1u8; 255 * 32 + 1];
+    assert!(!hkdf_expand::<Sha256>(&[0; 32], b"", &mut too_long));
+    assert!(too_long.iter().all(|b| *b == 0));
+    let mut most = std::vec![0u8; 255 * 32];
+    assert!(hkdf_expand::<Sha256>(&[0; 32], b"", &mut most));
+}
+
 // ---- X25519 ------------------------------------------------------------------------------
 
 use crate::x25519;

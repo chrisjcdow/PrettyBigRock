@@ -32,6 +32,7 @@ pub mod chacha20;
 pub mod ed25519;
 mod fiat;
 mod field25519;
+pub mod hmac;
 pub mod poly1305;
 pub mod sha2;
 pub mod sha3;
