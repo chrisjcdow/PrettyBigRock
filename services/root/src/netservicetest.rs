@@ -15,7 +15,8 @@
 //! - **on the test network** (`tools/testnet.py`, which the boot test runner attaches on some
 //!   configurations; note 0043, section 3), it also looks up names in `test.pbr` (one that
 //!   doesn't exist, and one with too many addresses for a UDP answer, so asked again over TCP)
-//!   and fetches a 1 MiB page over TCP from `www.test.pbr`, checking every byte. Whether the
+//!   and fetches a 1 MiB page over TCP from `www.test.pbr`, checking every byte, and a page over
+//!   TLS 1.3 (`lib/tls`), trusting only the test network's own CA (`tests/data/tls`). Whether the
 //!   machine is on the test network is what the runner checks, from the summary: this half
 //!   reports what it found;
 //! - **hostile mode** (`testnet.py --hostile`, note 0043, section 2): it asks the test network
@@ -186,10 +187,51 @@ fn router(ctl: &control::Client) -> Result<Address, String> {
     }
 }
 
+/// The test network's certificate authority, which only this test trusts.
+static TEST_CA: &[u8] = include_bytes!("../../../tests/data/tls/test-ca.der");
+
+/// `/hello.txt` from www.test.pbr over TLS 1.3 (`lib/tls`), through the grant `grant`, with the
+/// certificate checked against the test CA alone. Answers the suite agreed.
+fn https_page(grant: &granite::handle::Handle) -> Result<&'static str, String> {
+    use pbr_tls::stream::TlsStream;
+    let copy = grant.duplicate(rights::SEND).map_err(|e| format!("copying the grant: {e}"))?;
+    let tls_net = pbr_socket::Network::new(Some(copy), None, 30_000);
+    let ca =
+        pbr_x509::cert::Certificate::parse(TEST_CA).map_err(|e| format!("the test CA: {e:?}"))?;
+    let config = TlsStream::config(alloc::vec![pbr_x509::path::TrustAnchor::from_certificate(&ca)]);
+    let mut s = TlsStream::connect_with(&tls_net, "www.test.pbr", 443, 20_000, config)
+        .map_err(|e| format!("connecting with TLS: {e:?}"))?;
+    let suite = s.suite().map_or("?", pbr_tls::suite::Suite::name);
+    let request = b"GET /hello.txt HTTP/1.1\r\nHost: www.test.pbr\r\nConnection: close\r\n\r\n";
+    s.write_all(request, time::after_ms(FETCH_MS)).map_err(|e| format!("the request: {e:?}"))?;
+    let mut all = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n =
+            s.read(&mut buf, time::after_ms(FETCH_MS)).map_err(|e| format!("reading: {e:?}"))?;
+        if n == 0 {
+            break;
+        }
+        all.extend_from_slice(&buf[..n]);
+        if all.len() > 64 * 1024 {
+            return Err(String::from("the answer is far longer than it should be"));
+        }
+    }
+    if !all.starts_with(b"HTTP/1.1 200 OK\r\n")
+        || !all.ends_with(b"\r\n\r\nHello from the test network.\n")
+    {
+        return Err(format!("over TLS the answer was {:?}", String::from_utf8_lossy(&all)));
+    }
+    Ok(suite)
+}
+
 /// What the test network (`tools/testnet.py`) answers, if the machine is on it: `None` if
-/// `www.test.pbr` can't be looked up (another network). Otherwise its lookups, and its 1 MiB
-/// page fetched over TCP and checked byte by byte.
-fn test_network(net: &network::Client) -> Result<Option<String>, String> {
+/// `www.test.pbr` can't be looked up (another network). Otherwise its lookups, its 1 MiB page
+/// fetched over TCP and checked byte by byte, and a page over TLS 1.3 through `grant`.
+fn test_network(
+    net: &network::Client,
+    grant: &granite::handle::Handle,
+) -> Result<Option<String>, String> {
     let Ok(www) = net.resolve("www.test.pbr") else { return Ok(None) };
     let names: Vec<String> = www.iter().map(text).collect();
     // The router's own addresses: both on a network with both families, one apiece otherwise
@@ -210,9 +252,11 @@ fn test_network(net: &network::Client) -> Result<Option<String>, String> {
         return Err(format!("many.test.pbr gave {} addresses", many.len()));
     }
     let (took, over) = fetch_page(net)?;
+    let suite = https_page(grant)?;
     Ok(Some(format!(
         "on the test network: www.test.pbr is {}; a name that doesn't exist; many.test.pbr \
-         over TCP; its 1 MiB page fetched over {} and checked, in {} ms",
+         over TCP; its 1 MiB page fetched over {} and checked, in {} ms; a page over TLS 1.3 \
+         ({suite}), its certificate checked",
         names.join(" and "),
         if over.v6 { "IPv6" } else { "IPv4" },
         took / 1_000_000,
@@ -537,7 +581,7 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
                 Err(e) => return Err(format!("pinging the router {}: {e}", text(&to))),
             }
         }
-        test_net = test_network(&net)?;
+        test_net = test_network(&net, &kept.0)?;
         if test_net.is_some() {
             attacked = hostile_mode(sup, &net, &ctl)?;
         }

@@ -147,6 +147,8 @@ pub const TESTS: &[Config] = &[
             "answered a ping",
             "on the test network: www.test.pbr is ",
             "its 1 MiB page fetched over IP",
+            // TLS 1.3 (note 0039) through the stack, to testnet.py's HTTPS server.
+            "a page over TLS 1.3 (",
             "net: the clock was stepped by +100",
             // Hostile mode (note 0043, section 2): every attack, and the machine still working.
             "hostile mode over IPv4 and IPv6: checksums, fragments, a flood, forged resets",
@@ -250,6 +252,7 @@ pub const TESTS: &[Config] = &[
             "the router fe80::50:42ff:fe52:1 answered a ping",
             "on the test network: www.test.pbr is fd77::1;",
             "its 1 MiB page fetched over IPv6 and checked",
+            "a page over TLS 1.3 (",
             "hostile mode over IPv6: checksums, fragments, a flood, forged resets",
             "Sandbox self-test passed",
             "Supervision self-test passed",

@@ -41,27 +41,45 @@ pub struct TlsStream {
 
 impl TlsStream {
     /// Connects to `host` on `port` through the grant `net`, and does the handshake, all within
-    /// `timeout_ms`.
+    /// `timeout_ms`, checking the certificate against Mozilla's roots.
     pub fn connect(
         net: &Network,
         host: &str,
         port: u16,
         timeout_ms: u32,
     ) -> Result<TlsStream, StreamError> {
-        let deadline = time::after_ms(u64::from(timeout_ms));
-        let (conn, _) = net.connect(host, port, timeout_ms).map_err(StreamError::Socket)?;
-        let config = Config {
-            verifier: Box::new(WebPki {
-                roots: pbr_x509::roots::mozilla(),
-                now: time::wall_seconds() as i64,
-                built: built(),
-            }),
+        TlsStream::connect_with(
+            net,
+            host,
+            port,
+            timeout_ms,
+            TlsStream::config(pbr_x509::roots::mozilla()),
+        )
+    }
+
+    /// The usual configuration, trusting `roots`: the wall clock and the build's date for the
+    /// certificates' dates, the kernel's random numbers, and HTTP/1.1 offered.
+    pub fn config(roots: alloc::vec::Vec<pbr_x509::path::TrustAnchor<'static>>) -> Config {
+        Config {
+            verifier: Box::new(WebPki { roots, now: time::wall_seconds() as i64, built: built() }),
             // No AES instructions are used yet (note 0039, decision 3, is still to come), so
             // ChaCha20-Poly1305, fast in software, is offered first.
             aes_first: false,
             alpn: Some(b"http/1.1"),
             random: Box::new(granite::random::fill),
-        };
+        }
+    }
+
+    /// As [`TlsStream::connect`], with `config`.
+    pub fn connect_with(
+        net: &Network,
+        host: &str,
+        port: u16,
+        timeout_ms: u32,
+        config: Config,
+    ) -> Result<TlsStream, StreamError> {
+        let deadline = time::after_ms(u64::from(timeout_ms));
+        let (conn, _) = net.connect(host, port, timeout_ms).map_err(StreamError::Socket)?;
         let mut s = TlsStream { conn, client: Client::new(config, host), eof: false };
         while !s.client.is_connected() {
             s.flush(deadline)?;

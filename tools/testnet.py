@@ -38,7 +38,9 @@ The network (fixed, so tests can name what they expect):
                 steps its clock only when three servers agree (note 0038, section 8), so .2
                 and .3 answer NTP too (and ARP, and nothing else): three servers that are
                 really one clock, enough to show a wrong clock being stepped right
-  TCP           80 (HTTP: /, /hello.txt, /1mb, /10mb), 53 (DNS over TCP), 7 (echo)
+  TCP           80 (HTTP: /, /hello.txt, /1mb, /10mb), 443 (the same over TLS 1.3, with the test
+                certificate in tests/data/tls, which only the self-test trusts; left out when
+                the files aren't there), 53 (DNS over TCP), 7 (echo)
 
 The big pages are lines of 16 bytes, each its own offset in hexadecimal, so a byte out of
 place shows where it went wrong.
@@ -86,6 +88,7 @@ import random
 import selectors
 import signal
 import socket
+import ssl
 import struct
 import sys
 import time
@@ -759,6 +762,77 @@ class EchoApp:
 
     def eof(self):
         self.conn.close()
+
+
+class TlsApp:
+    """HTTPS: the web server behind TLS 1.3. Python's ssl module (OpenSSL) works on two memory
+    buffers rather than a socket: what arrives on the connection goes into one, what it writes
+    comes out of the other onto the connection, so TLS runs over this program's own TCP."""
+
+    context = None  # set by enable_tls
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.router, self.name = conn.router, conn.name + " (TLS)"
+        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.tls = TlsApp.context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+        self.inner = HttpApp(self)  # which sends and closes through this, as its connection
+        self.handshaken = False
+
+    # What HttpApp calls, as if this were its connection.
+    def send(self, data):
+        self.tls.write(data)
+        self.flush()
+
+    def close(self):
+        try:
+            self.tls.unwrap()  # close_notify
+        except ssl.SSLError:
+            pass  # the client's own close_notify hasn't come; ours is sent all the same
+        self.flush()
+        self.conn.close()
+
+    def flush(self):
+        out = self.outgoing.read()
+        if out:
+            self.conn.send(out)
+
+    # What the connection calls.
+    def data(self, data):
+        self.incoming.write(data)
+        try:
+            if not self.handshaken:
+                self.tls.do_handshake()
+                self.handshaken = True
+                self.router.log("%s: %s, %s" % (self.name, self.tls.version(), self.tls.cipher()[0]))
+            while True:
+                plain = self.tls.read(65536)
+                if not plain:
+                    break
+                self.inner.data(plain)
+        except ssl.SSLWantReadError:
+            pass
+        except ssl.SSLError as e:
+            self.router.log("%s: TLS failed: %s" % (self.name, e))
+            self.flush()
+            self.conn.close()
+            return
+        self.flush()
+
+    def eof(self):
+        self.inner.eof()
+
+
+def enable_tls(cert, key, log):
+    """Serves HTTPS on port 443 with `cert` and `key`, if both exist."""
+    if not (os.path.exists(cert) and os.path.exists(key)):
+        log("no TLS certificate at %s: port 443 stays closed" % cert)
+        return
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(cert, key)
+    TlsApp.context = ctx
+    LISTENERS[443] = TlsApp
 
 
 LISTENERS = {80: HttpApp, 53: DnsTcpApp, 7: EchoApp}
@@ -1617,6 +1691,9 @@ def main():
     ap.add_argument("--ra-interval", type=float, default=60.0)
     ap.add_argument("--ntp-servers", type=int, default=3, choices=[1, 2, 3])
     ap.add_argument("--pcap", metavar="FILE", help="record every frame, both ways")
+    tls_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "data", "tls")
+    ap.add_argument("--tls-cert", default=os.path.join(tls_dir, "server.pem"))
+    ap.add_argument("--tls-key", default=os.path.join(tls_dir, "server.key"))
     ap.add_argument("--hostile", action="store_true",
                     help="carry out the attacks the machine asks for (see the top)")
     args = ap.parse_args()
@@ -1631,6 +1708,7 @@ def main():
     def log(line):
         print("testnet %9.3f: %s" % (time.monotonic() - start, line), flush=True)
 
+    enable_tls(args.tls_cert, args.tls_key, log)
     link = StreamLink(args.stream, log) if args.stream else RawLink(args.raw, log)
     send, deliver = link.send, None
     if args.pcap:

@@ -677,6 +677,8 @@ dependencies = [
  "pbr-socket",
  "pbr-supervise",
  "pbr-test-protocol",
+ "pbr-tls",
+ "pbr-x509",
 ]
 
 [[package]]
