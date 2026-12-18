@@ -986,6 +986,113 @@ fn ecc_against_openssl() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---- RSA ---------------------------------------------------------------------------------
+
+use crate::rsa;
+
+/// A way of checking an RSA signature: PKCS #1 v1.5 or PSS.
+type RsaVerify = fn(&rsa::PublicKey, rsa::HashKind, &[u8], &[u8]) -> bool;
+
+/// Runs `openssl` with `args`, answering whether it succeeded, or `None` if it isn't installed.
+fn openssl(args: &[&std::ffi::OsStr]) -> Option<bool> {
+    Command::new("openssl").args(args).stderr(Stdio::null()).status().ok().map(|s| s.success())
+}
+
+#[test]
+fn rsa_against_openssl() {
+    use std::ffi::OsStr;
+    let dir = std::env::temp_dir().join(format!("pbr-rsa-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (key, msg, sig) = (dir.join("key.pem"), dir.join("msg"), dir.join("sig"));
+    let mut rng = Rng(0x0005_a5a5);
+    for bits in ["2048", "3072", "4096"] {
+        let made = openssl(&[
+            OsStr::new("genpkey"),
+            OsStr::new("-algorithm"),
+            OsStr::new("RSA"),
+            OsStr::new("-pkeyopt"),
+            OsStr::new(&format!("rsa_keygen_bits:{bits}")),
+            OsStr::new("-out"),
+            key.as_os_str(),
+        ]);
+        let Some(made) = made else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        assert!(made);
+        let modulus = Command::new("openssl")
+            .args(["rsa", "-noout", "-modulus", "-in"])
+            .arg(&key)
+            .output()
+            .unwrap();
+        let modulus = String::from_utf8(modulus.stdout).unwrap();
+        let n = unhex(modulus.trim().trim_start_matches("Modulus=").to_lowercase().as_str());
+        let public = rsa::PublicKey::new(&n, &[1, 0, 1]).expect("the key");
+        assert_eq!(public.bits().to_string(), bits);
+        for (digest, kind) in [
+            ("-sha256", rsa::HashKind::Sha256),
+            ("-sha384", rsa::HashKind::Sha384),
+            ("-sha512", rsa::HashKind::Sha512),
+        ] {
+            let m = rng.bytes(77);
+            std::fs::write(&msg, &m).unwrap();
+            let hash = match kind {
+                rsa::HashKind::Sha256 => Sha256::digest(&m).to_vec(),
+                rsa::HashKind::Sha384 => Sha384::digest(&m).to_vec(),
+                rsa::HashKind::Sha512 => Sha512::digest(&m).to_vec(),
+            };
+            for pss in [false, true] {
+                let mut args: Vec<&OsStr> =
+                    std::vec![OsStr::new("dgst"), OsStr::new(digest), OsStr::new("-sign")];
+                args.push(key.as_os_str());
+                if pss {
+                    for o in
+                        ["-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:digest"]
+                    {
+                        args.push(OsStr::new(o));
+                    }
+                }
+                args.extend([OsStr::new("-out"), sig.as_os_str(), msg.as_os_str()]);
+                assert_eq!(openssl(&args), Some(true));
+                let signature = std::fs::read(&sig).unwrap();
+                let (right, wrong): (RsaVerify, RsaVerify) = if pss {
+                    (rsa::PublicKey::verify_pss, rsa::PublicKey::verify_pkcs1)
+                } else {
+                    (rsa::PublicKey::verify_pkcs1, rsa::PublicKey::verify_pss)
+                };
+                assert!(right(&public, kind, &hash, &signature), "{bits} {digest} pss={pss}");
+                // The other padding, another hash, a changed bit, a short signature: refused.
+                assert!(!wrong(&public, kind, &hash, &signature));
+                let mut other = hash.clone();
+                other[0] ^= 1;
+                assert!(!right(&public, kind, &other, &signature));
+                let mut bent = signature.clone();
+                bent[signature.len() / 2] ^= 0x10;
+                assert!(!right(&public, kind, &hash, &bent));
+                assert!(!right(&public, kind, &hash, &signature[1..]));
+                // A signature equal to n (so not below it) is refused before any arithmetic.
+                assert!(!right(&public, kind, &hash, &n));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rsa_keys_refused() {
+    // Too small (1024 bits), even, and exponents of 1, an even one, or none.
+    let mut n = std::vec![0xffu8; 256];
+    assert!(rsa::PublicKey::new(&n, &[1, 0, 1]).is_some());
+    assert!(rsa::PublicKey::new(&n[..128], &[1, 0, 1]).is_none());
+    n[255] = 0xfe;
+    assert!(rsa::PublicKey::new(&n, &[1, 0, 1]).is_none());
+    n[255] = 0xff;
+    assert!(rsa::PublicKey::new(&n, &[1]).is_none());
+    assert!(rsa::PublicKey::new(&n, &[2]).is_none());
+    assert!(rsa::PublicKey::new(&n, &[0]).is_none());
+    assert!(rsa::PublicKey::new(&std::vec![0xffu8; 1025], &[1, 0, 1]).is_none(), "8200 bits");
+}
+
 // ---- X25519 ------------------------------------------------------------------------------
 
 use crate::x25519;

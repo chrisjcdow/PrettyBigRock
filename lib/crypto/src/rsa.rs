@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! Checking RSA signatures (RFC 8017): PKCS #1 v1.5 (section 8.2.2) and PSS (section 8.1.2),
+//! with SHA-256, SHA-384 and SHA-512, for keys of 2048 to 8192 bits. Most certificates on the
+//! web are still signed with RSA (note 0039, section 3).
+//!
+//! An RSA public key is two numbers, a modulus n (the product of two secret primes) and an
+//! exponent e (almost always 65537). A signature s is checked by working out s^e modulo n and
+//! seeing whether the result is the expected encoding of the message's hash. Only public values
+//! are involved, so nothing here needs to take the same time for every input; making RSA
+//! signatures (which needs the secret primes) is deliberately left out (note 0039, section 1).
+//!
+//! The numbers are thousands of bits long, so they are kept as arrays of 64-bit words ("limbs",
+//! least significant first) and multiplied in **Montgomery form** (as `ecc` does with
+//! fiat-crypto's code, here written out for any size): x is kept as x × R modulo n, with R a
+//! power of two, which makes each multiplication's reduction a matter of shifts and additions.
+
+use crate::hmac::Hash;
+use crate::sha2::{Sha256, Sha384, Sha512};
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// The smallest and largest moduli taken, in bits.
+const MIN_BITS: usize = 2048;
+const MAX_BITS: usize = 8192;
+
+/// Which hash a signature was made over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HashKind {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl HashKind {
+    fn len(self) -> usize {
+        match self {
+            HashKind::Sha256 => 32,
+            HashKind::Sha384 => 48,
+            HashKind::Sha512 => 64,
+        }
+    }
+
+    /// The DER of PKCS #1 v1.5's DigestInfo up to the hash itself (RFC 8017, section 9.2,
+    /// note 1).
+    fn digest_info(self) -> &'static [u8] {
+        match self {
+            HashKind::Sha256 => &[
+                0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x01, 0x05, 0x00, 0x04, 0x20,
+            ],
+            HashKind::Sha384 => &[
+                0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x02, 0x05, 0x00, 0x04, 0x30,
+            ],
+            HashKind::Sha512 => &[
+                0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x03, 0x05, 0x00, 0x04, 0x40,
+            ],
+        }
+    }
+
+    /// The hash of the pieces of `parts`, joined.
+    fn hash(self, parts: &[&[u8]]) -> Vec<u8> {
+        fn run<H: Hash>(parts: &[&[u8]]) -> Vec<u8> {
+            let mut h = H::new();
+            for p in parts {
+                h.update(p);
+            }
+            h.finish().as_ref().to_vec()
+        }
+        match self {
+            HashKind::Sha256 => run::<Sha256>(parts),
+            HashKind::Sha384 => run::<Sha384>(parts),
+            HashKind::Sha512 => run::<Sha512>(parts),
+        }
+    }
+}
+
+/// An RSA public key, ready to check signatures with.
+pub struct PublicKey {
+    /// n, as limbs.
+    n: Vec<u64>,
+    /// −1/n modulo 2^64, for Montgomery reduction.
+    n0: u64,
+    /// R² modulo n, to bring numbers into Montgomery form.
+    rr: Vec<u64>,
+    e: Vec<u8>,
+    /// The modulus's length in bytes (signatures are exactly this long).
+    len: usize,
+    /// And in bits.
+    bits: usize,
+}
+
+/// Big-endian bytes to limbs (`count` of them).
+fn limbs(be: &[u8], count: usize) -> Vec<u64> {
+    let mut out = vec![0u64; count];
+    for (i, b) in be.iter().rev().enumerate() {
+        out[i / 8] |= u64::from(*b) << (8 * (i % 8));
+    }
+    out
+}
+
+/// Limbs to `len` big-endian bytes.
+fn bytes(l: &[u64], len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    for (i, v) in out.iter_mut().rev().enumerate() {
+        *v = (l[i / 8] >> (8 * (i % 8))) as u8;
+    }
+    out
+}
+
+/// a ≥ b (same length).
+fn ge(a: &[u64], b: &[u64]) -> bool {
+    for i in (0..a.len()).rev() {
+        if a[i] != b[i] {
+            return a[i] > b[i];
+        }
+    }
+    true
+}
+
+/// a −= b, answering the borrow out.
+fn sub_in_place(a: &mut [u64], b: &[u64]) -> bool {
+    let mut borrow = false;
+    for (x, y) in a.iter_mut().zip(b) {
+        let (d, b1) = x.overflowing_sub(*y);
+        let (d, b2) = d.overflowing_sub(u64::from(borrow));
+        *x = d;
+        borrow = b1 || b2;
+    }
+    borrow
+}
+
+impl PublicKey {
+    /// The key with modulus `n` and exponent `e` (both big-endian, as certificates carry them),
+    /// if n is odd and 2048 to 8192 bits long, and e is odd and from 3 to below n.
+    pub fn new(n: &[u8], e: &[u8]) -> Option<PublicKey> {
+        let n = &n[n.iter().position(|b| *b != 0)?..];
+        let e = &e[e.iter().position(|b| *b != 0)?..];
+        let bits = 8 * n.len() - n[0].leading_zeros() as usize;
+        if !(MIN_BITS..=MAX_BITS).contains(&bits) || n[n.len() - 1] & 1 == 0 {
+            return None;
+        }
+        if e[e.len() - 1] & 1 == 0 || e.len() > n.len() || (e.len() == 1 && e[0] < 3) {
+            return None;
+        }
+        let count = n.len().div_ceil(8);
+        let nl = limbs(n, count);
+        // −1/n mod 2^64 by Newton's method: each step doubles the bits that are right.
+        let mut inv: u64 = 1;
+        for _ in 0..6 {
+            inv = inv.wrapping_mul(2u64.wrapping_sub(nl[0].wrapping_mul(inv)));
+        }
+        let n0 = inv.wrapping_neg();
+        // R² mod n, by doubling 1 modulo n, 2 × 64 × count times.
+        let mut rr = vec![0u64; count];
+        rr[0] = 1;
+        for _ in 0..2 * 64 * count {
+            let carry = rr[count - 1] >> 63;
+            for i in (1..count).rev() {
+                rr[i] = rr[i] << 1 | rr[i - 1] >> 63;
+            }
+            rr[0] <<= 1;
+            if carry == 1 || ge(&rr, &nl) {
+                sub_in_place(&mut rr, &nl);
+            }
+        }
+        Some(PublicKey { n: nl, n0, rr, e: e.to_vec(), len: n.len(), bits })
+    }
+
+    /// The modulus's length in bits.
+    pub fn bits(&self) -> usize {
+        self.bits
+    }
+
+    /// a × b × R⁻¹ mod n (Montgomery multiplication, the "CIOS" way: one limb of a at a time,
+    /// reducing as it goes).
+    fn mont_mul(&self, a: &[u64], b: &[u64]) -> Vec<u64> {
+        let k = self.n.len();
+        let mut t = vec![0u64; k + 2];
+        for &ai in a {
+            let mut carry: u128 = 0;
+            for j in 0..k {
+                let v = u128::from(t[j]) + u128::from(ai) * u128::from(b[j]) + carry;
+                t[j] = v as u64;
+                carry = v >> 64;
+            }
+            let v = u128::from(t[k]) + carry;
+            t[k] = v as u64;
+            t[k + 1] = (v >> 64) as u64;
+            let m = t[0].wrapping_mul(self.n0);
+            let mut carry = (u128::from(t[0]) + u128::from(m) * u128::from(self.n[0])) >> 64;
+            for j in 1..k {
+                let v = u128::from(t[j]) + u128::from(m) * u128::from(self.n[j]) + carry;
+                t[j - 1] = v as u64;
+                carry = v >> 64;
+            }
+            let v = u128::from(t[k]) + carry;
+            t[k - 1] = v as u64;
+            t[k] = t[k + 1] + (v >> 64) as u64;
+        }
+        let mut out = t[..k].to_vec();
+        if t[k] != 0 || ge(&out, &self.n) {
+            sub_in_place(&mut out, &self.n);
+        }
+        out
+    }
+
+    /// s^e mod n, as `len` big-endian bytes, or `None` unless s < n.
+    fn public_op(&self, s: &[u8]) -> Option<Vec<u8>> {
+        if s.len() != self.len {
+            return None;
+        }
+        let sl = limbs(s, self.n.len());
+        if ge(&sl, &self.n) {
+            return None;
+        }
+        let base = self.mont_mul(&sl, &self.rr);
+        let mut one = vec![0u64; self.n.len()];
+        one[0] = 1;
+        let mut acc = self.mont_mul(&one, &self.rr);
+        for byte in &self.e {
+            for bit in (0..8).rev() {
+                acc = self.mont_mul(&acc, &acc);
+                if (byte >> bit) & 1 == 1 {
+                    acc = self.mont_mul(&acc, &base);
+                }
+            }
+        }
+        Some(bytes(&self.mont_mul(&acc, &one), self.len))
+    }
+
+    /// Checks a PKCS #1 v1.5 signature over a message whose `hash` (of kind `kind`) is given
+    /// (RFC 8017, section 8.2.2): the expected encoding is built and compared whole, so no
+    /// parsing of what the signature decrypts to can be fooled.
+    pub fn verify_pkcs1(&self, kind: HashKind, hash: &[u8], signature: &[u8]) -> bool {
+        if hash.len() != kind.len() {
+            return false;
+        }
+        let Some(em) = self.public_op(signature) else { return false };
+        let info = kind.digest_info();
+        let t_len = info.len() + hash.len();
+        if self.len < t_len + 11 {
+            return false;
+        }
+        let mut want = vec![0xffu8; self.len];
+        want[0] = 0;
+        want[1] = 1;
+        want[self.len - t_len - 1] = 0;
+        want[self.len - t_len..self.len - hash.len()].copy_from_slice(info);
+        want[self.len - hash.len()..].copy_from_slice(hash);
+        em == want
+    }
+
+    /// Checks a PSS signature over a message whose `hash` (of kind `kind`) is given, with MGF1
+    /// over the same hash and a salt as long as the hash, as TLS 1.3 requires (RFC 8017,
+    /// section 9.1.2; RFC 8446, section 4.2.3).
+    pub fn verify_pss(&self, kind: HashKind, hash: &[u8], signature: &[u8]) -> bool {
+        let h_len = kind.len();
+        if hash.len() != h_len {
+            return false;
+        }
+        let Some(m) = self.public_op(signature) else { return false };
+        // The encoded message is the low emBits = modBits − 1 bits.
+        let em_bits = self.bits - 1;
+        let em_len = em_bits.div_ceil(8);
+        let em = &m[self.len - em_len..];
+        if m[..self.len - em_len].iter().any(|b| *b != 0) {
+            return false;
+        }
+        let s_len = h_len;
+        if em_len < h_len + s_len + 2 || em[em_len - 1] != 0xbc {
+            return false;
+        }
+        let (masked_db, h) = em[..em_len - 1].split_at(em_len - h_len - 1);
+        // The bits above emBits must be zero.
+        let top_mask = 0xffu8 >> (8 * em_len - em_bits);
+        if masked_db[0] & !top_mask != 0 {
+            return false;
+        }
+        // DB = maskedDB xor MGF1(H).
+        let mut db = masked_db.to_vec();
+        let mut counter: u32 = 0;
+        let mut at = 0;
+        while at < db.len() {
+            let mask = kind.hash(&[h, &counter.to_be_bytes()]);
+            for (d, m) in db[at..].iter_mut().zip(&mask) {
+                *d ^= m;
+            }
+            at += mask.len();
+            counter += 1;
+        }
+        db[0] &= top_mask;
+        // DB = 00 … 00 01 salt.
+        let ps_len = em_len - h_len - s_len - 2;
+        if db[..ps_len].iter().any(|b| *b != 0) || db[ps_len] != 1 {
+            return false;
+        }
+        let salt = &db[ps_len + 1..];
+        let h2 = kind.hash(&[&[0u8; 8], hash, salt]);
+        h2 == h
+    }
+}

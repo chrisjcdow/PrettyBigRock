@@ -35,6 +35,7 @@ mod fiat;
 mod field25519;
 pub mod hmac;
 pub mod poly1305;
+pub mod rsa;
 pub mod sha2;
 pub mod sha3;
 pub mod slhdsa;
