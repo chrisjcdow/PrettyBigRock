@@ -29,6 +29,7 @@ extern crate alloc;
 pub mod argon2;
 pub mod blake2b;
 pub mod chacha20;
+pub mod ecc;
 pub mod ed25519;
 mod fiat;
 mod field25519;

@@ -683,6 +683,309 @@ fn hkdf_rfc5869_vectors() {
     assert!(hkdf_expand::<Sha256>(&[0; 32], b"", &mut most));
 }
 
+// ---- P-256 and P-384 ----------------------------------------------------------------------
+
+use crate::ecc::{p256, p384};
+
+/// RFC 5903, section 8: (i, g^i x, g^i y, r, g^r x, g^r y, shared x) for P-256 and P-384.
+const RFC5903: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+    (
+        "c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433",
+        "dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180",
+        "5271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3",
+        "c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53",
+        "d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63",
+        "56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab",
+        "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de",
+    ),
+    (
+        "099f3c7034d4a2c699884d73a375a67f7624ef7c6b3c0f160647b67414dce655e35b538041e649ee3faef896783ab194",
+        "667842d7d180ac2cde6f74f37551f55755c7645c20ef73e31634fe72b4c55ee6de3ac808acb4bdb4c88732aee95f41aa",
+        "9482ed1fc0eeb9cafc4984625ccfc23f65032149e0e144ada024181535a0f38eeb9fcff3c2c947dae69b4c634573a81c",
+        "41cb0779b4bdb85d47846725fbec3c9430fab46cc8dc5060855cc9bda0aa2942e0308312916b8ed2960e4bd55a7448fc",
+        "e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571",
+        "dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c",
+        "11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4d603135569b9e9d09cf5d4a270f59746",
+    ),
+];
+/// RFC 6979, appendix A.2.5 and A.2.6: (public x, public y, hash, message, r, s) for P-256 and
+/// P-384, with SHA-256 and SHA-384 over "sample" and "test".
+const RFC6979: &[(&str, &str, &str, &str, &str, &str)] = &[
+    (
+        "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+        "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        "SHA-256",
+        "sample",
+        "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716",
+        "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+    ),
+    (
+        "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+        "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        "SHA-256",
+        "test",
+        "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367",
+        "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
+    ),
+    (
+        "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+        "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        "SHA-384",
+        "sample",
+        "0eafea039b20e9b42309fb1d89e213057cbf973dc0cfc8f129edddc800ef7719",
+        "4861f0491e6998b9455193e34e7b0d284ddd7149a74b95b9261f13abde940954",
+    ),
+    (
+        "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+        "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        "SHA-384",
+        "test",
+        "83910e8b48bb0c74244ebdf7f07a1c5413d61472bd941ef3920e623fbccebeb6",
+        "8ddbec54cf8cd5874883841d712142a56a8d0f218f5003cb0296b6b509619f2c",
+    ),
+    (
+        "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13",
+        "8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720",
+        "SHA-256",
+        "sample",
+        "21b13d1e013c7fa1392d03c5f99af8b30c570c6f98d4ea8e354b63a21d3daa33bde1e888e63355d92fa2b3c36d8fb2cd",
+        "f3aa443fb107745bf4bd77cb3891674632068a10ca67e3d45db2266fa7d1feebefdc63eccd1ac42ec0cb8668a4fa0ab0",
+    ),
+    (
+        "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13",
+        "8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720",
+        "SHA-256",
+        "test",
+        "6d6defac9ab64dabafe36c6bf510352a4cc27001263638e5b16d9bb51d451559f918eedaf2293be5b475cc8f0188636b",
+        "2d46f3becbcc523d5f1a1256bf0c9b024d879ba9e838144c8ba6baeb4b53b47d51ab373f9845c0514eefb14024787265",
+    ),
+    (
+        "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13",
+        "8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720",
+        "SHA-384",
+        "sample",
+        "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46",
+        "99ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8",
+    ),
+    (
+        "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13",
+        "8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720",
+        "SHA-384",
+        "test",
+        "8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023db",
+        "ddd0760448d42d8a43af45af836fce4de8be06b485e9b61b827c2f13173923e06a739f040649a667bf3b828246baa5a5",
+    ),
+];
+
+/// An uncompressed point from its coordinates in hexadecimal.
+fn point(x: &str, y: &str) -> Vec<u8> {
+    let mut p = std::vec![4u8];
+    p.extend(unhex(x));
+    p.extend(unhex(y));
+    p
+}
+
+#[test]
+fn ecdh_rfc5903_vectors() {
+    for (i, gix, giy, r, grx, gry, shared) in RFC5903 {
+        let (gi, gr) = (point(gix, giy), point(grx, gry));
+        if i.len() == 64 {
+            let a = p256::SecretKey::from_bytes(unhex(i).try_into().unwrap()).unwrap();
+            let b = p256::SecretKey::from_bytes(unhex(r).try_into().unwrap()).unwrap();
+            assert_eq!(a.public_key().to_vec(), gi);
+            assert_eq!(b.public_key().to_vec(), gr);
+            assert_eq!(hex(&a.agree(&gr).unwrap()), *shared);
+            assert_eq!(hex(&b.agree(&gi).unwrap()), *shared);
+        } else {
+            let a = p384::SecretKey::from_bytes(unhex(i).try_into().unwrap()).unwrap();
+            let b = p384::SecretKey::from_bytes(unhex(r).try_into().unwrap()).unwrap();
+            assert_eq!(a.public_key().to_vec(), gi);
+            assert_eq!(b.public_key().to_vec(), gr);
+            assert_eq!(hex(&a.agree(&gr).unwrap()), *shared);
+            assert_eq!(hex(&b.agree(&gi).unwrap()), *shared);
+        }
+    }
+}
+
+#[test]
+fn ecdsa_rfc6979_vectors() {
+    for (ux, uy, hash, msg, r, s) in RFC6979 {
+        let public = point(ux, uy);
+        let digest = match *hash {
+            "SHA-256" => Sha256::digest(msg.as_bytes()).to_vec(),
+            _ => Sha384::digest(msg.as_bytes()).to_vec(),
+        };
+        let verify = if ux.len() == 64 { p256::verify } else { p384::verify };
+        let (r, s) = (unhex(r), unhex(s));
+        assert!(verify(&public, &digest, &r, &s), "{hash} {msg}");
+        // Any one bit changed, in the hash, r or s, and it fails: the first bits, one in the
+        // middle, and each one's last.
+        let flip = |v: &[u8], bit: usize| {
+            let mut v = v.to_vec();
+            let bit = bit.min(8 * v.len() - 1);
+            v[bit / 8] ^= 1 << (bit % 8);
+            v
+        };
+        // (Only the hash's leftmost bits, as many as the group order has, are used: FIPS 186-5,
+        // section 6.4.2. A longer hash's last bits are ignored, so a flip there changes nothing.)
+        let used = 8 * digest.len().min(r.len()) - 1;
+        for bit in [0, 7, 100, usize::MAX] {
+            assert!(!verify(&public, &flip(&digest, bit.min(used)), &r, &s));
+            assert!(!verify(&public, &digest, &flip(&r, bit), &s));
+            assert!(!verify(&public, &digest, &r, &flip(&s, bit)));
+        }
+    }
+}
+
+#[test]
+fn ecc_refuses_what_it_should() {
+    let (gx, gy) = (
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+    );
+    let key = p256::SecretKey::from_bytes([7; 32]).unwrap();
+    assert!(key.agree(&point(gx, gy)).is_some(), "the generator is a point");
+    // Off the curve: y changed by one.
+    let mut off = point(gx, gy);
+    off[64] ^= 1;
+    assert!(key.agree(&off).is_none());
+    // A coordinate at or above p.
+    let p = "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff";
+    assert!(key.agree(&point(p, gy)).is_none());
+    // The wrong length, the wrong first byte (compressed points aren't taken), and infinity.
+    assert!(key.agree(&point(gx, gy)[..64]).is_none());
+    let mut compressed = point(gx, gy);
+    compressed[0] = 2;
+    assert!(key.agree(&compressed).is_none());
+    assert!(key.agree(&[0]).is_none());
+    // Private keys: 0 and n are refused, n - 1 taken.
+    assert!(p256::SecretKey::from_bytes([0; 32]).is_none());
+    let n = unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    assert!(p256::SecretKey::from_bytes(n.clone().try_into().unwrap()).is_none());
+    let mut n1 = n.clone();
+    n1[31] -= 1;
+    assert!(p256::SecretKey::from_bytes(n1.try_into().unwrap()).is_some());
+    // Signatures with r or s of 0 or n.
+    let public = key.public_key();
+    let h = Sha256::digest(b"m");
+    assert!(!p256::verify(&public, &h, &[0; 32], &[1; 32]));
+    assert!(!p256::verify(&public, &h, &[1; 32], &n));
+}
+
+/// An ECDSA checking function: (public key, hash, r, s).
+type Verify = fn(&[u8], &[u8], &[u8], &[u8]) -> bool;
+
+/// Reads `openssl ec -text`'s "priv:" or "pub:" block as bytes.
+fn openssl_hex_block(text: &str, label: &str) -> Vec<u8> {
+    let after = text.split(label).nth(1).unwrap();
+    let block: String = after
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .collect::<String>()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    unhex(&block)
+}
+
+/// r and s from a DER ECDSA signature (SEQUENCE of two INTEGERs), each `len` bytes.
+fn der_signature(der: &[u8], len: usize) -> (Vec<u8>, Vec<u8>) {
+    // SEQUENCE, its length (one byte, or 0x81 and one byte), then the two INTEGERs.
+    let mut at = if der[1] == 0x81 { 3 } else { 2 };
+    let mut ints = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(der[at], 2);
+        let n = der[at + 1] as usize;
+        let mut v = der[at + 2..at + 2 + n].to_vec();
+        while v.len() > len {
+            assert_eq!(v.remove(0), 0);
+        }
+        let mut padded = std::vec![0u8; len - v.len()];
+        padded.extend(v);
+        ints.push(padded);
+        at += 2 + n;
+    }
+    (ints.remove(0), ints.remove(0))
+}
+
+#[test]
+fn ecc_against_openssl() {
+    let dir = std::env::temp_dir().join(format!("pbr-ecc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(0xecc0_ecc0);
+    // (curve name, coordinate bytes, digest, SubjectPublicKeyInfo prefix before the point)
+    let curves = [
+        ("prime256v1", 32, "-sha256", "3059301306072a8648ce3d020106082a8648ce3d030107034200"),
+        ("secp384r1", 48, "-sha384", "3076301006072a8648ce3d020106052b81040022036200"),
+    ];
+    for (name, len, digest, spki) in curves {
+        for round in 0..6 {
+            let key_path = dir.join("key.pem");
+            let made = Command::new("openssl")
+                .args(["ecparam", "-name", name, "-genkey", "-noout", "-out"])
+                .arg(&key_path)
+                .status();
+            let Ok(made) = made else {
+                std::eprintln!("skipped: no openssl");
+                return;
+            };
+            assert!(made.success());
+            let text = Command::new("openssl")
+                .args(["ec", "-text", "-noout", "-in"])
+                .arg(&key_path)
+                .stderr(Stdio::null())
+                .output()
+                .unwrap();
+            let text = String::from_utf8(text.stdout).unwrap();
+            let public = openssl_hex_block(&text, "pub:");
+            // OpenSSL signs a random message; ours checks it.
+            let msg = rng.bytes(round * 41 + 1);
+            let (msg_path, sig_path) = (dir.join("msg"), dir.join("sig"));
+            std::fs::write(&msg_path, &msg).unwrap();
+            let signed = Command::new("openssl")
+                .args(["dgst", digest, "-sign"])
+                .arg(&key_path)
+                .arg("-out")
+                .arg(&sig_path)
+                .arg(&msg_path)
+                .status()
+                .unwrap();
+            assert!(signed.success());
+            let (r, s) = der_signature(&std::fs::read(&sig_path).unwrap(), len);
+            let (hash, verify): (Vec<u8>, Verify) = if len == 32 {
+                (Sha256::digest(&msg).to_vec(), p256::verify)
+            } else {
+                (Sha384::digest(&msg).to_vec(), p384::verify)
+            };
+            assert!(verify(&public, &hash, &r, &s), "{name}, round {round}");
+            // ECDH: OpenSSL's key with ours; both get the same.
+            let ours_secret = rng.bytes(len);
+            let (ours_public, ours_shared) = if len == 32 {
+                let k = p256::SecretKey::from_bytes(ours_secret.try_into().unwrap()).unwrap();
+                (k.public_key().to_vec(), k.agree(&public).unwrap().to_vec())
+            } else {
+                let k = p384::SecretKey::from_bytes(ours_secret.try_into().unwrap()).unwrap();
+                (k.public_key().to_vec(), k.agree(&public).unwrap().to_vec())
+            };
+            let mut peer = unhex(spki);
+            peer.extend(&ours_public);
+            let peer_path = dir.join("peer.der");
+            std::fs::write(&peer_path, &peer).unwrap();
+            let derived = Command::new("openssl")
+                .args(["pkeyutl", "-derive", "-inkey"])
+                .arg(&key_path)
+                .args(["-peerform", "DER", "-peerkey"])
+                .arg(&peer_path)
+                .output()
+                .unwrap();
+            assert!(derived.status.success(), "openssl couldn't derive");
+            assert_eq!(hex(&ours_shared), hex(&derived.stdout), "{name}, round {round}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- X25519 ------------------------------------------------------------------------------
 
 use crate::x25519;
