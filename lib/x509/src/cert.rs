@@ -109,6 +109,10 @@ pub enum SignatureAlgorithm {
     Ecdsa(Hash),
     /// Ed25519.
     Ed25519,
+    /// A trusted root's own signature in an algorithm refused everywhere else (three of
+    /// Mozilla's roots are self-signed with SHA-1). Only [`Certificate::parse_root`] gives this,
+    /// and nothing checks it: a root is trusted as it is, not for its signature.
+    Unchecked,
 }
 
 /// A certificate's public key.
@@ -379,6 +383,22 @@ fn general_names<'a>(
 impl<'a> Certificate<'a> {
     /// Reads a certificate from its DER, refusing anything section 3 of note 0039 refuses.
     pub fn parse(der: &'a [u8]) -> Result<Certificate<'a>, Error> {
+        Certificate::parse_with(der, false)
+    }
+
+    /// Reads a root of the trust store: as [`Certificate::parse`], except that a signature
+    /// algorithm refused elsewhere becomes [`SignatureAlgorithm::Unchecked`], since a root's own
+    /// signature is never checked.
+    pub fn parse_root(der: &'a [u8]) -> Result<Certificate<'a>, Error> {
+        Certificate::parse_with(der, true)
+    }
+
+    fn parse_with(der: &'a [u8], root: bool) -> Result<Certificate<'a>, Error> {
+        // (An unsupported algorithm leaves the reader past its AlgorithmIdentifier.)
+        let algorithm = |r: &mut Reader<'a>| match signature_algorithm(r) {
+            Err(Error::UnsupportedAlgorithm) if root => Ok(SignatureAlgorithm::Unchecked),
+            other => other,
+        };
         if der.len() > MAX_CERT {
             return Err(Error::TooLarge);
         }
@@ -386,7 +406,7 @@ impl<'a> Certificate<'a> {
         let mut cert = outer.sequence()?;
         outer.finish()?;
         let tbs = cert.read_whole(tag::SEQUENCE)?;
-        let outer_alg = signature_algorithm(&mut cert)?;
+        let outer_alg = algorithm(&mut cert)?;
         let signature = cert.bit_string_bytes()?;
         cert.finish()?;
 
@@ -408,7 +428,7 @@ impl<'a> Certificate<'a> {
         if serial.is_empty() || serial.len() > 21 {
             return Err(Error::Der(DerError::BadValue));
         }
-        let inner_alg = signature_algorithm(&mut t)?;
+        let inner_alg = algorithm(&mut t)?;
         if inner_alg != outer_alg {
             return Err(Error::AlgorithmMismatch);
         }

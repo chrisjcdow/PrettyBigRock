@@ -13,6 +13,7 @@
 //! - [`cert`]: a certificate, read into its parts.
 //! - [`verify`]: checking an issuer's signature, with `lib/crypto`.
 //! - [`path`]: deciding whether to trust a server's chain for a name.
+//! - [`roots`]: the built-in root store, Mozilla's roots for websites.
 //!
 //! `#![no_std]`: like `lib/crypto`, this uses only Rust's `core` and `alloc`, so programs and
 //! the host can both use it.
@@ -26,6 +27,7 @@ extern crate std;
 pub mod cert;
 pub mod der;
 pub mod path;
+pub mod roots;
 pub mod verify;
 
 #[cfg(test)]

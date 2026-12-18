@@ -13,6 +13,7 @@
 //! cargo xtask ci                              all of the above, as GitHub Actions runs it
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
+//! cargo xtask roots                           Mozilla's root store into lib/x509 (note 0039)
 //! cargo xtask microcode                       fetch Intel's microcode updates (note 0027)
 //! cargo xtask firmware                        fetch the RTL8168E's PHY patch (note 0037)
 //! cargo xtask acpidump                        save QEMU's ACPI tables for the AML tests (note 0028)
@@ -38,6 +39,7 @@ mod image;
 mod microcode;
 mod pictures;
 mod qemu;
+mod roots;
 mod symbols;
 mod testdisks;
 mod tzdata;
@@ -356,6 +358,7 @@ fn run(args: &[String]) -> Result {
         "firmware" => firmware::fetch(&root),
         "fuzz" => fuzz::run(&root),
         "tzdata" => tzdata::run(&root),
+        "roots" => roots::run(&root),
         "acpidump" => {
             let imgs = build_all(&root, &Toolchain::find(&root)?, false, "acpidump")?;
             acpidump::run(&root, &imgs.stick, &work_dir(&root)?)
@@ -436,6 +439,8 @@ PrettyBigRock build tool
   cargo xtask interfaces                 print the code generated from interfaces/
   cargo xtask tzdata                     check data/tzdata's SHA-512s and compile it into
                                          lib/tz/src/zones.bin (note 0041), saying what changed
+  cargo xtask roots                      check data/roots's SHA-256 and turn Mozilla's roots for
+                                         websites into lib/x509/src/roots.bin (note 0039)
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into
