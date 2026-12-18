@@ -164,6 +164,7 @@ dependencies = [
  "pbr-shell",
  "pbr-tz",
  "pbr-usb",
+ "pbr-x509",
 ]
 
 [[package]]
@@ -274,7 +275,16 @@ dependencies = [
  "pbr-granite",
  "pbr-interfaces",
  "pbr-manifest",
+ "pbr-socket",
  "pbr-tz",
+]
+
+[[package]]
+name = "pbr-socket"
+version = "0.0.0"
+dependencies = [
+ "pbr-granite",
+ "pbr-interfaces",
 ]
 
 [[package]]
@@ -284,6 +294,13 @@ version = "0.0.0"
 [[package]]
 name = "pbr-usb"
 version = "0.0.0"
+
+[[package]]
+name = "pbr-x509"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
+]
 
 [[package]]
 name = "r-efi"
