@@ -1093,6 +1093,161 @@ fn rsa_keys_refused() {
     assert!(rsa::PublicKey::new(&std::vec![0xffu8; 1025], &[1, 0, 1]).is_none(), "8200 bits");
 }
 
+// ---- ML-KEM ------------------------------------------------------------------------------
+
+use crate::ml_kem;
+
+#[test]
+fn ml_kem_division_free() {
+    use ml_kem::internals::{Q, compress, div_q, reduce};
+    // ⌊num / q⌋ by multiplication, exact for every numerator compression can make.
+    for num in 0..((Q - 1) << 11) + Q / 2 + 1 {
+        assert_eq!(div_q(num), num / Q, "{num}");
+    }
+    // Barrett reduction, for every product of two coefficients and a spread of larger values.
+    for x in (0..Q * Q).chain((0..1u64 << 32).step_by(65_521).map(|x| x as u32)) {
+        assert_eq!(reduce(x), x % Q, "{x}");
+    }
+    assert_eq!(reduce(u32::MAX), u32::MAX % Q);
+    // Compression as FIPS 203 defines it: ⌈(2^d / q) · x⌋ mod 2^d, rounding halves up.
+    for d in [1, 4, 5, 10, 11] {
+        for x in 0..Q {
+            let want = ((((x as u64) << d) * 2 + Q as u64) / (2 * Q as u64)) % (1 << d);
+            assert_eq!(u64::from(compress(x, d)), want, "x {x}, d {d}");
+        }
+    }
+}
+
+/// Runs openssl, answering its success, or `None` if it isn't installed or lacks ML-KEM.
+fn openssl_status(args: &[&std::ffi::OsStr]) -> Option<bool> {
+    let out = Command::new("openssl").args(args).output().ok()?;
+    if String::from_utf8_lossy(&out.stderr).contains("unsupported") {
+        return None;
+    }
+    Some(out.status.success())
+}
+
+#[test]
+fn ml_kem_against_openssl() {
+    use std::ffi::OsStr;
+    let dir = std::env::temp_dir().join(format!("pbr-mlkem-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (key, public, ct_path, ss_path) =
+        (dir.join("key.pem"), dir.join("pub.der"), dir.join("ct"), dir.join("ss"));
+    let mut rng = Rng(0x00ca_fe01);
+    for (name, p) in [("ML-KEM-768", ml_kem::ML_KEM_768), ("ML-KEM-1024", ml_kem::ML_KEM_1024)] {
+        for round in 0..4 {
+            let (d, z): ([u8; 32], [u8; 32]) =
+                (rng.bytes(32).try_into().unwrap(), rng.bytes(32).try_into().unwrap());
+            // The same seed (d, then z) gives OpenSSL's key and ours.
+            let seed = format!("hexseed:{}{}", hex(&d), hex(&z));
+            let made = openssl_status(&[
+                OsStr::new("genpkey"),
+                OsStr::new("-algorithm"),
+                OsStr::new(name),
+                OsStr::new("-pkeyopt"),
+                OsStr::new(&seed),
+                OsStr::new("-out"),
+                key.as_os_str(),
+            ]);
+            let Some(made) = made else {
+                std::eprintln!("skipped: no openssl with ML-KEM");
+                return;
+            };
+            assert!(made);
+            let spki = openssl_status(&[
+                OsStr::new("pkey"),
+                OsStr::new("-in"),
+                key.as_os_str(),
+                OsStr::new("-pubout"),
+                OsStr::new("-outform"),
+                OsStr::new("DER"),
+                OsStr::new("-out"),
+                public.as_os_str(),
+            ]);
+            assert_eq!(spki, Some(true));
+            let spki = std::fs::read(&public).unwrap();
+            let (ek, dk) = ml_kem::keygen(p, &d, &z);
+            assert_eq!(
+                hex(&spki[spki.len() - p.ek_len()..]),
+                hex(&ek),
+                "{name} key, round {round}"
+            );
+
+            // OpenSSL encapsulates to the key; ours decapsulates.
+            let encapsulated = openssl_status(&[
+                OsStr::new("pkeyutl"),
+                OsStr::new("-encap"),
+                OsStr::new("-pubin"),
+                OsStr::new("-inkey"),
+                public.as_os_str(),
+                OsStr::new("-keyform"),
+                OsStr::new("DER"),
+                OsStr::new("-out"),
+                ct_path.as_os_str(),
+                OsStr::new("-secret"),
+                ss_path.as_os_str(),
+            ]);
+            assert_eq!(encapsulated, Some(true));
+            let (ct, ss) = (std::fs::read(&ct_path).unwrap(), std::fs::read(&ss_path).unwrap());
+            assert_eq!(hex(&dk.decapsulate(&ct).unwrap()), hex(&ss), "{name}, round {round}");
+
+            // Ours encapsulates; OpenSSL decapsulates. Then the same ciphertext with one byte
+            // changed: both must give the same rejection secret (FIPS 203's implicit rejection).
+            let m: [u8; 32] = rng.bytes(32).try_into().unwrap();
+            let (ours_ct, ours_k) = ml_kem::encapsulate(p, &ek, &m).unwrap();
+            for (ciphertext, tampered) in [(ours_ct.clone(), false), (ours_ct.clone(), true)] {
+                let mut ciphertext = ciphertext;
+                if tampered {
+                    ciphertext[round * 31 + 5] ^= 0x40;
+                }
+                std::fs::write(&ct_path, &ciphertext).unwrap();
+                let decapsulated = openssl_status(&[
+                    OsStr::new("pkeyutl"),
+                    OsStr::new("-decap"),
+                    OsStr::new("-inkey"),
+                    key.as_os_str(),
+                    OsStr::new("-in"),
+                    ct_path.as_os_str(),
+                    OsStr::new("-secret"),
+                    ss_path.as_os_str(),
+                ]);
+                assert_eq!(decapsulated, Some(true));
+                let theirs = std::fs::read(&ss_path).unwrap();
+                let mine = dk.decapsulate(&ciphertext).unwrap();
+                assert_eq!(hex(&mine), hex(&theirs), "{name}, tampered {tampered}");
+                assert_eq!(mine == ours_k, !tampered);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ml_kem_checks_its_inputs() {
+    let p = ml_kem::ML_KEM_768;
+    let (ek, dk) = ml_kem::keygen(p, &[1; 32], &[2; 32]);
+    let m = [3u8; 32];
+    let (ct, k) = ml_kem::encapsulate(p, &ek, &m).unwrap();
+    assert_eq!(dk.decapsulate(&ct), Some(k));
+    // An encapsulation key with a coefficient of q or more (here 4095) is refused.
+    let mut bad = ek.clone();
+    bad[0] = 0xff;
+    bad[1] |= 0x0f;
+    assert!(ml_kem::encapsulate(p, &bad, &m).is_none());
+    assert!(ml_kem::encapsulate(p, &ek[1..], &m).is_none());
+    // A ciphertext of the wrong length; a decapsulation key whose hash doesn't match.
+    assert!(dk.decapsulate(&ct[1..]).is_none());
+    let mut dk_bytes = dk.as_bytes().to_vec();
+    assert!(ml_kem::DecapsulationKey::from_bytes(p, &dk_bytes).is_some());
+    dk_bytes[768 * 3 + 40] ^= 1;
+    assert!(ml_kem::DecapsulationKey::from_bytes(p, &dk_bytes).is_none());
+    // The sizes FIPS 203 gives (table 3).
+    assert_eq!((p.ek_len(), p.dk_len(), p.ct_len()), (1184, 2400, 1088));
+    let p = ml_kem::ML_KEM_1024;
+    assert_eq!((p.ek_len(), p.dk_len(), p.ct_len()), (1568, 3168, 1568));
+}
+
 // ---- X25519 ------------------------------------------------------------------------------
 
 use crate::x25519;
