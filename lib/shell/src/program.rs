@@ -31,7 +31,7 @@
 use crate::command::AppRef;
 use crate::console::{Console, Gone};
 use crate::format::{self, MAX_WRITE};
-use crate::network::{self as net, Head, Url};
+use crate::network::{self as net, Url};
 use crate::{
     Command, Failure, FileShell, Fs, Item, Reason, SandboxOp, Space, Stat, UsersOp, apps, clock,
     facts, file_reason, help, network_error, network_reason, parse_line, sandbox_reason,
@@ -76,8 +76,6 @@ const PING_WAIT_MS: u32 = 1_000;
 /// How long `fetch` may take to connect, and may wait for the next part of the page.
 const FETCH_CONNECT_MS: u32 = 10_000;
 const FETCH_IDLE_MS: u64 = 30_000;
-/// The most a response's head (its status and headers) may be.
-const MAX_HEAD: usize = 16 * 1024;
 
 // ---- The file tree, as the library's `Fs` ----
 
@@ -222,6 +220,16 @@ fn tls_reason(e: StreamError) -> Reason {
         }
         StreamError::Tls(Tls::Closed) => Reason::text("the site closed the connection"),
     }
+}
+
+/// Why a response couldn't be read, in words.
+fn http_reason(e: pbr_http::Error) -> Reason {
+    Reason::text(match e {
+        pbr_http::Error::HeadTooLarge => "the response's head is too long",
+        pbr_http::Error::BadHead => "that isn't an HTTP response",
+        pbr_http::Error::BadFraming => "the response's length can't be told (its framing is wrong)",
+        pbr_http::Error::Truncated => "the connection ended before the page did",
+    })
 }
 
 /// What `fetch` reads a page over: plain TCP, or TLS over it.
@@ -634,7 +642,40 @@ impl<C: Console> Shell<C> {
     /// `fetch URL`: an HTTP/1.0 request over a plain TCP connection (note 0038, section 10),
     /// and what came back.
     fn fetch_url(&self, typed: &str) -> Result<String, Reason> {
-        let url = Url::parse(typed).map_err(Reason::text)?;
+        let mut url = Url::parse(typed).map_err(Reason::text)?.to_http();
+        let mut redirects = 0;
+        loop {
+            let (head, body, total, ns) = self.fetch_once(&url)?;
+            // A redirect (RFC 9110, 15.4) is followed, up to ten times, never from https to
+            // plain http (note 0039, section 5).
+            let location = head.header("location");
+            if matches!(head.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(location) = location
+            {
+                let Some(next) = pbr_http::redirect(&url, location) else {
+                    return Err(Reason::Text(format!(
+                        "the site redirects to {location}, which isn't followed (from https to \
+                         plain http, or not a URL)"
+                    )));
+                };
+                redirects += 1;
+                if redirects > pbr_http::MAX_REDIRECTS {
+                    return Err(Reason::text("the site redirected more than 10 times"));
+                }
+                let _ = self.say(&format!("Redirected to {}.\n", next.text()));
+                url = next;
+                continue;
+            }
+            return Ok(net::fetched(&head, &body, total, ns));
+        }
+    }
+
+    /// One request for `url` and its response: the head, the start of the body (as much as
+    /// `fetched` may show), the body's whole length, and how long it took.
+    fn fetch_once(
+        &self,
+        url: &pbr_http::Url,
+    ) -> Result<(pbr_http::Head, Vec<u8>, u64, u64), Reason> {
         let mut connection = if url.secure {
             // The TCP connection, the handshake and the certificate's check, all at once.
             let t =
@@ -661,46 +702,27 @@ impl<C: Console> Shell<C> {
         };
         let started = time::now();
         let deadline = || time::after_ms(FETCH_IDLE_MS);
-        connection.write_all(net::request(&url).as_bytes(), deadline())?;
-        // (The connection isn't half-closed after the request, though nothing more is sent:
-        // some servers take that as the client giving up. HTTP/1.0 and `Connection: close` have
-        // the server end it once it has answered.)
-        // The head is kept until its blank line has come; of the body, only what `fetched` may
-        // show is kept, and the rest is counted.
-        let mut head_bytes = Vec::new();
-        let mut head: Option<Head> = None;
+        connection.write_all(pbr_http::request(url, false).as_bytes(), deadline())?;
+        // The response is read as it arrives (lib/http knows where its body ends); of the
+        // body, only what `fetched` may show is kept, and the rest is counted.
+        let mut response = pbr_http::Response::new(false);
         let mut body = Vec::new();
-        let mut total: u64 = 0;
         let mut buf = alloc::vec![0u8; 16 * 1024];
-        loop {
+        while !response.done() {
             let n = connection.read(&mut buf, deadline())?;
             if n == 0 {
+                response.end().map_err(http_reason)?;
                 break;
             }
-            let mut piece = &buf[..n];
-            if head.is_none() {
-                head_bytes.extend_from_slice(piece);
-                match Head::parse(&head_bytes).map_err(Reason::text)? {
-                    Some(h) => {
-                        let rest = head_bytes.split_off(h.len);
-                        total += rest.len() as u64;
-                        body.extend_from_slice(&rest[..rest.len().min(net::SHOW_BODY + 1)]);
-                        head = Some(h);
-                    }
-                    None if head_bytes.len() > MAX_HEAD => {
-                        return Err(Reason::text("the response's head is too long"));
-                    }
-                    None => {}
-                }
-                continue;
-            }
-            total += piece.len() as u64;
-            let room = (net::SHOW_BODY + 1).saturating_sub(body.len());
-            piece = &piece[..piece.len().min(room)];
-            body.extend_from_slice(piece);
+            response
+                .receive(&buf[..n], &mut |piece| {
+                    let room = (net::SHOW_BODY + 1).saturating_sub(body.len());
+                    body.extend_from_slice(&piece[..piece.len().min(room)]);
+                })
+                .map_err(http_reason)?;
         }
-        let head = head.ok_or(Reason::text("the server ended the connection without answering"))?;
-        Ok(net::fetched(&head, &body, total, time::now() - started))
+        let head = response.head().cloned().ok_or(Reason::text("the server sent nothing"))?;
+        Ok((head, body, response.body_len, time::now() - started))
     }
 
     /// `check [VOLUME] [fix]`: says what it is about to do first, because checking the system

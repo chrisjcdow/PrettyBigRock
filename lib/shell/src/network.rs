@@ -9,8 +9,8 @@
 //! - `ping HOST [COUNT]` sends echo requests through the shell's grant of the network
 //!   (`pbr.network`) and shows each answer ([`ping_line`], [`ping_summary`]).
 //! - `lookup NAME` shows a name's addresses ([`lookup`]).
-//! - `fetch URL` makes a plain TCP connection and sends an HTTP/1.0 request ([`Url`],
-//!   [`request`], [`Head`]); note 0039's HTTP replaces it.
+//! - `fetch URL` fetches a page over HTTP or HTTPS ([`Url`]; the requests, responses and
+//!   redirects are `lib/http`'s, the TLS `lib/tls`'s; note 0039) and shows it ([`fetched`]).
 //!
 //! An *address* names a machine on a network: IPv4's are four numbers (`10.0.2.15`), IPv6's
 //! eight groups of hexadecimal (`fe80::5054:ff:fe12:3456`, where `::` stands for a run of
@@ -263,82 +263,29 @@ impl Url {
         }
         Ok(Url { secure, host: String::from(host), port, path: String::from(path) })
     }
-
-    /// The `Host` header's value: the host, bracketed if an IPv6 address, and the port unless
-    /// it is the scheme's own (80, or 443 for https).
-    fn host_header(&self) -> String {
-        let host =
-            if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        let default = if self.secure { 443 } else { 80 };
-        if self.port == default { host } else { format!("{host}:{}", self.port) }
-    }
 }
 
-/// The HTTP/1.0 request `fetch` sends: HTTP/1.0, so the server ends the connection when it has
-/// sent everything and no chunked encoding is needed to find the end.
-pub fn request(url: &Url) -> String {
-    format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: PrettyBigRock-shell\r\nAccept: */*\r\n\
-         Connection: close\r\n\r\n",
-        url.path,
-        url.host_header()
-    )
-}
-
-/// The start of an HTTP response: its status and headers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Head {
-    /// The status line, as sent (`HTTP/1.1 200 OK`).
-    pub status_line: String,
-    /// The status code (`200`).
-    pub status: u16,
-    /// The headers, in order.
-    pub headers: Vec<(String, String)>,
-    /// How many bytes of what arrived the head took, blank line included: the body follows.
-    pub len: usize,
-}
-
-impl Head {
-    /// Reads the head from the start of what arrived: `Ok(None)` if the blank line ending it
-    /// hasn't come yet.
-    pub fn parse(bytes: &[u8]) -> Result<Option<Head>, &'static str> {
-        let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
-            return Ok(None);
-        };
-        let text =
-            core::str::from_utf8(&bytes[..end]).map_err(|_| "the response's head isn't text")?;
-        let mut lines = text.split("\r\n");
-        let status_line = lines.next().unwrap_or_default();
-        let mut parts = status_line.splitn(3, ' ');
-        let version = parts.next().unwrap_or_default();
-        let code = parts.next().unwrap_or_default();
-        if !version.starts_with("HTTP/1.") || code.len() != 3 {
-            return Err("that isn't an HTTP response");
+impl Url {
+    /// The same URL as `lib/http` takes it.
+    pub fn to_http(&self) -> pbr_http::Url {
+        pbr_http::Url {
+            secure: self.secure,
+            host: self.host.clone(),
+            port: self.port,
+            path: self.path.clone(),
         }
-        let status = code.parse::<u16>().map_err(|_| "that isn't an HTTP response")?;
-        let mut headers = Vec::new();
-        for line in lines {
-            let (name, value) = line.split_once(':').ok_or("a header is malformed")?;
-            headers.push((String::from(name.trim()), String::from(value.trim())));
-        }
-        Ok(Some(Head { status_line: String::from(status_line), status, headers, len: end + 4 }))
-    }
-
-    /// A header's value, by name (which isn't case-sensitive).
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
 /// The most of a body `fetch` shows; past that it says only how much came.
 pub const SHOW_BODY: usize = 4096;
 
-/// What `fetch` prints once the server has finished: the head, the body if it is short text,
-/// and how much came how fast.
-pub fn fetched(head: &Head, body: &[u8], total: u64, ns: u64) -> String {
-    let mut out = format!("{}\n", head.status_line);
+/// What `fetch` prints once the server has finished: the status and a few headers, the body
+/// if it is short text, and how much came how fast.
+pub fn fetched(head: &pbr_http::Head, body: &[u8], total: u64, ns: u64) -> String {
+    let mut out = format!("{} {}\n", head.status, head.reason);
     for key in ["Content-Type", "Content-Length", "Server", "Location"] {
-        if let Some(v) = head.header(key) {
+        if let Some(v) = head.header(&key.to_ascii_lowercase()) {
             let _ = writeln!(out, "{key}: {v}");
         }
     }
@@ -504,7 +451,7 @@ mod tests {
         assert_eq!(Url::parse("[fe80::1]"), Ok(url("fe80::1", 80, "/")));
         let secure = Url { secure: true, ..url("example.com", 443, "/") };
         assert_eq!(Url::parse("https://example.com"), Ok(secure.clone()));
-        assert_eq!(secure.host_header(), "example.com");
+        assert_eq!(secure.to_http().authority(), "example.com");
         assert_eq!(Url::parse("https://example.com:8443/"), Ok(Url { port: 8443, ..secure }));
         for bad in [
             "ftp://example.com",
@@ -525,38 +472,18 @@ mod tests {
     }
 
     #[test]
-    fn the_request() {
-        assert_eq!(
-            request(&url("example.com", 80, "/")),
-            "GET / HTTP/1.0\r\nHost: example.com\r\nUser-Agent: PrettyBigRock-shell\r\n\
-             Accept: */*\r\nConnection: close\r\n\r\n"
-        );
-        assert!(request(&url("::1", 8000, "/x")).contains("\r\nHost: [::1]:8000\r\n"));
-    }
-
-    #[test]
-    fn response_heads() {
-        assert_eq!(Head::parse(b"HTTP/1.0 200 OK\r\nServer: x\r\n"), Ok(None));
-        let reply =
-            b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\ncontent-length: 2\r\n\r\nno";
-        let head = Head::parse(reply).unwrap().unwrap();
-        assert_eq!(head.status, 404);
-        assert_eq!(head.status_line, "HTTP/1.1 404 Not Found");
-        assert_eq!(head.header("Content-Length"), Some("2"));
-        assert_eq!(&reply[head.len..], b"no");
-        assert!(Head::parse(b"SSH-2.0-OpenSSH\r\n\r\n").is_err());
-        assert!(Head::parse(b"HTTP/1.0 200 OK\r\nno colon\r\n\r\n").is_err());
-    }
-
-    #[test]
     fn what_fetch_prints() {
-        let head =
-            Head::parse(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nX-Other: y\r\n\r\n")
-                .unwrap()
-                .unwrap();
+        let head = pbr_http::Head {
+            status: 200,
+            reason: "OK".into(),
+            headers: vec![
+                ("content-type".into(), "text/plain".into()),
+                ("x-other".into(), "y".into()),
+            ],
+        };
         assert_eq!(
             fetched(&head, b"hello", 5, 2_000_000),
-            "HTTP/1.0 200 OK\nContent-Type: text/plain\n\nhello\n\n5 bytes of body in 2 ms (2.4 KB/s)\n"
+            "200 OK\nContent-Type: text/plain\n\nhello\n\n5 bytes of body in 2 ms (2.4 KB/s)\n"
         );
         let big = fetched(&head, &[], 10 * 1024 * 1024, 2_500_000_000);
         assert!(big.ends_with("10 MB of body in 2.5 s (4 MB/s)\n"), "{big}");

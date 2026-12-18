@@ -751,6 +751,7 @@ dependencies = [
  "pbr-files",
  "pbr-filetree",
  "pbr-granite",
+ "pbr-http",
  "pbr-interfaces",
  "pbr-manifest",
  "pbr-socket",
