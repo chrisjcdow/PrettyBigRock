@@ -832,6 +832,10 @@ impl Conn {
         if data.len() > fits {
             data = &data[..fits];
             fin = false;
+            // Some of it didn't fit: say at once where we are and how much room there is. For
+            // a probe of a shut window this ACK is the whole answer (RFC 9293, section
+            // 3.8.6.1); without it the sender can't tell a full reader from a dead one.
+            self.ack_now = true;
         }
         let gap_before = !self.ooo.is_empty();
         if !data.is_empty() {

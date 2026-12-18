@@ -511,6 +511,46 @@ fn data_outside_the_window_is_refused_with_an_ack() {
     assert!(events.contains(&Event::TcpReadable(id)));
 }
 
+/// The window A advertised in each TCP segment it sent.
+fn windows_sent(s: &mut Stack) -> Vec<(u32, u16)> {
+    let mut out = Vec::new();
+    while let Some((_, f)) = s.transmit() {
+        let Ok(e) = ethernet::parse(&f) else { continue };
+        let Ok(p) = ipv4::parse(e.payload) else { continue };
+        let ps = pseudo(p.src.into(), p.dst.into(), protocol::TCP, p.payload.len());
+        if let Ok(seg) = tcp::parse(p.payload, ps) {
+            out.push((seg.ack, seg.window));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_probe_of_a_full_window_is_answered() {
+    // RFC 9293, section 3.8.6.1: a segment beyond a zero window is dropped, but answered with
+    // an ACK saying where we are and that the window is still shut, or the sender's probes go
+    // unanswered and the connection can't tell a full reader from a dead one.
+    let (mut s, id, snd, rcv, port) = by_hand();
+    let c = CardId(0);
+    let none = tcp::Options::default();
+    // Fill A's 4096 bytes of room, which nobody reads.
+    for i in 0..4u32 {
+        s.receive(
+            c,
+            &segment(80, port, rcv + i * 1024, snd, tcp::flag::ACK, &none, &[7; 1024]),
+            T0,
+        );
+    }
+    let shut = windows_sent(&mut s);
+    assert_eq!(shut.last(), Some(&(rcv + 4096, 0)), "the window is shut: {shut:?}");
+    // A probe: one byte at the edge of the shut window.
+    let later = T0 + Duration::secs(1);
+    s.receive(c, &segment(80, port, rcv + 4096, snd, tcp::flag::ACK, &none, &[8]), later);
+    let answer = windows_sent(&mut s);
+    assert_eq!(answer, [(rcv + 4096, 0)], "the probe is answered, and the byte not taken");
+    assert_eq!(s.tcp_state(id), Some(State::Established));
+}
+
 #[test]
 fn a_syn_flood_gets_cookies_and_real_clients_still_connect() {
     let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
