@@ -224,3 +224,218 @@ fn bad_certificates_are_refused() {
         let _ = Certificate::parse(&bent);
     }
 }
+
+// ---- paths ------------------------------------------------------------------------------------
+
+use crate::path::{Context, Error as PathError, ServerName, TrustAnchor, verify_server};
+
+/// A small PKI made with OpenSSL in a folder: keys of one kind, certificates issued by name.
+struct Pki<'k> {
+    dir: Scratch,
+    key: &'k [&'k str],
+    digest: &'k str,
+}
+
+impl Pki<'_> {
+    /// Makes key `name.key`; `None` without OpenSSL.
+    fn key(&self, name: &str) -> Option<()> {
+        let mut args = vec!["genpkey"];
+        args.extend(self.key);
+        let out = format!("{name}.key");
+        args.extend(["-out", &out]);
+        openssl(&self.dir.0, &args)
+    }
+
+    /// A self-signed root `name` with extensions `ext`.
+    fn root(&self, name: &str, ext: &str) -> Option<Vec<u8>> {
+        self.key(name)?;
+        std::fs::write(
+            self.dir.0.join(format!("{name}.cnf")),
+            format!("[req]\ndistinguished_name=dn\n[dn]\n[v3]\n{ext}"),
+        )
+        .unwrap();
+        let (key, der, cnf, subj) = (
+            format!("{name}.key"),
+            format!("{name}.der"),
+            format!("{name}.cnf"),
+            format!("/CN={name}"),
+        );
+        let mut args = vec![
+            "req",
+            "-x509",
+            "-new",
+            "-key",
+            &key,
+            "-out",
+            &der,
+            "-outform",
+            "DER",
+            "-subj",
+            &subj,
+            "-days",
+            "3650",
+            "-extensions",
+            "v3",
+            "-config",
+            &cnf,
+        ];
+        if !self.digest.is_empty() {
+            args.push(self.digest);
+        }
+        openssl(&self.dir.0, &args)?;
+        Some(std::fs::read(self.dir.0.join(der)).unwrap())
+    }
+
+    /// A certificate for `name` issued by `issuer`, with extensions `ext`.
+    fn issue(&self, name: &str, issuer: &str, ext: &str) -> Option<Vec<u8>> {
+        self.key(name)?;
+        std::fs::write(self.dir.0.join(format!("{name}.ext")), ext).unwrap();
+        let (key, csr, der, extf, subj) = (
+            format!("{name}.key"),
+            format!("{name}.csr"),
+            format!("{name}.der"),
+            format!("{name}.ext"),
+            format!("/CN={name}"),
+        );
+        let (ica, ikey) = (format!("{issuer}.der"), format!("{issuer}.key"));
+        openssl(&self.dir.0, &["req", "-new", "-key", &key, "-out", &csr, "-subj", &subj])?;
+        let mut args = vec![
+            "x509",
+            "-req",
+            "-in",
+            &csr,
+            "-CA",
+            &ica,
+            "-CAform",
+            "DER",
+            "-CAkey",
+            &ikey,
+            "-out",
+            &der,
+            "-outform",
+            "DER",
+            "-days",
+            "90",
+            "-extfile",
+            &extf,
+            "-set_serial",
+            "7",
+        ];
+        if !self.digest.is_empty() {
+            args.push(self.digest);
+        }
+        openssl(&self.dir.0, &args)?;
+        Some(std::fs::read(self.dir.0.join(der)).unwrap())
+    }
+}
+
+const ROOT_EXT: &str = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n\
+    nameConstraints=critical,permitted;DNS:test.pbr,permitted;IP:192.168.77.0/255.255.255.0,\
+    permitted;IP:fd77::/ffff:ffff:ffff:ffff::\n";
+const CA_EXT: &str = "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n";
+
+#[test]
+fn chains_are_checked() {
+    let digests = ["-sha256", "-sha256", "-sha384", ""];
+    for ((kind, key), digest) in KEYS.iter().zip(digests) {
+        let pki = Pki { dir: Scratch::new(&format!("path-{kind}")), key, digest };
+        let Some(root) = pki.root("root", ROOT_EXT) else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        let ca = pki.issue("ca", "root", CA_EXT).unwrap();
+        let leaf = pki.issue("leaf", "ca", SERVER_EXT).unwrap();
+        let other_root = pki.root("other", "basicConstraints=critical,CA:TRUE\n").unwrap();
+        let root_cert = Certificate::parse(&root).unwrap();
+        let other_cert = Certificate::parse(&other_root).unwrap();
+        let roots =
+            [TrustAnchor::from_certificate(&other_cert), TrustAnchor::from_certificate(&root_cert)];
+        let made = Certificate::parse(&leaf).unwrap().not_before;
+        let ctx = Context { roots: &roots, now: made + 3600, built: made - 86_400 };
+        let www = ServerName::Dns("www.test.pbr");
+        // The chain as sent, and in other orders, with an unrelated certificate besides.
+        assert_eq!(verify_server(&[&leaf, &ca], www, &ctx), Ok(()), "{kind}");
+        assert_eq!(verify_server(&[&leaf, &other_root, &ca], www, &ctx), Ok(()), "{kind}");
+        assert_eq!(verify_server(&[&leaf, &ca], ServerName::Dns("WWW.test.pbr."), &ctx), Ok(()));
+        assert_eq!(
+            verify_server(&[&leaf, &ca], ServerName::Dns("img.media.test.pbr"), &ctx),
+            Ok(())
+        );
+        assert_eq!(verify_server(&[&leaf, &ca], ServerName::Ip(&[192, 168, 77, 1]), &ctx), Ok(()));
+        // Names it doesn't have.
+        let wrong = ServerName::Dns("mail.test.pbr");
+        assert_eq!(verify_server(&[&leaf, &ca], wrong, &ctx), Err(PathError::NameMismatch));
+        assert_eq!(
+            verify_server(&[&leaf, &ca], ServerName::Ip(&[192, 168, 77, 2]), &ctx),
+            Err(PathError::NameMismatch)
+        );
+        // The intermediate missing; only the other root trusted.
+        assert_eq!(verify_server(&[&leaf], www, &ctx), Err(PathError::UnknownIssuer));
+        let only_other = [TrustAnchor::from_certificate(&other_cert)];
+        let elsewhere = Context { roots: &only_other, ..ctx };
+        assert_eq!(verify_server(&[&leaf, &ca], www, &elsewhere), Err(PathError::UnknownIssuer));
+        // Dates: after the end, before the start, and a clock that was never set.
+        let later = Context { now: made + 91 * 86_400, ..ctx };
+        assert_eq!(verify_server(&[&leaf, &ca], www, &later), Err(PathError::Expired));
+        let earlier = Context { now: made - 3600, built: made - 86_400 * 30, ..ctx };
+        assert_eq!(verify_server(&[&leaf, &ca], www, &earlier), Err(PathError::NotYetValid));
+        let unset = Context { now: 0, ..ctx };
+        assert_eq!(verify_server(&[&leaf, &ca], www, &unset), Err(PathError::ClockNotSet));
+        // A changed signature.
+        let mut bent = leaf.clone();
+        let at = bent.len() - 5;
+        bent[at] ^= 1;
+        assert_eq!(verify_server(&[&bent, &ca], www, &ctx), Err(PathError::BadSignature), "{kind}");
+    }
+}
+
+#[test]
+fn what_issuers_may_do_is_enforced() {
+    let pki = Pki { dir: Scratch::new("issuers"), key: KEYS[1].1, digest: "-sha256" };
+    let Some(root) = pki.root("root", ROOT_EXT) else {
+        std::eprintln!("skipped: no openssl");
+        return;
+    };
+    let root_cert = Certificate::parse(&root).unwrap();
+    let roots = [TrustAnchor::from_certificate(&root_cert)];
+    let ctx = |c: &[u8]| {
+        let made = Certificate::parse(c).unwrap().not_before;
+        Context { roots: &roots, now: made + 60, built: 0 }
+    };
+    let www = ServerName::Dns("www.test.pbr");
+    let ca = pki.issue("ca", "root", CA_EXT).unwrap();
+    // A server certificate for clients, and one that is itself a CA.
+    let client =
+        pki.issue("client", "ca", &SERVER_EXT.replace("serverAuth", "clientAuth")).unwrap();
+    assert_eq!(verify_server(&[&client, &ca], www, &ctx(&client)), Err(PathError::NotForServers));
+    let as_ca = pki.issue("asca", "ca", &SERVER_EXT.replace("CA:FALSE", "CA:TRUE")).unwrap();
+    assert_eq!(verify_server(&[&as_ca, &ca], www, &ctx(&as_ca)), Err(PathError::BadEndEntity));
+    // An "intermediate" that isn't a CA.
+    let not_ca = pki.issue("notca", "root", "basicConstraints=critical,CA:FALSE\n").unwrap();
+    let under = pki.issue("under", "notca", SERVER_EXT).unwrap();
+    assert_eq!(verify_server(&[&under, &not_ca], www, &ctx(&under)), Err(PathError::NotCa));
+    // Path length: a CA with pathlen 0 may not have another CA below it.
+    let sub = pki.issue("sub", "ca", CA_EXT).unwrap();
+    let deep = pki.issue("deep", "sub", SERVER_EXT).unwrap();
+    assert_eq!(verify_server(&[&deep, &sub, &ca], www, &ctx(&deep)), Err(PathError::PathTooLong));
+    // A name outside the root's constraints.
+    let outside = SERVER_EXT.replace("DNS:www.test.pbr", "DNS:www.example.com");
+    let outside = pki.issue("outside", "ca", &outside).unwrap();
+    let there = ServerName::Dns("www.example.com");
+    assert_eq!(
+        verify_server(&[&outside, &ca], there, &ctx(&outside)),
+        Err(PathError::NameConstraints)
+    );
+    // Mozilla's "distrust after": certificates the root issued after the date aren't trusted.
+    let leaf = pki.issue("leaf", "ca", SERVER_EXT).unwrap();
+    let made = Certificate::parse(&leaf).unwrap().not_before;
+    let distrusted = [TrustAnchor {
+        distrust_after: Some(made - 1),
+        ..TrustAnchor::from_certificate(&root_cert)
+    }];
+    let c = Context { roots: &distrusted, now: made + 60, built: 0 };
+    assert_eq!(verify_server(&[&leaf, &ca], www, &c), Err(PathError::Distrusted));
+    // Too many certificates.
+    let many: Vec<&[u8]> = (0..9).map(|_| leaf.as_slice()).collect();
+    assert_eq!(verify_server(&many, www, &ctx(&leaf)), Err(PathError::BadChain));
+}
