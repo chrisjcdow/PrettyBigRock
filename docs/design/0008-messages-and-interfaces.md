@@ -157,10 +157,17 @@ A ring is a memory object mapped by both sides, with one **producer** and one **
 
 - **Producing:** check there's room (`head - tail < entry_count`, wrapping), write the entry
   at `(head mod entry_count) × entry_size`, then store `head + 1` with release ordering. If
-  `consumer_waiting` is 1, ring the doorbell.
+  `consumer_waiting` is 1, ring the doorbell. With no room, set `producer_waiting` to 1 and
+  look again before waiting.
 - **Consuming:** load `head` with acquire ordering; while `tail != head`, **copy** the entry
   out, then store `tail + 1` with release ordering. If `producer_waiting` is 1, ring the
-  doorbell.
+  doorbell. With nothing there, set `consumer_waiting` to 1 and look again before waiting.
+- **A full fence between each store and the look after it** (storing `head` or `tail` and then
+  reading the other side's flag; setting one's own flag and then looking at `head` or `tail`
+  again). Release and acquire ordering alone let a processor make the load before the store is
+  seen (x86's store buffer does), so both sides could look before either had written: the
+  waiter would sleep on entries the other side never rang for. A sequentially consistent
+  fence forbids that.
 - **Never trust the other side.** The other side can change anything in the shared memory at
   any moment. So each side reads a field once into a local copy before checking it, copies
   entries out before decoding them, and treats an impossible state (`head - tail` greater than
@@ -395,6 +402,11 @@ GPL-3.0-or-later, with a statement that its output is MIT-licensed.
 - Moving a reply capability to another process (for a service that passes work to a helper).
 
 ## Changes
+- 18 December 2026 (M8 stage 7): the ring protocol says where a full fence is needed: between
+  storing `head` or `tail` and reading the other side's flag, and between setting one's own flag
+  and looking again. Without them a wake-up could be lost; `testnet.py`'s hostile mode found it
+  as a TCP connection stalling, and `granite::ring` now has them, with a test that fails
+  without.
 - 31 October 2026: first version, accepted.
 - 31 October 2026, while building M3: handles only as parameters or results themselves; an
   absent `option<handle>` is all zeros; an option starts at its value's alignment; the order

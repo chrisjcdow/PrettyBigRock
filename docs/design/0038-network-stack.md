@@ -267,9 +267,10 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
   a TCP connection to the test runner's server on `10.0.2.2`; an app without `network` is
   refused; revoking the grant closes its sockets; the service crashed and restarted while a
   connection is open, which then answers `Gone`.
-- **Hostile traffic** (note 0043): a second card joined to a Python program that sends floods,
-  bad checksums, overlapping fragments, out-of-window segments, forged resets and router
-  advertisements; the system stays up, answers correctly, and its memory stays level.
+- **Hostile traffic** (note 0043): the Python test network, asked by the self-test, sends floods,
+  bad checksums, overlapping fragments, out-of-window segments, forged resets, router
+  advertisements and forged DNS answers through the machine's one card (note 0043's Changes,
+  18 December); the system stays up, answers correctly, and its memory stays level.
 - **The clock**: a fake NTP server in the tests that lies, in every way section 8 must resist.
 - **Roxy** (stage 7's visit): an address from Chris's router, DNS through it, a connection out,
   `ping` from Harriet answered, the clock set by NTP, and the download measured.

@@ -2106,3 +2106,33 @@ Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.netw
   cancelled, the runner clicked Notepad's taskbar button from a screen description taken before
   the focus came back to Notepad, and so minimised it (the race `close_app` already waits out).
   The runner now waits for the picker's window to go first.
+
+18 December, small hours: three pieces of M8's network work while Roxy's visit 2 waits.
+- **After the network service restarts, apps ask for the network again** (Chris chose this;
+  note 0038, Changes, 18 December). An app granted the network also gets, at role 1007, a
+  `pbr.sandbox` capability that may only call `network_again`; the sandbox manager answers
+  another copy of a live grant or makes a new one, and refuses a grant taken back. It watches
+  `pbr.network.control`'s receiver, drops every kept grant when the service goes (the new
+  service numbers grants from 1 again, so an old number could name another app's), and asks the
+  users service's new `network_control` (through a capability that may call nothing else) at
+  once and then after 0.25 s, doubling to every 8 s, until the new service answers; users hands
+  over the secret each time. `lib/socket`'s `Network` asks again by itself, once, when a call
+  fails because the service went; the shell uses it. The shell self-test crashes the network
+  service under the shell before `net`.
+- **The test networks of note 0043, section 3**: the runner starts `tools/testnet.py` beside
+  QEMU on x86-64 UEFI and (IPv6 only) ARM64 UEFI. The card test now asks for whichever router
+  is there; the service test pings the router its routes name, looks up `test.pbr`, fetches a
+  1 MiB page and checks every byte, and sees the clock stepped by testnet's NTP (1000 s ahead in
+  self-test boots; agreeing with the machine's clock in desktop boots).
+- **Hostile mode**: six attacks the self-test asks testnet for over UDP port 7777 (checksums,
+  fragments, a flood, forged resets, router advertisements, forged DNS), each followed by a
+  ping and the page, over each family; the service's memory settles about 175 KiB above where it
+  was after the first attack and stays there. Its first runs stalled a fetch after the forged
+  resets: testnet's capture (new `--pcap`, `PBR_TESTNET_PCAP=1`) showed the window shrinking to
+  zero and the machine answering nothing more. Two bugs:
+  - `granite::ring`'s doorbell handshake had Release stores and Acquire loads only, which let
+    a processor look before its own store was seen, so the app could sleep on data the service
+    never rang for (the store-buffering race; x86 does it). Full fences now, with a test that
+    races the two sides and fails without them (note 0008, Changes). Every ring had it: the
+    packet areas, input's outbox, sockets.
+  - `lib/net` dropped a zero-window probe's byte without answering it (RFC 9293, 3.8.6.1).

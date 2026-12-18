@@ -221,6 +221,28 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
 
 ## Changes
 
+- 18 December 2026 (stage 7): **the test networks and hostile mode, as built.**
+  - The boot test runner starts `tools/testnet.py` beside QEMU on x86-64 UEFI (both families)
+    and ARM64 UEFI (`--no-ipv4`); the Roxy-like machine stays on slirp and EL2 has no card, as
+    section 3 says. The self-test's network card test asks for whichever router is there (ARP
+    for slirp's and testnet's, and an IPv6 router solicitation); the network service test pings
+    the router its default route names, and on the test network looks up `test.pbr` names and
+    fetches a 1 MiB page over TCP, checking every byte. Its NTP is 1000 s ahead of the computer
+    running the test, so the clock is seen being stepped; the desktop boot that sets the clock
+    to March 2027 tells testnet the same time.
+  - **Hostile mode** is asked for over the test network itself: the self-test sends "attack NAME
+    PORT" to the router's UDP port 7777, and testnet (only when started with `--hostile`)
+    carries it out and answers "done NAME" once it is over, so the self-test knows exactly what
+    each attack let through. Six attacks so far (bad checksums, fragments, a flood, forged
+    resets into a live connection, router advertisements that must be ignored, forged DNS
+    answers), run over each family the network has; after each, a ping must be answered within
+    15 s and the page fetched again, and the network service's memory may not grow by more
+    than 512 KiB from after the first attack to the end. Its first runs found two bugs: a lost
+    wake-up in `granite::ring` (note 0008, Changes) and a zero-window probe left unanswered.
+  - `PBR_TESTNET_PCAP=1` has testnet record every frame for tcpdump or Wireshark.
+  - Still to come: a clock that jumps (one NTP server lying), TLS certificates wrong in every
+    way (with TLS, stage 8), and floods measured against the card's own limits.
+
 - 17 December 2026: Roxy's visit 2 uses PItato running `tools/testnet.py --raw eth0` as Roxy's
   whole network, as visit 1 did for the link (Chris, 16 December), not his home router.
   `testnet.py` answers NTP on 192.168.77.1, .2 and .3, and DHCP names all three (Chris chose
