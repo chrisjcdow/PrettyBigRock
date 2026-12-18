@@ -93,6 +93,7 @@ members = [
     "lib/usb",
     "lib/hid",
     "lib/window",
+    "lib/x509",
     "services/acpi",
     "services/console",
     "services/devmgr",

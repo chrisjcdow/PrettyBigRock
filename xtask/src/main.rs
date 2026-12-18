@@ -310,6 +310,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-terminal-app",
     "pbr-virtio",
     "pbr-window",
+    "pbr-x509",
     "rockfs-rs",
     "xtask",
 ];

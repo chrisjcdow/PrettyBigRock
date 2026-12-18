@@ -962,6 +962,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-x509"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
+]
+
+[[package]]
 name = "rockfs-rs"
 version = "0.0.0"
 dependencies = [
