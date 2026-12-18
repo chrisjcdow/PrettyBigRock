@@ -46,6 +46,7 @@ pbr-rockfs = { path = "../lib/rockfs" }
 pbr-rtl8168 = { path = "../lib/rtl8168" }
 pbr-shell = { path = "../lib/shell" }
 pbr-tz = { path = "../lib/tz" }
+pbr-tls = { path = "../lib/tls" }
 pbr-x509 = { path = "../lib/x509" }
 pbr-usb = { path = "../lib/usb" }
 
@@ -213,6 +214,13 @@ bench = false
 [[bin]]
 name = "x509"
 path = "fuzz_targets/x509.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_client"
+path = "fuzz_targets/tls_client.rs"
 test = false
 doc = false
 bench = false

@@ -162,6 +162,7 @@ dependencies = [
  "pbr-rockfs",
  "pbr-rtl8168",
  "pbr-shell",
+ "pbr-tls",
  "pbr-tz",
  "pbr-usb",
  "pbr-x509",
@@ -285,6 +286,14 @@ version = "0.0.0"
 dependencies = [
  "pbr-granite",
  "pbr-interfaces",
+]
+
+[[package]]
+name = "pbr-tls"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
+ "pbr-x509",
 ]
 
 [[package]]
