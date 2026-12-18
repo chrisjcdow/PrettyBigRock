@@ -1137,6 +1137,7 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
         }
     }
     check_licence_headers(root)?;
+    check_vendored(root)?;
     println!("check: all passed");
     Ok(())
 }
@@ -1268,6 +1269,10 @@ fn check_licence_headers(root: &Path) -> Result {
                 return;
             }
             let rel = path.strip_prefix(root).unwrap_or(path);
+            // Vendored files keep their own licence and are checked by `check_vendored`.
+            if is_vendored(rel) {
+                return;
+            }
             let text = fs::read_to_string(path).unwrap_or_default();
             let found = text
                 .lines()
@@ -1287,6 +1292,55 @@ fn check_licence_headers(root: &Path) -> Result {
         Ok(())
     } else {
         Err(format!("licence lines are wrong:\n  {}", problems.join("\n  ")))
+    }
+}
+
+/// The folders holding code copied from elsewhere, unchanged, each with a `SHA256SUMS` listing
+/// every file of it that is code, and an `ORIGIN.md` saying where it came from (note 0039,
+/// Changes, 18 December 2026: fiat-crypto's proven field arithmetic).
+const VENDORED: &[&str] = &["lib/crypto/src/fiat/"];
+
+/// Whether `rel` is vendored code (not the folder's own `mod.rs`, which is ours).
+fn is_vendored(rel: &Path) -> bool {
+    let s = rel.to_string_lossy().replace('\\', "/");
+    VENDORED.iter().any(|v| s.starts_with(v)) && !s.ends_with("/mod.rs")
+}
+
+/// Every vendored file is exactly as it was copied: its SHA-256 is the one `SHA256SUMS` records,
+/// and no code file in the folder is missing from it.
+fn check_vendored(root: &Path) -> Result {
+    let mut problems = Vec::new();
+    for v in VENDORED {
+        let dir = root.join(v);
+        let sums = fs::read_to_string(dir.join("SHA256SUMS"))
+            .map_err(|e| format!("{v}SHA256SUMS: {e}"))?;
+        let mut listed = Vec::new();
+        for line in sums.lines().filter(|l| !l.trim().is_empty()) {
+            let Some((hash, name)) = line.split_once("  ") else {
+                problems.push(format!("{v}SHA256SUMS: a line that isn't \"HASH  FILE\": {line}"));
+                continue;
+            };
+            listed.push(name.to_string());
+            let bytes = fs::read(dir.join(name)).unwrap_or_default();
+            let got: String = pbr_crypto::sha2::Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if got != hash {
+                problems.push(format!("{v}{name}: changed (or missing) since it was vendored"));
+            }
+        }
+        for entry in fs::read_dir(&dir).map_err(|e| format!("{v}: {e}"))?.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".rs") && name != "mod.rs" && !listed.contains(&name) {
+                problems.push(format!("{v}{name}: not in SHA256SUMS"));
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("vendored code is wrong:\n  {}", problems.join("\n  ")))
     }
 }
 

@@ -30,6 +30,7 @@ pub mod argon2;
 pub mod blake2b;
 pub mod chacha20;
 pub mod ed25519;
+mod fiat;
 pub mod poly1305;
 pub mod sha2;
 pub mod sha3;
