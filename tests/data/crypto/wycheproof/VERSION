@@ -1,0 +1,5 @@
+source https://github.com/C2SP/wycheproof
+commit cb2308fa39a7451e03405ef4796d62dc9924d82d (14 December 2026)
+files testvectors_v1/*.json, as named here, unchanged
+licence Apache-2.0 (LICENSE)
+checked 2026-12-18
