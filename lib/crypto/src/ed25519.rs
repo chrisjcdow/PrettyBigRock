@@ -25,7 +25,10 @@
 //! Signing touches the secret key, so it is constant-time throughout. Checking a signature
 //! only touches public values, but uses the same code. Checking is strict: a signature whose S
 //! isn't below L, or whose points aren't encoded the one canonical way, is refused, so that no
-//! signature can be changed into a second valid one for the same message.
+//! signature can be changed into a second valid one for the same message. So is a public key or
+//! an R of *small order* (one of the eight points that become the identity when multiplied by the
+//! curve's cofactor, 8): with such a key a signature can be made that checks for every message
+//! (Wycheproof's "universal forgery" case), so no honest key is one, and none is taken.
 
 use crate::field25519::Fe;
 use crate::sha2::Sha512;
@@ -134,6 +137,17 @@ impl Point {
     }
 
     /// The 32-byte encoding: y, with the top bit holding x's "sign" (RFC 8032, section 5.1.2).
+    /// Whether 8 × this point is the identity: one of the curve's eight points of small order.
+    fn is_small_order(self) -> bool {
+        let p2 = self.add(self);
+        let p4 = p2.add(p2);
+        let p8 = p4.add(p4);
+        // The identity is x = 0, y = 1.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        p8.encode() == identity
+    }
+
     fn encode(self) -> [u8; 32] {
         let zi = self.z.invert();
         let x = self.x.mul(zi);
@@ -348,7 +362,8 @@ pub fn verify(public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
     r_bytes.copy_from_slice(&signature[..32]);
     let mut s = [0u8; 32];
     s.copy_from_slice(&signature[32..]);
-    if !below_l(&s) || Point::decode(&r_bytes).is_none() {
+    let Some(r) = Point::decode(&r_bytes) else { return false };
+    if !below_l(&s) || a.is_small_order() || r.is_small_order() {
         return false;
     }
     let mut h = Sha512::new();
