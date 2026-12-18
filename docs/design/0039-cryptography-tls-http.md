@@ -198,6 +198,8 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Open questions
 
+- **The licence of `lib/crypto`, `lib/x509` and `lib/tls`**: GPL now; MPL-2.0 like the other
+  app-facing libraries (D16) would let any app use TLS through `lib/socket`. Chris's to decide.
 - Certificate Transparency and compact revocation lists (CRLite).
 - Encrypted Client Hello, after DNS HTTPS records.
 - ML-DSA, when post-quantum certificates arrive.
@@ -208,6 +210,28 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 18 December 2026 (stage 8a, as built): what building `lib/crypto`, `lib/x509` and `lib/tls` taught.
+  - **`TlsStream` is in `lib/tls`** (its `stream` module, programs only), not in `lib/socket` as
+    section 4 says: `lib/socket` is MPL-2.0 (DESIGN.md D16, app-facing) and `lib/tls`, `lib/x509`
+    and `lib/crypto` are GPL, so a TLS stream in `lib/socket` would put GPL code into every app
+    that uses the network. Whether the three should be MPL-2.0, being app-facing too, is Chris's
+    to decide (open questions).
+  - **"When the system was built"** (section 3's clock check) is the last commit's time, which
+    `cargo xtask` gives program builds as `PBR_BUILT`, so builds stay reproducible (note 0042).
+  - **Mozilla's roots**: three are self-signed with SHA-1, which is refused everywhere else; a
+    root's own signature is never checked, so `Certificate::parse_root` records it as unchecked.
+    One root (Microsec's e-Szigno TLS Root CA 2023) has a P-521 key, a curve section 1 doesn't
+    include, and is left out (fiat-crypto has P-521's field, should it be wanted).
+  - **ChaCha20-Poly1305 is offered first** until the AES instructions (decision 3) are used: the
+    constant-time software AES is correct but slow.
+  - **Tested so far**: every algorithm against its standard's vectors (taken from the documents'
+    text by script) and OpenSSL 3.5 or Python's `cryptography`; RFC 8448's handshake trace for
+    the key schedule and records; the client against `openssl s_server` with every key type,
+    suite and group (the hybrid, X25519, and P-256 through a HelloRetryRequest) and the ways a
+    certificate is refused; certificates and the client fuzzed; and HTTPS in the self-test,
+    through PrettyBigRock's own stack, to `testnet.py`'s HTTPS server (test CA in
+    `tests/data/tls`). Still to come: the AES and carry-less multiplication instructions, the
+    timing tests, Wycheproof's vectors, `lib/http`, and the review that tries to break it.
 - 18 December 2026: **the open question on proven code is settled** (Chris chose this, before
   stage 8). The elliptic-curve field arithmetic (for X25519, P-256, P-384 and Ed25519) comes
   from fiat-crypto: its machine-generated, formally proven Rust, vendored as source in

@@ -2158,3 +2158,26 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   gate commits on their own exit status.
 - Next: AES-GCM and AES-SIV (bitsliced in software, as note 0039 section 2 says, plus AES-NI and
   ARMv8's AES instructions), then `lib/x509`, `lib/tls`, `lib/http`.
+
+18 December, evening and night: stage 8a carries on.
+- `lib/crypto`: AES-128/256 and AES-GCM without tables (the S-box computed on 16 bytes at once
+  in a u128, GHASH bit by bit with masks), AES-SIV-CMAC-256 for NTS.
+- `lib/x509`: a strict DER reader; certificates read into their parts; signatures through
+  `lib/crypto`; path building (bounded, trying alternatives) with dates, CA flags, path length,
+  key usage, serverAuth, name constraints, distrust-after and RFC 9525's name matching; fuzzed.
+- The root store: NSS 3.135's `certdata.txt` in `data/roots`, `cargo xtask roots` making
+  `lib/x509/src/roots.bin` (113 roots for websites; three SHA-1 self-signed ones read as roots
+  only; the one P-521 root left out). DESIGN.md section 14 now lists fiat-crypto and the store.
+- `lib/tls`: TLS's encoding, the three suites, the key schedule and records, all matching RFC
+  8448's trace byte for byte; the client state machine, which completes handshakes with
+  `openssl s_server` for RSA-PSS, P-256, P-384 and Ed25519 servers, every suite, and
+  X25519MLKEM768, X25519 and P-256 (by HelloRetryRequest), and refuses wrong names, untrusted
+  roots, expired certificates and TLS 1.2; fuzzed.
+- `TlsStream` (in `lib/tls`, not `lib/socket`: the licence question, note 0039's Changes), and
+  the shell's `fetch https://`. `PBR_BUILT` (the last commit's time) tells an unset clock from a
+  certificate not yet valid.
+- HTTPS in the self-test: `testnet.py` serves TLS 1.3 with a test CA's certificate
+  (`tests/data/tls`, the CA's key deleted), and the network service test fetches a page over
+  TLS through PrettyBigRock's own stack.
+- Open for Chris: the licence of `lib/crypto`, `lib/x509` and `lib/tls` (GPL now; MPL-2.0 would
+  let any app use TLS through `lib/socket`).

@@ -31,7 +31,13 @@ against `testnet.py`), with PItato running `testnet.py --raw eth0` as Roxy's who
 (Chris, 16 December). Stage 8a (TLS and HTTP, note 0039) has begun: `lib/crypto` has fiat-crypto's
 vendored fields, X25519, Ed25519 on them, HMAC/HKDF, P-256/P-384 (ECDH, ECDSA checking), RSA
 checking and ML-KEM-768/1024, each checked against its standard's vectors and OpenSSL 3.5.
-Next: AES-GCM and AES-SIV, then `lib/x509`, `lib/tls`, `lib/http`.
+Since then: AES-GCM and AES-SIV; `lib/x509` (DER, certificates, path
+building, names, Mozilla's 113 roots by `cargo xtask roots`); `lib/tls`, a TLS 1.3 client that
+works with OpenSSL's server in every suite and group, the post-quantum hybrid included;
+`fetch https://` in the shell; and HTTPS in the self-test through PrettyBigRock's own stack.
+**Waiting on Chris**: the licence of `lib/crypto`, `lib/x509` and `lib/tls` (GPL now, MPL-2.0
+would suit app-facing libraries; note 0039's open questions). Next: `lib/http`, the AES
+instructions, the timing tests, Wycheproof, then the review that tries to break it.
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
