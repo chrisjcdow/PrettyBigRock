@@ -2136,3 +2136,25 @@ Kernel interface 1.7 (`adf9278`) and granite's byte rings for TCP with `pbr.netw
     races the two sides and fails without them (note 0008, Changes). Every ring had it: the
     packet areas, input's outbox, sockets.
   - `lib/net` dropped a zero-window probe's byte without answering it (RFC 9293, 3.8.6.1).
+
+18 December, early morning: stage 8a begins, `lib/crypto`. Chris settled note 0039's open
+question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
+- `lib/crypto/src/fiat/`: fiat-crypto 0.3.0's 64-bit fields and scalar fields for curve25519,
+  P-256 and P-384, unchanged (crate checksum checked against crates.io), with `ORIGIN.md` and
+  `SHA256SUMS`; `cargo xtask check` verifies them instead of a licence line.
+- Ed25519 moved onto `field25519` (fiat's curve25519); X25519 (RFC 7748) on the same field.
+- HMAC and HKDF over SHA-256/384/512.
+- P-256 and P-384: one body of curve code over a `Field` trait, Renes-Costello-Batina complete
+  formulas, a constant-time ladder, every incoming point checked; ECDH and ECDSA checking.
+- RSA checking, PKCS #1 v1.5 and PSS, 2048 to 8192 bits.
+- ML-KEM-768 and -1024 (FIPS 203), with no division of secrets (KyberSlash), checked against true
+  division for every input.
+- Every one is checked against its RFC's or standard's vectors, taken from the documents' text by
+  script where I had first typed them from memory (one X25519 vector I'd typed was wrong; the code
+  was right), and against OpenSSL 3.5: signatures, ECDH, ML-KEM keys from the same seed, each side
+  decapsulating the other's ciphertexts, and the same implicit-rejection secret.
+- A lesson: `cargo xtask check | tail -1 && git commit` commits on a failed check (the pipe's status
+  is `tail`'s). `7a960d9` went in with an undocumented enum; fixed in `74f3e54`, and checks now
+  gate commits on their own exit status.
+- Next: AES-GCM and AES-SIV (bitsliced in software, as note 0039 section 2 says, plus AES-NI and
+  ARMv8's AES instructions), then `lib/x509`, `lib/tls`, `lib/http`.

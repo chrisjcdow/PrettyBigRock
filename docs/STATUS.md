@@ -28,7 +28,10 @@ lost wake-up in `granite::ring` (full fences now, note 0008) and an unanswered z
 in `lib/net`. **Next**: Roxy visit 2
 (`docs/roxy/m8-visit-2.md`, the stick `build/release/roxy-m8-visit2.zip`, tried first in QEMU
 against `testnet.py`), with PItato running `testnet.py --raw eth0` as Roxy's whole network
-(Chris, 16 December). Then stage 8a, TLS and HTTP (note 0039).
+(Chris, 16 December). Stage 8a (TLS and HTTP, note 0039) has begun: `lib/crypto` has fiat-crypto's
+vendored fields, X25519, Ed25519 on them, HMAC/HKDF, P-256/P-384 (ECDH, ECDSA checking), RSA
+checking and ML-KEM-768/1024, each checked against its standard's vectors and OpenSSL 3.5.
+Next: AES-GCM and AES-SIV, then `lib/x509`, `lib/tls`, `lib/http`.
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
