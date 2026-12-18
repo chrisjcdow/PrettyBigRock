@@ -1248,6 +1248,112 @@ fn ml_kem_checks_its_inputs() {
     assert_eq!((p.ek_len(), p.dk_len(), p.ct_len()), (1568, 3168, 1568));
 }
 
+// ---- AES and AES-GCM ----------------------------------------------------------------------
+
+use crate::aes::{Aes, AesGcm};
+
+#[test]
+fn aes_sbox_is_fips197s() {
+    // The S-box worked out the slow, obvious way (each byte's inverse by trying every byte,
+    // then the affine map bit by bit), independently of the code under test.
+    let mul = |mut a: u8, mut b: u8| {
+        let mut r = 0u8;
+        while b != 0 {
+            if b & 1 == 1 {
+                r ^= a;
+            }
+            a = (a << 1) ^ if a & 0x80 != 0 { 0x1b } else { 0 };
+            b >>= 1;
+        }
+        r
+    };
+    for x in 0..=255u8 {
+        let inv = (0..=255u8).find(|y| mul(x, *y) == 1).unwrap_or(0);
+        let mut s = 0x63u8;
+        for i in 0..8 {
+            let bit = (inv >> i)
+                ^ (inv >> ((i + 4) % 8))
+                ^ (inv >> ((i + 5) % 8))
+                ^ (inv >> ((i + 6) % 8))
+                ^ (inv >> ((i + 7) % 8));
+            s ^= (bit & 1) << i;
+        }
+        let packed = crate::aes::internals::sub_bytes(u128::from(x) << 40);
+        assert_eq!((packed >> 40) as u8, s, "S-box of {x:#04x}");
+    }
+}
+
+#[test]
+fn aes_fips197_vectors() {
+    // FIPS 197, appendix C.1 and C.3.
+    let pt: [u8; 16] = unhex("00112233445566778899aabbccddeeff").try_into().unwrap();
+    let k128 = unhex("000102030405060708090a0b0c0d0e0f");
+    let k256 = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    assert_eq!(
+        hex(&Aes::new(&k128).unwrap().encrypt_block(&pt)),
+        "69c4e0d86a7b0430d8cdb78070b4c55a"
+    );
+    assert_eq!(
+        hex(&Aes::new(&k256).unwrap().encrypt_block(&pt)),
+        "8ea2b7ca516745bfeafc49904b496089"
+    );
+    assert!(Aes::new(&[0; 24]).is_none(), "AES-192 isn't offered");
+}
+
+#[test]
+fn aes_gcm_against_python() {
+    // Random cases, checked by Python's `cryptography` (OpenSSL underneath, but reached through
+    // its own AEAD interface): (key, nonce, aad, plaintext) in, ciphertext and tag out.
+    let mut rng = Rng(0x0ae5_9c11);
+    let mut cases = Vec::new();
+    for round in 0..40 {
+        let key = rng.bytes(if round % 2 == 0 { 16 } else { 32 });
+        let nonce = rng.bytes(12);
+        let aad = rng.bytes(round * 7 % 40);
+        let pt = rng.bytes(round * 37 % 300);
+        cases.push((key, nonce, aad, pt));
+    }
+    let input: String = cases
+        .iter()
+        .map(|(k, n, a, p)| format!("{} {} {} {}\n", hex(k), hex(n), hex(a), hex(p)))
+        .collect();
+    let script = "import sys\n\
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM\n\
+        for line in sys.stdin:\n\
+        \x20   k, n, a, p = (bytes.fromhex(x) for x in line.split(' '))\n\
+        \x20   print(AESGCM(k).encrypt(n, p, a).hex())\n";
+    let Some(out) = run("python3", &["-I", "-c", script], input.as_bytes()) else {
+        std::eprintln!("skipped: no python3");
+        return;
+    };
+    let out = String::from_utf8(out).unwrap();
+    for ((key, nonce, aad, pt), want) in cases.iter().zip(out.lines()) {
+        let gcm = AesGcm::new(key).unwrap();
+        let nonce: [u8; 12] = nonce.clone().try_into().unwrap();
+        let mut data = pt.clone();
+        let tag = gcm.seal(&nonce, aad, &mut data);
+        assert_eq!(format!("{}{}", hex(&data), hex(&tag)), want, "key of {} bytes", key.len());
+        // And back, refusing any change.
+        let mut back = data.clone();
+        assert!(gcm.open(&nonce, aad, &mut back, &tag));
+        assert_eq!(back, *pt);
+        let mut bad_tag = tag;
+        bad_tag[0] ^= 1;
+        let mut untouched = data.clone();
+        assert!(!gcm.open(&nonce, aad, &mut untouched, &bad_tag));
+        assert_eq!(untouched, data, "a refused message is left as it was");
+        if !data.is_empty() {
+            let mut bent = data.clone();
+            bent[0] ^= 0x80;
+            assert!(!gcm.open(&nonce, aad, &mut bent, &tag));
+        }
+        let mut more_aad = aad.clone();
+        more_aad.push(0);
+        assert!(!gcm.open(&nonce, &more_aad, &mut data.clone(), &tag));
+    }
+    assert_eq!(out.lines().count(), cases.len());
+}
+
 // ---- X25519 ------------------------------------------------------------------------------
 
 use crate::x25519;
