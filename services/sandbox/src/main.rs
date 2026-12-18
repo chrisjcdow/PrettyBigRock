@@ -96,12 +96,14 @@ use pbr_archive::Archive;
 use pbr_files::{Error as FilesError, FileRights as FsRights, Files, NodeKind, READ};
 use pbr_interfaces::pbr_display_session as display;
 use pbr_interfaces::pbr_file as file;
+use pbr_interfaces::pbr_network as network;
 use pbr_interfaces::pbr_network_control as network_control;
 use pbr_interfaces::pbr_sandbox::{
     self as sandbox, AppDetails, AppInfo, AppServices, Available, FileRights, Grant, GrantReason,
     Kinds, NetworkLevel, Opener, SandboxError,
 };
 use pbr_interfaces::pbr_terminal as terminal;
+use pbr_interfaces::pbr_users::{self as users, UsersError};
 use pbr_manifest::app::App;
 use pbr_manifest::rules::Rules;
 use pbr_manifest::{Reason, Refused, decide, is_name};
@@ -125,6 +127,9 @@ const WELCOME_USERS: u32 = 1008;
 const READER_USERS: u32 = 1009;
 /// `pbr.network.control` (note 0038, section 5): asks the network service for each app's grant.
 const NETWORK: u32 = 1010;
+/// The `pbr.users` capability that may only call `network_control`: how this program finds the
+/// network service again after it restarted (note 0038, Changes, 18 December).
+const NETWORK_LINK: u32 = 1011;
 
 /// The roles an app finds what it is granted at (note 0024, section 10).
 const APP_SANDBOX: u32 = 1000;
@@ -134,6 +139,9 @@ const APP_WINDOW: u32 = 1003;
 const APP_PICKER: u32 = 1004;
 const APP_SYSINFO: u32 = 1005;
 const APP_NETWORK: u32 = 1006;
+/// The `pbr.sandbox` capability, badged [`badge::NETWORK_AGAIN`], with which an app granted the
+/// network asks for it again after the network service restarted.
+const APP_NETWORK_AGAIN: u32 = 1007;
 /// What `revoke` is given to take an app's network back: no path in a tree, since those start
 /// with `/`.
 const NETWORK_PATH: &str = "network";
@@ -157,6 +165,9 @@ mod badge {
     /// something, whose only argument is the file's path; `choose` (derived from a file it
     /// holds, so never more than it has); `start` only once that one file is chosen; `cancel`.
     pub const OPENER: u64 = 5;
+    /// An app granted the network: `network_again`, and nothing else (note 0038, Changes, 18
+    /// December). Every app granted the network gets one, besides any other kind it has.
+    pub const NETWORK_AGAIN: u64 = 6;
 
     pub const fn make(kind: u64, app: u32) -> u64 {
         (kind << 56) | app as u64
@@ -186,19 +197,22 @@ mod op {
     pub const BRING_FORWARD_OPEN: u32 = 13;
     pub const KINDS: u32 = 14;
     pub const NETWORK: u32 = 15;
+    pub const NETWORK_AGAIN: u32 = 16;
 }
 
 /// Whether a holder of `kind` may call operation `op` (note 0024, section 9).
 fn allowed(kind: u64, op: u32) -> bool {
     use op::*;
     match kind {
-        badge::TRUSTED => op != GRANT,
+        // (`network_again` is asked through the app's own capability for it, below.)
+        badge::TRUSTED => !matches!(op, GRANT | NETWORK_AGAIN),
         badge::DESKTOP => {
             matches!(op, PREPARE | CHOOSE | START | CANCEL | LIST | DETAILS | STOP | APPS)
         }
         badge::VIEWER => matches!(op, LIST | DETAILS | GRANTS | NETWORK | REVOKE | STOP),
         badge::PICKER => matches!(op, GRANT | DETAILS | BRING_FORWARD_OPEN),
         badge::OPENER => matches!(op, OPENERS | KINDS | PREPARE | CHOOSE | START | CANCEL),
+        badge::NETWORK_AGAIN => op == NETWORK_AGAIN,
         _ => false,
     }
 }
@@ -230,6 +244,11 @@ const ITSELF: u64 = 0;
 /// display server's answers.
 const TERMINAL_CHECK_MS: u64 = 5_000;
 const DISPLAY_MS: u64 = 10_000;
+/// How long to wait for the network service's answers, for the users service's to
+/// `network_control`, and for an app's old grant to say it is still alive.
+const NETWORK_MS: u64 = 5_000;
+const NETWORK_LINK_MS: u64 = 5_000;
+const NETWORK_ALIVE_MS: u64 = 1_000;
 
 /// How many launches can be prepared at once by one caller and in all, how many chosen
 /// capabilities can be being checked at once for one caller and in all, and how many apps can
@@ -260,6 +279,13 @@ const CLIENT: u32 = rights::SEND | rights::TRANSFER | rights::DUPLICATE;
 /// capability has been checked; the display server has gone.
 const CHECKED: u64 = 1 << 62;
 const DISPLAY_GONE: u64 = 1 << 61;
+/// The network service has gone (a receiver watch on its `pbr.network.control`).
+const NETWORK_GONE: u64 = 1 << 60;
+/// How soon to ask the users service for the network service again after it went, the first
+/// time and at most (the wait doubles in between): the supervisor can't say when a restarted
+/// service is ready, so this is asked until it is.
+const NETWORK_RETRY_FIRST_MS: u64 = 250;
+const NETWORK_RETRY_MOST_MS: u64 = 8_000;
 
 /// One thing an app holds (or will): where it is in its tree, and the capability it comes from.
 struct Held {
@@ -349,7 +375,9 @@ struct Running {
     windows: Option<Handle>,
     /// Its grant of the network, as the network service gave it, and the grant's number there
     /// (for its count of sockets): the app has a copy, so revoking this takes the app's network
-    /// and every socket it opened (note 0038, section 5).
+    /// and every socket it opened (note 0038, section 5). `None` while there is no network
+    /// service to grant it, or after it was taken back: `extras.network` says which (it is
+    /// cleared when the network is taken back).
     network: Option<(Handle, u64)>,
     /// The ports it may listen on, with the network.
     listen: Vec<u16>,
@@ -414,8 +442,15 @@ struct Sandbox {
     reader_users: Option<Endpoint>,
     /// `pbr.sysinfo`, for apps granted `sysinfo`.
     sysinfo: Option<Endpoint>,
-    /// `pbr.network.control`, for apps granted the network.
+    /// `pbr.network.control`, for apps granted the network: `None` while the network service
+    /// isn't running.
     network: Option<network_control::Client>,
+    /// The users service's `network_control`, to find the network service again.
+    network_link: Option<users::Client>,
+    /// When to ask for it next, after it went (milliseconds, monotonic), and the wait after
+    /// that.
+    network_due: Option<u64>,
+    network_wait: u64,
     /// The console's terminal, if this session owns it.
     terminal: Option<terminal::Client>,
     /// The session's display, in a desktop session, while the display server is there.
@@ -462,9 +497,10 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     let welcome_users = start.take(WELCOME_USERS).map(Endpoint);
     let reader_users = start.take(READER_USERS).map(Endpoint);
     let sysinfo = start.take(SYSINFO).map(Endpoint);
-    let network = start.take(NETWORK).map(|h| {
-        let mut c = network_control::Client::new(Endpoint(h));
-        c.set_timeout_ms(5_000);
+    let network = start.take(NETWORK);
+    let network_link = start.take(NETWORK_LINK).map(|h| {
+        let mut c = users::Client::new(Endpoint(h));
+        c.set_timeout_ms(NETWORK_LINK_MS);
         c
     });
     let terminal = start.take(TERMINAL).map(|h| {
@@ -493,6 +529,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         // The watch belongs to this copy, which is kept for as long as the process runs.
         core::mem::forget(ep);
     }
+    let network = network.and_then(|h| network_client(h, &signals));
     // In a desktop session the desktop and the picker are kept running; with the terminal, the
     // shell.
     let names: &[&'static str] = if display.is_some() {
@@ -520,6 +557,9 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         reader_users,
         sysinfo,
         network,
+        network_link,
+        network_due: None,
+        network_wait: NETWORK_RETRY_FIRST_MS,
         terminal,
         display,
         picker,
@@ -557,10 +597,14 @@ fn serve(s: &mut Sandbox) {
     let mut buffer = vec![0u8; 8192];
     loop {
         s.start_kept_if_due();
+        if s.network_due.is_some_and(|t| t <= now_ms()) {
+            s.find_network();
+        }
         let wake = s
             .kept
             .iter()
             .filter_map(|k| k.due)
+            .chain(s.network_due)
             .min()
             .map_or(time::FOREVER, |t| time::after_ms(t.saturating_sub(now_ms())));
         match ep.receive(&mut buffer, wake) {
@@ -587,7 +631,10 @@ fn serve(s: &mut Sandbox) {
                 if bits & DISPLAY_GONE != 0 {
                     s.display_gone();
                 }
-                s.ended(bits & !(CHECKED | DISPLAY_GONE));
+                if bits & NETWORK_GONE != 0 {
+                    s.network_gone();
+                }
+                s.ended(bits & !(CHECKED | DISPLAY_GONE | NETWORK_GONE));
             }
             // Every capability carrying a badge this program watches has gone: that app (or
             // test) can't start what it prepared.
@@ -603,6 +650,33 @@ fn serve(s: &mut Sandbox) {
 
 fn now_ms() -> u64 {
     time::now() / 1_000_000
+}
+
+/// `pbr.network.control` from its capability `h`, watched: [`NETWORK_GONE`] is signalled on
+/// `signals` when the network service goes (a receiver watch, note 0019). `None` if it can't be
+/// watched, which would leave it stale after a restart.
+fn network_client(h: Handle, signals: &Notification) -> Option<network_control::Client> {
+    let watched = h.duplicate(rights::ALL).ok().map(Endpoint)?;
+    if let Err(e) = watched.watch_receiver(signals, NETWORK_GONE) {
+        granite::warn!("sandbox: watching the network service: {e}");
+        return None;
+    }
+    // The watch belongs to this copy, which must live as long as the client: forgotten, it is
+    // kept for the process's life (one per network service this session has seen).
+    core::mem::forget(watched);
+    let mut c = network_control::Client::new(Endpoint(h));
+    c.set_timeout_ms(NETWORK_MS);
+    Some(c)
+}
+
+/// Whether a call failed because the service it went to has gone.
+fn gone<E>(e: &CallError<E>) -> bool {
+    matches!(
+        e,
+        CallError::Call(
+            granite::Error::PeerGone | granite::Error::Revoked | granite::Error::BadHandle
+        )
+    )
 }
 
 /// Reports a failed answer (a caller that has gone is no fault of ours).
@@ -1540,8 +1614,17 @@ impl Sandbox {
             windows = Some(copy);
             services.0 |= AppServices::WINDOWS.0;
         }
-        // The network, if it is granted and the network service is there: a grant made for this
-        // app, kept here, and a copy given to it.
+        // The network, if it is granted: the capability to ask for it again (after the network
+        // service restarted, or if it wasn't running yet), and, if the service is there, a grant
+        // made for this app, kept here, and a copy given to it.
+        if extras.network.is_some() {
+            let again = self
+                .endpoint
+                .mint(badge::make(badge::NETWORK_AGAIN, app_id), CLIENT)
+                .map_err(|_| SandboxError::Failed)?;
+            caps.push((APP_NETWORK_AGAIN, again.0.raw(), rights::ALL, false));
+            keep.push(again.0);
+        }
         let mut network = None;
         if let Some((level, _)) = extras.network
             && let Some(ctl) = &self.network
@@ -1656,7 +1739,14 @@ impl Sandbox {
         // `network` is the app's grant of the network (no path in a tree is: they start with
         // `/`). Revoking it closes every socket the app has open (note 0038, section 5).
         if path == NETWORK_PATH {
-            let (cap, _) = app.network.take().ok_or(SandboxError::NotFound)?;
+            // Taken back for good: `network_again` refuses from now on. (With no grant kept,
+            // because the network service isn't running, there is nothing more to revoke.)
+            app.extras.network.take().ok_or(SandboxError::NotFound)?;
+            app.services.0 &= !AppServices::NETWORK.0;
+            let Some((cap, _)) = app.network.take() else {
+                granite::info!("sandbox ({user}): took the network back from {}.", app.name);
+                return Ok(());
+            };
             if let Err(e) = cap.revoke() {
                 granite::warn!("sandbox ({user}): revoking {}'s network: {e}", app.name);
                 return Err(SandboxError::Failed);
@@ -1768,6 +1858,105 @@ impl Sandbox {
             .collect();
         for id in windowed {
             let _ = self.stop(id);
+        }
+    }
+
+    /// The network service has gone. Every grant it made went with it, so they are dropped:
+    /// the new service numbers its grants afresh, and an old number would name someone else's.
+    /// The apps keep running (their connections are lost, as when a cable is pulled) and ask
+    /// for the network again with `network_again`. Meanwhile the new service is looked for.
+    fn network_gone(&mut self) {
+        if self.network.take().is_none() {
+            return;
+        }
+        granite::warn!("sandbox ({}): the network service has gone.", self.user);
+        for a in &mut self.apps {
+            a.network = None;
+        }
+        self.network_wait = NETWORK_RETRY_FIRST_MS;
+        self.network_due = Some(now_ms());
+    }
+
+    /// Asks the users service for the network service, once. Answers whether it is found.
+    fn ask_network(&mut self) -> bool {
+        if self.network.is_some() {
+            return true;
+        }
+        let Some(link) = &self.network_link else { return false };
+        match link.network_control() {
+            Ok(h) => {
+                self.network = network_client(h.0, &self.signals);
+                if self.network.is_some() {
+                    granite::info!("sandbox ({}): found the network service again.", self.user);
+                }
+                self.network.is_some()
+            }
+            Err(CallError::Service(UsersError::NotReady)) => false,
+            Err(e) => {
+                granite::warn!("sandbox ({}): asking for the network service: {e}", self.user);
+                false
+            }
+        }
+    }
+
+    /// It is time to look for the network service again: found, or asked again later, waiting
+    /// twice as long each time up to [`NETWORK_RETRY_MOST_MS`].
+    fn find_network(&mut self) {
+        if self.ask_network() {
+            self.network_due = None;
+            return;
+        }
+        self.network_due = Some(now_ms() + self.network_wait);
+        self.network_wait = (self.network_wait * 2).min(NETWORK_RETRY_MOST_MS);
+    }
+
+    /// The app `id`'s network again (`network_again`): another copy of its grant if that is
+    /// alive, or a new grant from the network service as it is now.
+    fn network_again(&mut self, id: u32) -> Result<Handle, SandboxError> {
+        let copy = rights::SEND | rights::TRANSFER | rights::DUPLICATE;
+        let a = self.apps.iter().find(|a| a.id == id).ok_or(SandboxError::NotFound)?;
+        // Not granted, or taken back: `revoke` clears it.
+        let (level, _) = a.extras.network.ok_or(SandboxError::NotAllowed)?;
+        let listen = a.listen.clone();
+        // A grant still kept is asked whether it is alive, through itself: its number alone
+        // can't say, as a restarted service may have given the same number to another.
+        if let Some((h, _)) = &a.network {
+            let mut probe = network::Client::new(Endpoint(
+                h.duplicate(rights::SEND).map_err(|_| SandboxError::Failed)?,
+            ));
+            probe.set_timeout_ms(NETWORK_ALIVE_MS);
+            match probe.grant() {
+                Ok(_) => return h.duplicate(copy).map_err(|_| SandboxError::Failed),
+                // The service went, and this program hasn't been told yet.
+                Err(e) if gone(&e) => self.network_gone(),
+                Err(_) => return Err(SandboxError::Failed),
+            }
+        }
+        if !self.ask_network() {
+            return Err(SandboxError::NotRunning);
+        }
+        let ctl = self.network.as_ref().ok_or(SandboxError::NotRunning)?;
+        let level = match level {
+            pbr_manifest::Network::Local => network_control::Level::Local,
+            pbr_manifest::Network::Internet => network_control::Level::Internet,
+        };
+        match ctl.grant(level, &listen) {
+            Ok(g) => {
+                let theirs = g.network.0.duplicate(copy).map_err(|_| SandboxError::Failed)?;
+                let user = self.user.clone();
+                let a = self.app(id)?;
+                a.network = Some((g.network.0, g.grant));
+                granite::info!("sandbox ({user}): gave {} the network again.", a.name);
+                Ok(theirs)
+            }
+            Err(e) if gone(&e) => {
+                self.network_gone();
+                Err(SandboxError::NotRunning)
+            }
+            Err(e) => {
+                granite::warn!("sandbox ({}): the network service said {e}", self.user);
+                Err(SandboxError::Failed)
+            }
         }
     }
 
@@ -1972,7 +2161,7 @@ impl sandbox::Server for Sandbox {
         let Some(a) = self.apps.iter().find(|a| a.id == app) else {
             return answered(reply.err(SandboxError::NotFound));
         };
-        let (Some((_, number)), Some((level, why))) = (&a.network, a.extras.network) else {
+        let Some((level, why)) = a.extras.network else {
             return answered(reply.ok(NetworkLevel::None, GrantReason::Manifest, &[], 0));
         };
         let level = match level {
@@ -1980,9 +2169,23 @@ impl sandbox::Server for Sandbox {
             pbr_manifest::Network::Internet => NetworkLevel::Internet,
         };
         // The network service counts its sockets. (If it doesn't answer, or has restarted and
-        // no longer knows the grant, the count is 0: the grant is shown all the same.)
-        let sockets = self.network.as_ref().and_then(|ctl| ctl.sockets(*number).ok()).unwrap_or(0);
+        // the app hasn't asked for the network again yet, the count is 0: the grant is shown
+        // all the same.)
+        let sockets = match (&a.network, &self.network) {
+            (Some((_, number)), Some(ctl)) => ctl.sockets(*number).unwrap_or(0),
+            _ => 0,
+        };
         answered(reply.ok(level, why, &a.listen, sockets));
+    }
+
+    fn network_again(&mut self, reply: sandbox::network_again::Reply) {
+        if !may(reply.badge(), op::NETWORK_AGAIN) {
+            return answered(reply.err(SandboxError::NotAllowed));
+        }
+        answered(match Sandbox::network_again(self, badge::app(reply.badge())) {
+            Ok(h) => reply.ok(Endpoint(h)),
+            Err(e) => reply.err(e),
+        });
     }
 
     fn details(&mut self, app: u32, reply: sandbox::details::Reply) {

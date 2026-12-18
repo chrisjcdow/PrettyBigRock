@@ -192,6 +192,15 @@ enum NetworkLevel {
 @15 fn network(app: u32) -> (level: NetworkLevel, reason: GrantReason, listen: list<u16, 16>,
     sockets: u32) error SandboxError;
 
+/// The app's network again, after the network service restarted and the `pbr.network`
+/// capability it was given died with the old one (note 0038, Changes, 18 December). Asked
+/// through the capability an app granted the network finds at start-up role 1007, which may make
+/// no other call; its badge says which app is asking. Answers another copy of the app's grant
+/// if that is still alive, or else a new grant at the same level and ports. `NotAllowed` if the
+/// app's network was taken back (or never granted); `NotRunning` if there is no network service
+/// to ask. (A compatible addition to version 1.)
+@16 fn network_again() -> (network: handle<pbr.network>) error SandboxError;
+
 /// What can go wrong.
 flexible enum SandboxError {
     /// There's no app by that name.
@@ -218,4 +227,7 @@ flexible enum SandboxError {
     Failed @10,
     /// The caller's capability doesn't allow this operation.
     NotAllowed @11,
+    /// The service it needs isn't running (for `network_again`: the network service, which
+    /// may be restarting; ask again later).
+    NotRunning @12,
 }

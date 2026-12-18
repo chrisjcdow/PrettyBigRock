@@ -123,6 +123,10 @@ const WELCOME: u64 = 1 << 42;
 /// The picker reads what untrusted apps send it, so it holds nothing that could change the
 /// user's settings or anything else. (Bit 43 is the volumes'.)
 const READER: u64 = 1 << 44;
+/// Added to a session's badge on the `pbr.users` capability its sandbox manager uses to find
+/// the network service again after it restarted (note 0038, Changes, 18 December): it may
+/// call `network_control` and nothing else. No app ever holds it.
+const NETWORK_LINK: u64 = 1 << 45;
 
 /// What a sandbox manager is started with (see `services/sandbox`, which uses the same
 /// numbers): its session's `pbr.users` at this role; the console's terminal, for the session
@@ -139,6 +143,8 @@ const SANDBOX_READER_USERS: u32 = 1009;
 /// `pbr.network.control`, from the supervisor's `lookup("network")`: the sandbox manager asks it
 /// for each app's grant of the network (note 0038, section 5).
 const SANDBOX_NETWORK: u32 = 1010;
+/// The `pbr.users` capability badged [`NETWORK_LINK`], for `network_control`.
+const SANDBOX_NETWORK_LINK: u32 = 1011;
 /// The badges of `pbr.sandbox` capabilities, as the sandbox manager reads them: the kind of
 /// holder in the top byte (1 trusted, 2 desktop, 3 permissions viewer, 4 file picker) and an
 /// app's number below, 0 for these, minted here for the self-test.
@@ -864,6 +870,10 @@ impl Service {
             self.endpoint.mint(badge | WELCOME, CLIENT).map_err(|e| format!("minting: {e}"))?;
         let reader_users =
             self.endpoint.mint(badge | READER, CLIENT).map_err(|e| format!("minting: {e}"))?;
+        let network_link = self
+            .endpoint
+            .mint(badge | NETWORK_LINK, CLIENT)
+            .map_err(|e| format!("minting: {e}"))?;
         let mut caps = vec![
             (role::OWN, ep.0.raw(), rights::ALL, false),
             (SANDBOX_USERS, users_cap.0.raw(), rights::ALL, false),
@@ -871,6 +881,7 @@ impl Service {
             (SANDBOX_SYSINFO, sysinfo.0.raw(), rights::ALL, false),
             (SANDBOX_WELCOME_USERS, welcome_users.0.raw(), rights::ALL, false),
             (SANDBOX_READER_USERS, reader_users.0.raw(), rights::ALL, false),
+            (SANDBOX_NETWORK_LINK, network_link.0.raw(), rights::ALL, false),
             (role::ARCHIVE, self.archive.raw(), rights::READ | rights::MAP, false),
         ];
         if granite::log::handle() != 0 {
@@ -1464,6 +1475,20 @@ fn serve(s: &mut Service) {
                         }
                         _ => Some((msg, reply)),
                     }
+                } else if badge & NETWORK_LINK != 0 {
+                    // The sandbox manager's, for finding the network service again:
+                    // `network_control` alone, refused here like the picker's.
+                    match s.session(badge & !NETWORK_LINK) {
+                        Some(i) if msg.label == users_if::network_control::LABEL => {
+                            users_if::dispatch(
+                                &mut Calls { s, session: i, access: Access::NetworkLink },
+                                msg,
+                                &buffer,
+                                reply,
+                            )
+                        }
+                        _ => Some((msg, reply)),
+                    }
                 } else if let Some(i) = s.session(badge & !(LIMITED | WELCOME)) {
                     // (A badge with both bits is never minted; it would get the desktop's.)
                     let access = if badge & LIMITED != 0 {
@@ -1647,6 +1672,9 @@ enum Access {
     /// The file picker's (note 0041): `settings` and `watch_settings` only, which the dispatch
     /// enforces.
     Reader,
+    /// The sandbox manager's link to the network service (note 0038, Changes, 18 December):
+    /// `network_control` only, which the dispatch enforces.
+    NetworkLink,
 }
 
 fn to_interface(u: &User) -> users_if::User {
@@ -1682,7 +1710,7 @@ impl Calls<'_> {
     fn full_or_welcome(&self) -> Result<(), UsersError> {
         match self.access {
             Access::Full | Access::Welcome => Ok(()),
-            Access::Desktop | Access::Reader => Err(UsersError::NotAllowed),
+            Access::Desktop | Access::Reader | Access::NetworkLink => Err(UsersError::NotAllowed),
         }
     }
 
@@ -1913,6 +1941,22 @@ impl Calls<'_> {
 }
 
 impl users_if::Server for Calls<'_> {
+    fn network_control(&mut self, reply: users_if::network_control::Reply) {
+        // Only the sandbox manager's link: `pbr.network.control` makes grants of the network,
+        // so a trusted app holding the session's own capability must not get it.
+        if self.access != Access::NetworkLink {
+            answered(reply.err(UsersError::NotAllowed));
+            return;
+        }
+        answered(match look_up(&self.s.parent, "network") {
+            Some(ep) => {
+                self.s.give_network_secret(&ep);
+                reply.ok(ep)
+            }
+            None => reply.err(UsersError::NotReady),
+        });
+    }
+
     fn settings(&mut self, reply: users_if::settings::Reply) {
         answered(reply.ok(&self.own_settings()));
     }
@@ -2043,7 +2087,7 @@ impl users_if::Server for Calls<'_> {
     fn power_off(&mut self, reply: users_if::power_off::Reply) {
         let who = self.s.sessions[self.session].user.name.clone();
         let r = match self.access {
-            Access::Welcome | Access::Reader => Err(UsersError::NotAllowed),
+            Access::Welcome | Access::Reader | Access::NetworkLink => Err(UsersError::NotAllowed),
             Access::Full | Access::Desktop => self.s.power(&who, false),
         };
         answered(match r {

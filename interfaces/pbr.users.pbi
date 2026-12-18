@@ -140,6 +140,13 @@ flexible enum SystemState {
 /// the file picker's, ...), so each kind keeps one.
 @16 fn watch_settings(note: handle<notification>, bits: u64) -> () error UsersError;
 
+/// The network service's `pbr.network.control`, looked up afresh, after the network service
+/// restarted (note 0038, Changes, 18 December). Only through the capability a session's sandbox
+/// manager finds at its start-up role 1011, which may make no other call. The service is given
+/// the machine's secret for its stable addresses first. `NotReady` while it isn't running.
+/// (A compatible addition to version 1.)
+@17 fn network_control() -> (control: handle<pbr.network.control>) error UsersError;
+
 /// What can go wrong.
 flexible enum UsersError {
     /// Only administrators may.
@@ -151,7 +158,8 @@ flexible enum UsersError {
     NoSuchVolume @4,
     /// The volume isn't empty (`format`), or isn't RockFS (`setup`).
     Unsuitable @5,
-    /// The volume's filesystem server is starting: ask again.
+    /// What it needs is starting (the volume's filesystem server, or for `network_control`
+    /// the network service): ask again.
     NotReady @6,
     /// The storage service or a filesystem failed.
     Failed @7,

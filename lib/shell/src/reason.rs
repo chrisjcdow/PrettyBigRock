@@ -230,6 +230,7 @@ pub fn sandbox_reason(op: SandboxOp, e: &CallError<SandboxError>) -> Reason {
         SandboxError::BadCapability => "that isn't a file or folder the app can be given",
         SandboxError::Failed => "it couldn't be started (the log says why)",
         SandboxError::NotAllowed => "the shell isn't allowed to do that",
+        SandboxError::NotRunning => "a service it needs isn't running; try again shortly",
         SandboxError::Unknown(n) => return Reason::Text(format!("the sandbox gave error {n}")),
     })
 }
