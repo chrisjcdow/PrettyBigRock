@@ -198,18 +198,6 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Open questions
 
-- **Proven code in place of our own, for the hardest parts** (Chris, 9 December 2026; to
-  decide before stage 8). We write our own, as planned. Before stage 8 we decide whether
-  some of it should instead come from formally proven sources, as narrow exceptions to D13:
-  - fiat-crypto's generated field arithmetic for X25519, P-256 and Ed25519, and perhaps
-    libcrux's ML-KEM, vendored as source with origin, version and licence recorded, and no
-    crate dependency;
-  - and reference libraries (RustCrypto, libcrux) as test oracles in a separate workspace,
-    never shipped.
-
-  The protocols, the API and the hardware paths stay ours either way. Since `lib/crypto`'s
-  interface doesn't depend on where the arithmetic came from, proven code can be swapped in
-  later.
 - Certificate Transparency and compact revocation lists (CRLite).
 - Encrypted Client Hello, after DNS HTTPS records.
 - ML-DSA, when post-quantum certificates arrive.
@@ -220,5 +208,12 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 18 December 2026: **the open question on proven code is settled** (Chris chose this, before
+  stage 8). The elliptic-curve field arithmetic (for X25519, P-256, P-384 and Ed25519) comes
+  from fiat-crypto: its machine-generated, formally proven Rust, vendored as source in
+  `lib/crypto/src/fiat/` with its origin, version and licence recorded, and no crate dependency,
+  as a narrow exception to D13. ML-KEM is our own (its arithmetic, modulo 3329, is small), checked
+  against NIST's vectors. RustCrypto and libcrux are test oracles in a separate workspace that is
+  never shipped. The curves' formulas, the protocols, the API and the hardware paths stay ours.
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.

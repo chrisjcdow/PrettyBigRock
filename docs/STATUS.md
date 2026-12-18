@@ -20,11 +20,15 @@ The shell has `net`, `ping HOST [COUNT]`, `lookup NAME` and `fetch URL` (HTTP/1.
 permissions viewer show an app's network and its open sockets, and `revoke APP network` takes
 it back. The users service keeps the stable-address secret in `System/network/secret`. The
 shell self-test types the network commands into the sandboxed shell, over loopback.
-CI passed on `e222168` (all four configurations, both boots). **Next**: Roxy visit 2
+CI passed on `e222168` (all four configurations, both boots). Since (18 December, CI green on
+`ff6338a`): apps ask for the network again after the network service restarts (note 0038,
+Changes); the boot tests run on `testnet.py` as note 0043 plans (x86-64 UEFI both families,
+ARM64 UEFI IPv6 only), with hostile mode's six attacks over each family; hostile mode found a
+lost wake-up in `granite::ring` (full fences now, note 0008) and an unanswered zero-window probe
+in `lib/net`. **Next**: Roxy visit 2
 (`docs/roxy/m8-visit-2.md`, the stick `build/release/roxy-m8-visit2.zip`, tried first in QEMU
 against `testnet.py`), with PItato running `testnet.py --raw eth0` as Roxy's whole network
-(Chris, 16 December). Left for later in M8: `testnet.py`'s hostile mode, and the sandbox's
-control capability surviving a network service restart.
+(Chris, 16 December). Then stage 8a, TLS and HTTP (note 0039).
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
@@ -94,8 +98,8 @@ on the taskbar and a Time zone… dialog. `lib/tz/src/zones.bin` was kept out of
 for most of a day: CI couldn't build, while every local run passed. Stage 6 followed (above); no alpha.3 first (Chris, 10 December). Waiting on Chris: whether a
 window may keep itself out of screenshots (suggested: a "private" mark that blanks its contents
 in a capture, always on for our own password and key windows, with the screenshot tool able to
-include them when the user chooses; now, or with screen recording in M15). Open before stage 8: proven cryptography in
-place of our own (note 0039). Since: the file picker shows times in the user's zone and follows a
+include them when the user chooses; now, or with screen recording in M15). Settled before stage 8 (Chris, 18 December): fiat-crypto's proven field
+arithmetic vendored as source, our own ML-KEM, RustCrypto and libcrux as test oracles only (note 0039, Changes). Since: the file picker shows times in the user's zone and follows a
 change while open (a `pbr.users` that may only read and watch settings); screenshots are drawn
 on a thread of their own, and were black since stage 4 (a stride in bytes), which the boot test
 now catches. A screenshot of a rotated screen still comes out as the screen's buffer is, turned.
