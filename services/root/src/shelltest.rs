@@ -23,6 +23,9 @@
 //! The network service is running (`selftest`), so the shell's session gives it its grant of
 //! the network (it asks for `network internet`): `net`, `lookup`, `ping` and `fetch` are typed
 //! too, over loopback, which tests a sandboxed app's grant from its manifest to its sockets.
+//! Once the shell is running, this half crashes the network service, so the shell's grant
+//! dies with it: the commands only answer if the shell asks its sandbox manager for the network
+//! again, and the sandbox manager finds the new service (note 0038, Changes, 18 December).
 //!
 //! The last command is `shutdown`, which has the storage service save every volume:
 //! this half waits for that, then starts a new storage service for the tests that follow. The
@@ -30,11 +33,12 @@
 
 use crate::sandboxtest::{self, session};
 use crate::storagetest;
-use crate::supervisor::{Kind, SEAT_CONSUMER, Supervisor};
+use crate::supervisor::{Kind, NETWORK_CONTROL, SEAT_CONSUMER, Supervisor};
 use alloc::format;
 use alloc::string::String;
 use granite::interface::CallError;
 use granite::time;
+use pbr_interfaces::pbr_network_control as control;
 use pbr_interfaces::pbr_seat as seat;
 use pbr_interfaces::pbr_storage::{StorageError, VolumeState};
 
@@ -43,6 +47,8 @@ const READY: &str = "Shell self-test: type commands";
 /// What the runner waits for before it types the line after `set layout gb` (the same in
 /// `xtask/src/qemu.rs`).
 const INPUT_RESTARTED: &str = "Shell self-test: the input service was restarted";
+/// What the runner waits for before it types `net` (the same in `xtask/src/qemu.rs`).
+const NETWORK_RESTARTED: &str = "Shell self-test: the network service was restarted";
 /// How long the runner may take over all its commands. Typing is slow under emulation, and
 /// `shutdown` saves every volume.
 const TYPING_SECS: u64 = 400;
@@ -95,6 +101,19 @@ fn input_crash(sup: &Supervisor, u: &sandboxtest::Users) -> Result<(), String> {
     Ok(())
 }
 
+/// Crashes the network service while the shell holds a grant from it, and waits until the new
+/// one answers. Then tells the runner it may type the network commands.
+fn network_crash(sup: &Supervisor) -> Result<(), String> {
+    let generation = sup.generation(Kind::Network);
+    sup.crash(Kind::Network)?;
+    sup.wait_started(Kind::Network, generation, 60)?;
+    let mut ctl = control::Client::new(sup.client(Kind::Network, NETWORK_CONTROL, 30)?);
+    ctl.set_timeout_ms(5_000);
+    within(60, "the new network service answering", || ctl.counts().ok())?;
+    granite::println!("{NETWORK_RESTARTED}");
+    Ok(())
+}
+
 /// The shell self-test. Returns a short summary.
 pub fn run(sup: &Supervisor) -> Result<String, String> {
     sup.start(Kind::Console, "")?;
@@ -107,6 +126,7 @@ pub fn run(sup: &Supervisor) -> Result<String, String> {
             apps.iter().any(|a| a.app == "shell" && a.running && a.trusted).then_some(())
         })?;
         granite::println!("{READY}");
+        network_crash(sup)?;
         input_crash(sup, &u)?;
         // The runner's last command is `shutdown`: the storage service then refuses to open
         // volumes (it still lists them).
@@ -134,7 +154,7 @@ pub fn run(sup: &Supervisor) -> Result<String, String> {
         })?;
         Ok(String::from(
             "the console and the shell, typed at through the input service, with three \
-             layouts and the input service crashed on the way",
+             layouts, and the input and network services crashed on the way",
         ))
     });
     sup.retire(Kind::Users)?;

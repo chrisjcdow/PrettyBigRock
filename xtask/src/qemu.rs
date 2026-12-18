@@ -1146,8 +1146,21 @@ const SHELL_KEYS: &[(&str, &str)] = &[
 /// Commands that are typed only once the guest has printed a line: (the command, the line).
 /// `services/root/src/shelltest.rs` crashes the input service once the layout is `gb`, and
 /// says when the new one is ready to be typed at.
-const SHELL_WAITS: &[(&str, &str)] =
-    &[("echo £@€é¬\\|#~", "Shell self-test: the input service was restarted")];
+/// It also crashes the network service once the shell is running, and says when the new one
+/// answers, before `net`.
+const SHELL_WAITS: &[(&str, &str)] = &[
+    ("net", "Shell self-test: the network service was restarted"),
+    ("echo £@€é¬\\|#~", "Shell self-test: the input service was restarted"),
+];
+
+/// What the sandbox manager must have logged in the shell self-test after the network service
+/// was crashed: it noticed, found the new one, and gave the shell its network again (note
+/// 0038, Changes, 18 December).
+const SHELL_NETWORK_AGAIN: &[&str] = &[
+    "sandbox (chris): the network service has gone.",
+    "sandbox (chris): found the network service again.",
+    "sandbox (chris): gave shell the network again.",
+];
 
 /// What the input service's self-test asks for, and the key to press or let go
 /// (`services/root/src/seattest.rs`): (the line, the key, down or up, then up again).
@@ -1160,6 +1173,11 @@ const SEAT_KEYS: &[(&str, &str, &[bool])] = &[
 /// Checks the console's answer to every command in [`SHELL_COMMANDS`].
 fn check_conversation(text: &str) -> Result<(), String> {
     let Some(at) = text.find(SHELL_READY) else { return Ok(()) };
+    for line in SHELL_NETWORK_AGAIN {
+        if !text[at..].contains(line) {
+            return Err(format!("the sandbox manager never logged {line:?}"));
+        }
+    }
     let lines: Vec<&str> = text[at..].lines().collect();
     let mut i = 0;
     for (command, want, unwanted) in SHELL_COMMANDS {
