@@ -586,8 +586,11 @@ The rule is to write everything ourselves. Anything borrowed:
 | Intel processor microcode | Fixing processor flaws (MDS on Roxy) | Intel's licence (redistribution in binary form) | Firmware the processor needs; not part of the OS (note 0027). |
 | Realtek's RTL8168E PHY patch (`rtl_nic/rtl8168e-2.fw`, from linux-firmware) | Setting up Roxy's network card's PHY, if given | Realtek's licence in linux-firmware's `WHENCE` (redistribution unchanged) | Firmware the card's PHY uses; release images carry it, pinned by its SHA-256 sum, with Realtek's notice beside it (note 0037). |
 | v86 emulator | Browser player for 1.x | BSD-2 | 32-bit only; see open question Q3. |
+| fiat-crypto's generated field arithmetic (`lib/crypto/src/fiat/`, version 0.3.0) | The arithmetic under X25519, Ed25519, P-256 and P-384 | MIT, Apache-2.0 or BSD-1-Clause | Machine-generated with a machine-checked proof that it is right and branches on nothing secret; vendored unchanged and checked against `SHA256SUMS` by `cargo xtask check` (note 0039, Changes, 18 December 2026). Kept while a proof is worth more than our own code would be. |
+| Mozilla's root store (`data/roots/certdata.txt`, from NSS) | Which certificate authorities to trust for websites | MPL-2.0 | Data, not code; refreshed with each release by `cargo xtask roots` (note 0039, section 3). |
 
-Nothing borrowed is part of PrettyBigRock 2 itself yet.
+fiat-crypto's field arithmetic is the one borrowed code inside PrettyBigRock 2 itself; it was
+chosen deliberately, for the part of the cryptography where a proof matters most.
 
 **Firmware** that a processor or device needs (processor microcode now; later, perhaps, Wi-Fi
 or graphics firmware) isn't borrowed code either, since PrettyBigRock never runs it itself. It
@@ -684,3 +687,5 @@ Q8 was settled on 9 November 2026 (below).
   costs nothing.
 - 8 December 2026 (M8 stage 1): `cargo fuzz` listed in section 14 as a test tool, the one place
   outside crates are allowed (`docs/m8-plan.md`, Q2).
+- 18 December 2026 (M8 stage 8a): fiat-crypto's proven field arithmetic, vendored (Chris chose
+  this, note 0039), and Mozilla's root store listed in section 14.
