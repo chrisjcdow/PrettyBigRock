@@ -42,6 +42,24 @@ pub struct Config {
     pub ahci: Ahci,
     /// The USB controllers it has (note 0031, section 3).
     pub usb: Usb,
+    /// The network it is on (note 0043, section 3).
+    pub net: Net,
+}
+
+/// The network a configuration is on (note 0043, section 3). Neither kind can reach anything
+/// outside the computer running the test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Net {
+    /// The test network, `tools/testnet.py`, with IPv4 and IPv6: its router, DHCP, DNS for
+    /// `test.pbr`, NTP and web pages, through QEMU's `-netdev stream`.
+    Testnet,
+    /// The test network with IPv6 alone (Roxy's network has no global IPv6, so it is tested
+    /// here).
+    Testnet6,
+    /// QEMU's own router (slirp), with `restrict=on`: a second, independent router.
+    Slirp,
+    /// No network card at all, on purpose: a machine without a network must start and say so.
+    None,
 }
 
 impl Config {
@@ -118,8 +136,20 @@ pub const TESTS: &[Config] = &[
             "a block device (2048 sectors, reads, writes and refusals)",
             "a driver crashed and restarted",
             "Device self-test passed",
-            // The network card (note 0037): QEMU's router answered ARP through virtio-net.
-            "an ARP question answered, refusals, and four crashes",
+            // The network card (note 0037): the network's router answered through virtio-net.
+            "a router answered (",
+            // The network service on the test network (note 0043, section 3): an address and
+            // router from DHCP, a router answering (which of the two depends on whether DHCP or
+            // IPv6's advertisement came first), DNS for test.pbr with both families (the test
+            // checks which addresses; their order depends on whether IPv6's addresses have
+            // finished being checked), a page over TCP, and the clock stepped from its NTP.
+            "net: virtio-net has 192.168.77.100/24 (router 192.168.77.1)",
+            "answered a ping",
+            "on the test network: www.test.pbr is ",
+            "its 1 MiB page fetched over IP",
+            "net: the clock was stepped by +100",
+            // Hostile mode (note 0043, section 2): every attack, and the machine still working.
+            "hostile mode over IPv4 and IPv6: checksums, fragments, a flood, forged resets",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -135,6 +165,7 @@ pub const TESTS: &[Config] = &[
         screens: Screens::TwoVirtioGpu,
         ahci: Ahci::None,
         usb: Usb::None,
+        net: Net::Testnet,
     },
     Config {
         name: "x86-64, BIOS",
@@ -167,8 +198,12 @@ pub const TESTS: &[Config] = &[
             "the foreign disk left alone",
             "a driver crashed and restarted",
             "Device self-test passed",
-            // The network card (note 0037): QEMU's router answered ARP through virtio-net.
-            "an ARP question answered, refusals, and four crashes",
+            // The network card (note 0037): the network's router answered through virtio-net.
+            "a router answered (",
+            // The network service on QEMU's own router: DHCP's address, and a router answering
+            // (10.0.2.2, which DHCP doesn't name, or IPv6's, whichever came first).
+            "net: virtio-net has 10.0.2.15/24",
+            "answered a ping",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -184,6 +219,7 @@ pub const TESTS: &[Config] = &[
         screens: Screens::Firmware,
         ahci: Ahci::Foreign,
         usb: Usb::Two,
+        net: Net::Slirp,
     },
     Config {
         name: "ARM64, UEFI",
@@ -207,8 +243,14 @@ pub const TESTS: &[Config] = &[
             "the system disk on AHCI",
             "a driver crashed and restarted",
             "Device self-test passed",
-            // The network card (note 0037): QEMU's router answered ARP through virtio-net.
-            "an ARP question answered, refusals, and four crashes",
+            // The network card (note 0037): the network's router answered through virtio-net.
+            "a router answered (",
+            // The network service on the test network with IPv6 alone: the router found from
+            // its advertisements, DNS from them too (RFC 8106), and a page over TCP.
+            "the router fe80::50:42ff:fe52:1 answered a ping",
+            "on the test network: www.test.pbr is fd77::1;",
+            "its 1 MiB page fetched over IPv6 and checked",
+            "hostile mode over IPv6: checksums, fragments, a flood, forged resets",
             "Sandbox self-test passed",
             "Supervision self-test passed",
             "Input self-test passed",
@@ -222,6 +264,7 @@ pub const TESTS: &[Config] = &[
         screens: Screens::FirmwareWithTablet,
         ahci: Ahci::System,
         usb: Usb::One,
+        net: Net::Testnet6,
     },
     Config {
         name: "ARM64, UEFI, starting at EL2",
@@ -257,6 +300,7 @@ pub const TESTS: &[Config] = &[
         screens: Screens::TwoVirtioGpu,
         ahci: Ahci::None,
         usb: Usb::None,
+        net: Net::None,
     },
 ];
 
@@ -388,7 +432,87 @@ pub fn check_shell(work: &Path) -> Result<(), String> {
     }
 }
 
-/// The QEMU command for a configuration, with the firmware found on this computer.
+/// How far ahead of this computer's clock the test network's NTP servers are, in seconds,
+/// unless a boot sets the machine's clock itself: far enough that the machine's clock is seen
+/// being stepped (note 0038, section 8; the self-test checks the network service said so).
+pub(crate) const NTP_AHEAD_S: i64 = 1000;
+
+/// `tools/testnet.py`, running as one boot's network: stopped when this is dropped, so it lives
+/// exactly as long as whoever holds it keeps QEMU running.
+pub(crate) struct Testnet {
+    child: std::process::Child,
+}
+
+impl Drop for Testnet {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Where a configuration's test network listens for QEMU.
+fn testnet_socket(cfg: &Config, work: &Path) -> PathBuf {
+    work.join(format!("testnet-{}.sock", tag(cfg)))
+}
+
+/// Starts the test network for `cfg`, if it is on one, and waits until it is listening (QEMU
+/// gives up at once if nothing is). Its log goes to `testnet-TAG.txt` beside the serial log.
+/// `clock` is the time the machine's clock is set to, in seconds since 1970, if the boot sets
+/// it: NTP then agrees with it, instead of being [`NTP_AHEAD_S`] ahead of this computer's.
+fn start_testnet(cfg: &Config, work: &Path, clock: Option<u64>) -> Result<Option<Testnet>, String> {
+    if !matches!(cfg.net, Net::Testnet | Net::Testnet6) {
+        return Ok(None);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let sock = testnet_socket(cfg, work);
+    let _ = fs::remove_file(&sock);
+    let log_path = work.join(format!("testnet-{}.txt", tag(cfg)));
+    let log = fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let err = log.try_clone().map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64;
+    let offset = clock.map_or(NTP_AHEAD_S, |c| c as i64 - now);
+    let mut cmd = Command::new("python3");
+    cmd.arg(root.join("tools/testnet.py"))
+        .arg("--stream")
+        .arg(&sock)
+        .arg("--ntp-offset")
+        .arg(offset.to_string())
+        .arg("--hostile");
+    if cfg.net == Net::Testnet6 {
+        cmd.arg("--no-ipv4");
+    }
+    // PBR_TESTNET_PCAP=1 records every frame in `testnet-TAG.pcap`, for tcpdump or Wireshark:
+    // tens of megabytes a boot, so only when asked.
+    if std::env::var("PBR_TESTNET_PCAP").as_deref() == Ok("1") {
+        cmd.arg("--pcap").arg(work.join(format!("testnet-{}.pcap", tag(cfg))));
+    }
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(err)
+        .spawn()
+        .map_err(|e| format!("couldn't start tools/testnet.py: {e}"))?;
+    let mut net = Testnet { child };
+    // Waiting by looking, as nothing else says when a program has made its socket.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !sock.exists() {
+        if let Ok(Some(status)) = net.child.try_wait() {
+            let said = fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(format!("tools/testnet.py ended at once ({status}):\n{said}"));
+        }
+        if Instant::now() > end {
+            return Err(String::from("tools/testnet.py made no socket within 10 seconds"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(Some(net))
+}
+
+/// The QEMU command for a configuration, with the firmware found on this computer, and its test
+/// network if it is on one (keep it for as long as QEMU runs).
 ///
 /// `headless` is a boot test: nobody is looking, so on the configurations with a virtio-gpu
 /// the test runner stands in for the viewer (see [`Screens::TwoVirtioGpu`]), and a restart
@@ -398,8 +522,8 @@ pub(crate) fn command(
     image: &Path,
     work: &Path,
     headless: bool,
-) -> Result<Command, String> {
-    command_on(cfg, image, work, headless, true, false)
+) -> Result<(Command, Option<Testnet>), String> {
+    command_on(cfg, image, work, headless, true, false, None)
 }
 
 /// Whether to run x86-64 machines with KVM: `PBR_QEMU_KVM=1` asked for it and `/dev/kvm` can
@@ -422,7 +546,8 @@ pub(crate) fn kvm_wanted() -> bool {
 }
 
 /// [`command`], on the disks the last boot left if `fresh` is false (the desktop boot starts
-/// the same disks again after a restart, note 0026, section 6).
+/// the same disks again after a restart, note 0026, section 6), with the machine's clock set to
+/// `clock` (seconds since 1970) if given.
 pub(crate) fn command_on(
     cfg: &Config,
     image: &Path,
@@ -430,7 +555,17 @@ pub(crate) fn command_on(
     headless: bool,
     fresh: bool,
     desktop: bool,
-) -> Result<Command, String> {
+    clock: Option<u64>,
+) -> Result<(Command, Option<Testnet>), String> {
+    let testnet = start_testnet(cfg, work, clock)?;
+    let netdev = match cfg.net {
+        Net::Testnet | Net::Testnet6 => Some(format!(
+            "stream,id=net0,server=off,addr.type=unix,addr.path={}",
+            testnet_socket(cfg, work).display()
+        )),
+        Net::Slirp => Some(String::from("user,id=net0,restrict=on")),
+        Net::None => None,
+    };
     // The Roxy-like configuration's desktop boot has only USB input, as Roxy does (note 0031,
     // section 3): its USB keyboard and tablet are tied to the screen the runner sends to, and
     // there is no virtio keyboard or mouse. (PS/2 is there, and is sent nothing.)
@@ -486,20 +621,23 @@ pub(crate) fn command_on(
         if !cfg.bios {
             cmd.args(["-device", "virtio-rng-pci"]);
         }
-        // A network card on QEMU's own router (slirp), which can reach nothing outside
-        // (`restrict=on`); the card is modern virtio on UEFI and the transitional one, with its
-        // older ID `1af4:1000`, on the Roxy-like configuration (note 0043, section 3), where it
-        // also has no MSI-X (`vectors=0`), so its driver takes a wired line as Roxy's USB
-        // controllers do (note 0027). `-nic none` keeps out the card q35 would otherwise add.
-        cmd.args(["-nic", "none", "-netdev", "user,id=net0,restrict=on"]);
-        cmd.args([
-            "-device",
-            if cfg.bios {
-                "virtio-net-pci,netdev=net0,vectors=0"
-            } else {
-                "virtio-net-pci,netdev=net0,disable-legacy=on"
-            },
-        ]);
+        // A network card on the configuration's network ([`Net`]); the card is modern virtio on
+        // UEFI and the transitional one, with its older ID `1af4:1000`, on the Roxy-like
+        // configuration (note 0043, section 3), where it also has no MSI-X (`vectors=0`), so its
+        // driver takes a wired line as Roxy's USB controllers do (note 0027). `-nic none` keeps
+        // out the card q35 would otherwise add.
+        cmd.args(["-nic", "none"]);
+        if let Some(netdev) = &netdev {
+            cmd.arg("-netdev").arg(netdev);
+            cmd.args([
+                "-device",
+                if cfg.bios {
+                    "virtio-net-pci,netdev=net0,vectors=0"
+                } else {
+                    "virtio-net-pci,netdev=net0,disable-legacy=on"
+                },
+            ]);
+        }
         // The screen has a name so that the keyboard and mouse below can be tied to it: the
         // test runner then sends them keys without the PS/2 pair getting any (and the other
         // way round).
@@ -533,11 +671,11 @@ pub(crate) fn command_on(
         if !cfg.el2 {
             cmd.args(["-device", "virtio-rng-pci"]);
         }
-        // A modern virtio network card at EL1, on QEMU's router; none at EL2, on purpose, so a
+        // A modern virtio network card at EL1, on its network; none at EL2, on purpose, so a
         // machine without a network is tested too (note 0043, section 3).
         cmd.args(["-nic", "none"]);
-        if !cfg.el2 {
-            cmd.args(["-netdev", "user,id=net0,restrict=on"]);
+        if let Some(netdev) = &netdev {
+            cmd.arg("-netdev").arg(netdev);
             cmd.args(["-device", "virtio-net-pci,netdev=net0,disable-legacy=on"]);
         }
     }
@@ -683,7 +821,7 @@ pub(crate) fn command_on(
     if headless {
         cmd.arg("-no-reboot");
     }
-    Ok(cmd)
+    Ok((cmd, testnet))
 }
 
 /// Where the runner reaches a configuration's USB keyboard and tablet (the display device they
@@ -708,7 +846,7 @@ pub(crate) fn input_screen(cfg: &Config, headless: bool) -> (&'static str, u32) 
 
 /// Runs one configuration in a window, for a person to watch.
 pub fn run(cfg: &Config, image: &Path, work: &Path) -> Result<(), String> {
-    let mut cmd = command(cfg, image, work, false)?;
+    let (mut cmd, _testnet) = command(cfg, image, work, false)?;
     cmd.args(["-serial", "stdio"]);
     let st = cmd.status().map_err(|e| format!("couldn't start QEMU: {e}"))?;
     if st.success() { Ok(()) } else { Err("QEMU failed".into()) }
@@ -724,7 +862,8 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
         if cfg.el2 { "-el2" } else { "" }
     ));
     let _ = fs::remove_file(&log);
-    let mut cmd = command(cfg, image, work, true)?;
+    // `_testnet` is kept to the end of the boot: dropping it stops the test network.
+    let (mut cmd, _testnet) = command(cfg, image, work, true)?;
     cmd.args(["-display", "none", "-monitor", "none"]);
     // The second screen of a virtio-gpu is plugged in, and later out and in again, by the
     // runner pretending to be a viewer of it (`vnc.rs` says why and how).

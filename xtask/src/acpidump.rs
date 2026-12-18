@@ -41,7 +41,8 @@ pub fn run(root: &Path, stick: &Path, work: &Path) -> Result<(), String> {
 fn boot(cfg: &qemu::Config, image: &Path, work: &Path) -> Result<String, String> {
     let log = work.join(format!("acpidump-{}.txt", cfg.arch));
     let _ = fs::remove_file(&log);
-    let mut cmd = qemu::command(cfg, image, work, true)?;
+    // (The test network, if any, runs until this returns.)
+    let (mut cmd, _testnet) = qemu::command(cfg, image, work, true)?;
     cmd.args(["-display", "none", "-monitor", "none"]);
     cmd.arg("-serial").arg(format!("file:{}", log.display()));
     // A second serial port, as the boot tests give x86-64 (QEMU describes only the ports the

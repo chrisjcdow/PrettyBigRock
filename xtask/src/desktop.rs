@@ -468,6 +468,8 @@ struct Run<'a> {
     vnc: Option<crate::vnc::Vnc>,
     started: Instant,
     limit: Duration,
+    /// The test network, if the configuration is on one: it runs as long as this boot does.
+    _testnet: Option<qemu::Testnet>,
 }
 
 /// Which of the desktop boot's four boots (note 0024, section 11; note 0026, Changes).
@@ -529,7 +531,13 @@ impl<'a> Run<'a> {
         let log = work.join(format!("{name}-{tag}.txt"));
         let _ = fs::remove_file(&log);
         let fresh = matches!(boot, Boot::First | Boot::Text);
-        let mut cmd = qemu::command_on(cfg, image, work, true, fresh, true)?;
+        // The dana boot's clock (the guest's real-time clock, which the kernel reads at start)
+        // begins just before London's clocks change, not at the host's time; the others' at the
+        // host's time, which the taskbar's clock is checked against. The test network's NTP is
+        // told the same time either way, so it doesn't step the clock away from it.
+        let clock = if boot == Boot::Dana { LONDON_SPRING - CLOCK_LEAD } else { host_seconds() };
+        let (mut cmd, testnet) =
+            qemu::command_on(cfg, image, work, true, fresh, true, Some(clock))?;
         cmd.args(["-display", "none", "-monitor", "none"]);
         let two = cfg.screens == Screens::TwoVirtioGpu;
         let vnc_path = work.join(format!("vnc-desktop-{tag}.sock"));
@@ -538,10 +546,8 @@ impl<'a> Run<'a> {
             cmd.arg("-vnc").arg(format!("unix:{},display=gpu2,head=1", vnc_path.display()));
         }
         cmd.arg("-serial").arg(format!("file:{}", log.display()));
-        // The dana boot's clock (the guest's real-time clock, which the kernel reads at start)
-        // begins just before London's clocks change, not at the host's time.
         if boot == Boot::Dana {
-            cmd.arg("-rtc").arg(format!("base={}", iso_utc(LONDON_SPRING - CLOCK_LEAD)));
+            cmd.arg("-rtc").arg(format!("base={}", iso_utc(clock)));
         }
         if cfg.arch == "x86_64" {
             cmd.args(["-serial", "null"]);
@@ -560,6 +566,7 @@ impl<'a> Run<'a> {
             vnc: None,
             started: Instant::now(),
             limit,
+            _testnet: testnet,
         };
         if two {
             match qemu::plug(&vnc_path) {

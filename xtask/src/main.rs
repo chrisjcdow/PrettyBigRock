@@ -380,6 +380,9 @@ fn run(args: &[String]) -> Result {
                 },
                 ahci: qemu::Ahci::None,
                 usb: qemu::Usb::None,
+                // The test network, as the boot tests' x86-64 UEFI machine has: its pages and
+                // names are there to try by hand (`fetch http://www.test.pbr/`).
+                net: qemu::Net::Testnet,
             };
             qemu::run(&cfg, &img, &work_dir(&root)?)
         }
