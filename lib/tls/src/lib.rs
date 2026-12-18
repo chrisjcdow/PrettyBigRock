@@ -20,6 +20,7 @@
 //! - [`suite`]: the three cipher suites and their ciphers.
 //! - [`keys`]: the key schedule.
 //! - [`record`]: records, in the clear and encrypted.
+//! - [`client`]: the client's state machine, the handshake and after.
 
 #![no_std]
 
@@ -27,6 +28,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod client;
 pub mod codec;
 pub mod keys;
 pub mod record;

@@ -111,3 +111,283 @@ fn rfc8448s_encrypted_flight_decrypts() {
     let mut q = Protection::new(S, &unhex(SERVER_HS_KEY), &unhex(SERVER_HS_IV)).unwrap();
     assert!(q.open(&header, &mut bent).is_none());
 }
+
+// ---- the client against OpenSSL's server ------------------------------------------------------
+
+use crate::client::{Client, Config, Error, WebPki};
+use pbr_x509::cert::Certificate;
+use pbr_x509::path::{Error as PathError, TrustAnchor};
+use std::boxed::Box;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+/// A folder of its own, removed when dropped.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let d = std::env::temp_dir().join(std::format!("pbr-tls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Scratch(d)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn openssl(dir: &Path, args: &[&str]) -> Option<()> {
+    let out = Command::new("openssl").current_dir(dir).args(args).output().ok()?;
+    assert!(out.status.success(), "openssl {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    Some(())
+}
+
+/// A root and a server certificate for www.test.pbr signed by it, with key kind `key`
+/// (`genpkey` arguments), in `dir`: root.der, server.pem, server.key. `None` without OpenSSL.
+fn pki(dir: &Path, key: &[&str], days: &str, root_name: &str) -> Option<Vec<u8>> {
+    for name in ["root", "server"] {
+        let out = std::format!("{name}.key");
+        let mut args = std::vec!["genpkey"];
+        args.extend(key);
+        args.extend(["-out", out.as_str()]);
+        openssl(dir, &args)?;
+    }
+    std::fs::write(dir.join("root.cnf"), "[req]\ndistinguished_name=dn\n[dn]\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n").unwrap();
+    let subject = std::format!("/CN={root_name}");
+    openssl(
+        dir,
+        &[
+            "req",
+            "-x509",
+            "-new",
+            "-key",
+            "root.key",
+            "-out",
+            "root.pem",
+            "-subj",
+            &subject,
+            "-days",
+            "30",
+            "-extensions",
+            "v3",
+            "-config",
+            "root.cnf",
+        ],
+    )?;
+    openssl(dir, &["x509", "-in", "root.pem", "-outform", "DER", "-out", "root.der"])?;
+    std::fs::write(dir.join("server.ext"), "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.test.pbr,IP:127.0.0.1\n").unwrap();
+    openssl(
+        dir,
+        &["req", "-new", "-key", "server.key", "-out", "server.csr", "-subj", "/CN=www.test.pbr"],
+    )?;
+    openssl(
+        dir,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            "server.csr",
+            "-CA",
+            "root.pem",
+            "-CAkey",
+            "root.key",
+            "-out",
+            "server.pem",
+            "-days",
+            days,
+            "-extfile",
+            "server.ext",
+            "-set_serial",
+            "9",
+        ],
+    )?;
+    Some(std::fs::read(dir.join("root.der")).unwrap())
+}
+
+/// `openssl s_server` for one connection, answering HTTP with its status page; its port.
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn server(dir: &Path, extra: &[&str]) -> Server {
+    // A free port: bound, then let go for the server to take.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let accept = std::format!("127.0.0.1:{port}");
+    let child = Command::new("openssl")
+        .current_dir(dir)
+        .args([
+            "s_server",
+            "-accept",
+            &accept,
+            "-cert",
+            "server.pem",
+            "-key",
+            "server.key",
+            "-www",
+            "-quiet",
+        ])
+        .args(extra)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Until it listens (the probe is a connection it drops; it then waits for the next).
+    for _ in 0..500 {
+        if TcpStream::connect(&accept).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Server { child, port }
+}
+
+/// Seconds since 1970, now.
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// A config trusting `root` (its DER kept for the rest of the test run), at time `at`.
+fn config(root: Vec<u8>, at: i64, aes_first: bool) -> Config {
+    let der: &'static [u8] = Box::leak(root.into_boxed_slice());
+    let anchor = TrustAnchor::from_certificate(&Certificate::parse(der).unwrap());
+    let mut state = at as u64 ^ 0x9e37_79b9_7f4a_7c15;
+    Config {
+        verifier: Box::new(WebPki { roots: std::vec![anchor], now: at, built: 0 }),
+        aes_first,
+        alpn: Some(b"http/1.1"),
+        random: Box::new(move |out: &mut [u8]| {
+            for b in out.iter_mut() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *b = state as u8;
+            }
+        }),
+    }
+}
+
+/// Connects to `port` as `host`, sends a request, and answers the server's whole reply, or the
+/// error the handshake ended with.
+fn fetch(config: Config, port: u16, host: &str) -> Result<(Client, String), Error> {
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut c = Client::new(config, host);
+    let mut buf = std::vec![0u8; 32 * 1024];
+    let mut sent_request = false;
+    let mut reply = Vec::new();
+    loop {
+        let out = c.take_outgoing();
+        if !out.is_empty() {
+            let _ = sock.write_all(&out);
+        }
+        if c.is_connected() && !sent_request {
+            c.write(b"GET / HTTP/1.0\r\n\r\n")?;
+            sent_request = true;
+            continue;
+        }
+        // A read error (the server gone, or quiet for 10 seconds) ends it like the end.
+        let n = sock.read(&mut buf).unwrap_or_default();
+        if n == 0 {
+            break;
+        }
+        c.receive(&buf[..n])?;
+        let mut piece = [0u8; 4096];
+        loop {
+            let got = c.read(&mut piece);
+            if got == 0 {
+                break;
+            }
+            reply.extend_from_slice(&piece[..got]);
+        }
+        if c.peer_closed() {
+            break;
+        }
+    }
+    if !c.is_connected() && !c.peer_closed() {
+        return Err(Error::Closed);
+    }
+    Ok((c, String::from_utf8_lossy(&reply).into_owned()))
+}
+
+const KEYS: &[(&str, &[&str])] = &[
+    ("rsa", &["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]),
+    ("p256", &["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"]),
+    ("p384", &["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384"]),
+    ("ed25519", &["-algorithm", "ED25519"]),
+];
+
+#[test]
+fn against_openssl_every_key_suite_and_group() {
+    for (kind, key) in KEYS {
+        let dir = Scratch::new(kind);
+        let Some(root) = pki(&dir.0, key, "10", "TLS Test Root") else {
+            std::eprintln!("skipped: no openssl");
+            return;
+        };
+        let cases: &[(&[&str], bool, &str)] = &[
+            (&["-ciphersuites", "TLS_AES_128_GCM_SHA256"], true, "TLS_AES_128_GCM_SHA256"),
+            (&["-ciphersuites", "TLS_AES_256_GCM_SHA384"], true, "TLS_AES_256_GCM_SHA384"),
+            (
+                &["-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256"],
+                false,
+                "TLS_CHACHA20_POLY1305_SHA256",
+            ),
+            (&["-groups", "X25519MLKEM768"], true, "TLSv1.3"),
+            (&["-groups", "X25519"], true, "TLSv1.3"),
+            // P-256 alone: we sent no share for it, so the server asks again (HelloRetryRequest).
+            (&["-groups", "P-256"], false, "TLSv1.3"),
+        ];
+        for (extra, aes_first, want) in cases {
+            let s = server(&dir.0, extra);
+            let result = fetch(config(root.clone(), now(), *aes_first), s.port, "www.test.pbr");
+            let (c, reply) = result.unwrap_or_else(|e| panic!("{kind} {extra:?}: {e:?}"));
+            assert!(reply.starts_with("HTTP/1.0 200 ok"), "{kind} {extra:?}: {reply:.80}");
+            assert!(reply.contains(want), "{kind} {extra:?}: no {want} in the reply");
+            assert_eq!(c.alpn(), None, "s_server -www doesn't choose a protocol");
+        }
+    }
+}
+
+#[test]
+fn against_openssl_refusals() {
+    let dir = Scratch::new("refusals");
+    let Some(root) = pki(&dir.0, KEYS[1].1, "10", "TLS Test Root") else {
+        std::eprintln!("skipped: no openssl");
+        return;
+    };
+    // A name the certificate doesn't have.
+    let s = server(&dir.0, &[]);
+    let r = fetch(config(root.clone(), now(), true), s.port, "mail.test.pbr");
+    assert_eq!(r.err(), Some(Error::Certificate(PathError::NameMismatch)));
+    // An address it does have, as the name.
+    let s = server(&dir.0, &[]);
+    assert!(fetch(config(root.clone(), now(), true), s.port, "127.0.0.1").is_ok());
+    // A root we don't trust.
+    let other = Scratch::new("other-root");
+    let other_root = pki(&other.0, KEYS[1].1, "10", "Another Root").unwrap();
+    let s = server(&dir.0, &[]);
+    let r = fetch(config(other_root, now(), true), s.port, "www.test.pbr");
+    assert_eq!(r.err(), Some(Error::Certificate(PathError::UnknownIssuer)));
+    // Expired, and a clock that was never set.
+    let s = server(&dir.0, &[]);
+    let r = fetch(config(root.clone(), now() + 20 * 86_400, true), s.port, "www.test.pbr");
+    assert_eq!(r.err(), Some(Error::Certificate(PathError::Expired)));
+    // A server that only speaks TLS 1.2 refuses us (we offer nothing else).
+    let s = server(&dir.0, &["-tls1_2"]);
+    let e = fetch(config(root, now(), true), s.port, "www.test.pbr").err();
+    assert!(matches!(e, Some(Error::PeerAlert(_) | Error::Version | Error::Closed)), "{e:?}");
+}
