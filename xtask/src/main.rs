@@ -312,6 +312,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-terminal-app",
     "pbr-virtio",
     "pbr-window",
+    "pbr-http",
     "pbr-tls",
     "pbr-x509",
     "rockfs-rs",

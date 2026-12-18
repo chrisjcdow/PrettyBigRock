@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! An HTTP/1.1 client's side of the conversation (RFC 9110 and 9112; note 0039, section 5).
+//!
+//! **HTTP** is how a web page is asked for: the client sends a request (`GET /page HTTP/1.1`,
+//! then headers such as `Host`), and the server answers with a status line (`HTTP/1.1 200 OK`),
+//! headers, and the page itself, the *body*. How the body's end is known is the subtle part:
+//! by a `Content-Length` header, by **chunked** transfer coding (the body sent in pieces, each
+//! after its length in hexadecimal, ending with a piece of length 0), or by the server closing
+//! the connection.
+//!
+//! Like `lib/net` and `lib/tls`, this is **sans-I/O**: [`request`] writes a request's bytes,
+//! and a [`Response`] is given the bytes that arrive and hands back the body as it goes, so a
+//! download of any size uses fixed memory and the code is tested without a network. Limits
+//! (headers at most 64 KiB and 100 lines) keep a hostile server from making it use more.
+//! [`redirect`] works out where a 3xx answer points, refusing to go from https to http.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+/// The most the status line and headers together may be.
+pub const MAX_HEAD: usize = 64 * 1024;
+/// The most header lines.
+pub const MAX_HEADERS: usize = 100;
+/// The most redirects followed for one fetch.
+pub const MAX_REDIRECTS: usize = 10;
+/// The longest chunk-size line (the size in hexadecimal, and any extensions).
+const MAX_CHUNK_LINE: usize = 1024;
+
+/// What can be wrong with a response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The status line and headers are longer than [`MAX_HEAD`] or [`MAX_HEADERS`].
+    HeadTooLarge,
+    /// The status line or a header can't be read.
+    BadHead,
+    /// `Content-Length` and chunked coding both, two different lengths, an unknown transfer
+    /// coding, or a chunk that can't be read (RFC 9112, 6.3, says to refuse each).
+    BadFraming,
+    /// The connection ended before the body did.
+    Truncated,
+}
+
+/// A URL this client can follow: `http://` or `https://`, a host, a port and a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Url {
+    /// Over TLS.
+    pub secure: bool,
+    /// A name, or an address (an IPv6 address without its brackets).
+    pub host: String,
+    /// The port (80 or 443 when the URL doesn't say).
+    pub port: u16,
+    /// From the first `/` (with any query), `/` if there was none; never the `#fragment`.
+    pub path: String,
+}
+
+impl Url {
+    /// Reads an absolute URL (`http://host[:port][/path]`, or `https://`).
+    pub fn parse(text: &str) -> Option<Url> {
+        let (scheme, rest) = text.split_once("://")?;
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "http" => false,
+            "https" => true,
+            _ => return None,
+        };
+        let rest = rest.split('#').next().unwrap_or("");
+        let (authority, path) = match rest.find(['/', '?']) {
+            Some(i) if rest.as_bytes()[i] == b'?' => {
+                (&rest[..i], alloc::format!("/{}", &rest[i..]))
+            }
+            Some(i) => (&rest[..i], rest[i..].to_string()),
+            None => (rest, String::from("/")),
+        };
+        if authority.contains('@') || path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+            return None;
+        }
+        let (host, port) = if let Some(inside) = authority.strip_prefix('[') {
+            let (h, after) = inside.split_once(']')?;
+            h.parse::<core::net::Ipv6Addr>().ok()?;
+            (h, after.strip_prefix(':'))
+        } else {
+            match authority.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            }
+        };
+        if host.is_empty() || host.len() > 253 {
+            return None;
+        }
+        let port = match port {
+            None | Some("") => {
+                if secure {
+                    443
+                } else {
+                    80
+                }
+            }
+            Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => {
+                p.parse::<u16>().ok().filter(|n| *n != 0)?
+            }
+            Some(_) => return None,
+        };
+        Some(Url { secure, host: host.to_ascii_lowercase(), port, path })
+    }
+
+    /// The `Host` header's value: the host (bracketed if IPv6), and the port unless it is the
+    /// scheme's own.
+    pub fn authority(&self) -> String {
+        let host = if self.host.contains(':') {
+            alloc::format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let default = if self.secure { 443 } else { 80 };
+        if self.port == default { host } else { alloc::format!("{host}:{}", self.port) }
+    }
+
+    /// The URL written out again.
+    pub fn text(&self) -> String {
+        alloc::format!(
+            "{}://{}{}",
+            if self.secure { "https" } else { "http" },
+            self.authority(),
+            self.path
+        )
+    }
+}
+
+/// A GET request (or HEAD, if `head`) for `url`, HTTP/1.1, asking the server to close the
+/// connection when it has answered, and to send the body uncompressed.
+pub fn request(url: &Url, head: bool) -> String {
+    alloc::format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: PrettyBigRock\r\nAccept: */*\r\n\
+         Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        if head { "HEAD" } else { "GET" },
+        url.path,
+        url.authority()
+    )
+}
+
+/// Where a redirect from `from` to `location` (a Location header's value) goes, if it may be
+/// followed: an absolute URL, or one relative to `from` (`/path`, `//host/path`, or a path
+/// relative to `from`'s folder). Never from https to plain http (note 0039, section 5).
+pub fn redirect(from: &Url, location: &str) -> Option<Url> {
+    let location = location.trim();
+    let to = if location.contains("://") {
+        Url::parse(location)?
+    } else if let Some(rest) = location.strip_prefix("//") {
+        Url::parse(&alloc::format!("{}://{rest}", if from.secure { "https" } else { "http" }))?
+    } else if location.starts_with('/') {
+        Url { path: location.split('#').next()?.to_string(), ..from.clone() }
+    } else {
+        let folder = &from.path[..from.path.rfind('/').map_or(1, |i| i + 1)];
+        Url { path: alloc::format!("{folder}{}", location.split('#').next()?), ..from.clone() }
+    };
+    if to.path.bytes().any(|b| b <= b' ' || b == 0x7f) || (from.secure && !to.secure) {
+        return None;
+    }
+    Some(to)
+}
+
+/// How the body's end is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framing {
+    /// This many bytes still to come.
+    Length(u64),
+    /// Chunked: reading a chunk's size line, or `n` bytes of a chunk, or the CRLF after one,
+    /// or the trailer lines after the last.
+    ChunkSize,
+    ChunkData(u64),
+    ChunkEnd,
+    Trailers,
+    /// Until the connection ends.
+    UntilClose,
+    /// No body (HEAD, 204, 304), or the body has ended.
+    Done,
+}
+
+/// The status line and headers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    /// The status code (200, 301, 404…).
+    pub status: u16,
+    /// The reason phrase ("OK").
+    pub reason: String,
+    /// Each header's name (lower case) and value (trimmed).
+    pub headers: Vec<(String, String)>,
+}
+
+impl Head {
+    /// A header's value (the first, if there are several).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// A response being read.
+pub struct Response {
+    head_bytes: Vec<u8>,
+    head: Option<Head>,
+    framing: Framing,
+    /// Bytes of a chunk-size or trailer line not yet complete.
+    line: Vec<u8>,
+    /// Whether the request was HEAD.
+    asked_head: bool,
+    /// The body's bytes so far.
+    pub body_len: u64,
+}
+
+impl Response {
+    /// A response to a request that was HEAD if `head`.
+    pub fn new(head: bool) -> Response {
+        Response {
+            head_bytes: Vec::new(),
+            head: None,
+            framing: Framing::Done,
+            line: Vec::new(),
+            asked_head: head,
+            body_len: 0,
+        }
+    }
+
+    /// The status line and headers, once they have arrived.
+    pub fn head(&self) -> Option<&Head> {
+        self.head.as_ref()
+    }
+
+    /// Whether the whole response has arrived (the body's end known and reached).
+    pub fn done(&self) -> bool {
+        self.head.is_some() && self.framing == Framing::Done
+    }
+
+    /// Takes bytes that arrived; the body's bytes among them go to `body`, in order.
+    pub fn receive(&mut self, mut data: &[u8], body: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
+        if self.head.is_none() {
+            let before = self.head_bytes.len();
+            self.head_bytes.extend_from_slice(data);
+            let Some(end) = find_end(&self.head_bytes, before) else {
+                if self.head_bytes.len() > MAX_HEAD {
+                    return Err(Error::HeadTooLarge);
+                }
+                return Ok(());
+            };
+            if end > MAX_HEAD {
+                return Err(Error::HeadTooLarge);
+            }
+            let head = parse_head(&self.head_bytes[..end])?;
+            self.framing = framing(&head, self.asked_head)?;
+            self.head = Some(head);
+            // What came after the head is the start of the body.
+            let consumed = end - before;
+            data = &data[consumed..];
+        }
+        self.body(data, body)
+    }
+
+    /// The connection has ended: fine if the body was read to the end (or ends with it).
+    pub fn end(&mut self) -> Result<(), Error> {
+        match (self.head.is_some(), self.framing) {
+            (true, Framing::Done) => Ok(()),
+            (true, Framing::UntilClose) => {
+                self.framing = Framing::Done;
+                Ok(())
+            }
+            _ => Err(Error::Truncated),
+        }
+    }
+
+    fn body(&mut self, mut data: &[u8], out: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
+        while !data.is_empty() {
+            match self.framing {
+                Framing::Done => return Ok(()), // anything after the end is ignored
+                Framing::UntilClose => {
+                    self.give(data, out);
+                    return Ok(());
+                }
+                Framing::Length(left) => {
+                    let n = (left.min(data.len() as u64)) as usize;
+                    self.give(&data[..n], out);
+                    data = &data[n..];
+                    self.framing = if left == n as u64 {
+                        Framing::Done
+                    } else {
+                        Framing::Length(left - n as u64)
+                    };
+                }
+                Framing::ChunkData(left) => {
+                    let n = (left.min(data.len() as u64)) as usize;
+                    self.give(&data[..n], out);
+                    data = &data[n..];
+                    self.framing = if left == n as u64 {
+                        Framing::ChunkEnd
+                    } else {
+                        Framing::ChunkData(left - n as u64)
+                    };
+                }
+                Framing::ChunkSize | Framing::ChunkEnd | Framing::Trailers => {
+                    let Some(nl) = data.iter().position(|b| *b == b'\n') else {
+                        self.line.extend_from_slice(data);
+                        // After a chunk only its CRLF may come: anything else is wrong now,
+                        // not when a newline finally arrives.
+                        let bad_end = self.framing == Framing::ChunkEnd && self.line != b"\r";
+                        if self.line.len() > MAX_CHUNK_LINE || bad_end {
+                            return Err(Error::BadFraming);
+                        }
+                        return Ok(());
+                    };
+                    self.line.extend_from_slice(&data[..nl]);
+                    data = &data[nl + 1..];
+                    let line = core::mem::take(&mut self.line);
+                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                    self.framing = match self.framing {
+                        Framing::ChunkEnd if line.is_empty() => Framing::ChunkSize,
+                        Framing::ChunkEnd => return Err(Error::BadFraming),
+                        Framing::Trailers if line.is_empty() => Framing::Done,
+                        Framing::Trailers => Framing::Trailers,
+                        _ => match chunk_size(line)? {
+                            0 => Framing::Trailers,
+                            n => Framing::ChunkData(n),
+                        },
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn give(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        if !data.is_empty() {
+            self.body_len += data.len() as u64;
+            out(data);
+        }
+    }
+}
+
+/// Where the head ends (just after its blank line), looking from a little before `from`.
+fn find_end(b: &[u8], from: usize) -> Option<usize> {
+    let start = from.saturating_sub(3);
+    b[start..].windows(4).position(|w| w == b"\r\n\r\n").map(|i| start + i + 4)
+}
+
+/// The status line and headers (RFC 9112, sections 4 and 5).
+fn parse_head(b: &[u8]) -> Result<Head, Error> {
+    let text = core::str::from_utf8(b).map_err(|_| Error::BadHead)?;
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().ok_or(Error::BadHead)?;
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next().ok_or(Error::BadHead)?;
+    let code = parts.next().ok_or(Error::BadHead)?;
+    let reason = parts.next().unwrap_or("");
+    if !matches!(version, "HTTP/1.1" | "HTTP/1.0")
+        || code.len() != 3
+        || !code.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(Error::BadHead);
+    }
+    let status: u16 = code.parse().map_err(|_| Error::BadHead)?;
+    let mut headers = Vec::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        if headers.len() == MAX_HEADERS {
+            return Err(Error::HeadTooLarge);
+        }
+        // Folded lines (starting with a space) are obsolete and refused (RFC 9112, 5.2), as is
+        // white space before the colon (5.1).
+        let (name, value) = line.split_once(':').ok_or(Error::BadHead)?;
+        if name.is_empty() || name.bytes().any(|b| b <= b' ' || b >= 0x7f) {
+            return Err(Error::BadHead);
+        }
+        headers.push((name.to_ascii_lowercase(), value.trim_matches([' ', '\t']).to_string()));
+    }
+    Ok(Head { status, reason: reason.to_string(), headers })
+}
+
+/// How the body's end will be known (RFC 9112, 6.3).
+fn framing(head: &Head, asked_head: bool) -> Result<Framing, Error> {
+    if asked_head || head.status / 100 == 1 || head.status == 204 || head.status == 304 {
+        return Ok(Framing::Done);
+    }
+    let lengths: Vec<&str> = head
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "content-length")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let coding =
+        head.headers.iter().filter(|(n, _)| n == "transfer-encoding").map(|(_, v)| v.as_str());
+    let codings: Vec<String> =
+        coding.flat_map(|v| v.split(',').map(|c| c.trim().to_ascii_lowercase())).collect();
+    if !codings.is_empty() {
+        // Only chunked, last (anything else would need decoding this client doesn't do), and
+        // never with a Content-Length as well (a request-smuggling trick).
+        if codings.last().map(String::as_str) != Some("chunked")
+            || codings.len() > 1
+            || !lengths.is_empty()
+        {
+            return Err(Error::BadFraming);
+        }
+        return Ok(Framing::ChunkSize);
+    }
+    match lengths.as_slice() {
+        [] => Ok(Framing::UntilClose),
+        [first, rest @ ..] => {
+            if rest.iter().any(|l| l != first)
+                || first.is_empty()
+                || !first.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(Error::BadFraming);
+            }
+            let n: u64 = first.parse().map_err(|_| Error::BadFraming)?;
+            Ok(if n == 0 { Framing::Done } else { Framing::Length(n) })
+        }
+    }
+}
+
+/// A chunk-size line's size: hexadecimal, then optional extensions after `;` (ignored).
+fn chunk_size(line: &[u8]) -> Result<u64, Error> {
+    let hex = line.split(|b| *b == b';').next().unwrap_or(&[]);
+    let hex = hex.trim_ascii();
+    if hex.is_empty() || hex.len() > 15 || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return Err(Error::BadFraming);
+    }
+    let text = core::str::from_utf8(hex).map_err(|_| Error::BadFraming)?;
+    u64::from_str_radix(text, 16).map_err(|_| Error::BadFraming)
+}
+
+#[cfg(test)]
+mod tests;

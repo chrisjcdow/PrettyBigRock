@@ -63,6 +63,7 @@ members = [
     "lib/fsserve",
     "lib/fsserve",
     "lib/granite",
+    "lib/http",
     "lib/interface-compiler",
     "lib/interfaces",
     "lib/jpeg",
