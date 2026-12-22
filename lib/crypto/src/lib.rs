@@ -38,6 +38,7 @@ pub mod ecc;
 pub mod ed25519;
 mod fiat;
 mod field25519;
+mod hide;
 pub mod hmac;
 pub mod ml_kem;
 pub mod poly1305;

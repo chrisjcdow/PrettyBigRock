@@ -2195,3 +2195,4 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   the file on the disk with what was served.
 - AES and GHASH with x86-64's own instructions: 993 MB/s against the software's 7. The two are
   compared on every vector, every pair of bits in GF(2^128), and messages of every length to 300.
+- The value barrier (`lib/crypto/src/hide.rs`) around every choice a secret makes; no measurable cost.

@@ -144,7 +144,7 @@ macro_rules! montgomery_field {
 
             fn select(a: Self, b: Self, choose: bool) -> Self {
                 let mut r = [0u64; $limbs];
-                $select(&mut r, u8::from(choose), &a.0, &b.0);
+                $select(&mut r, crate::hide::hidden(u64::from(choose)) as u8, &a.0, &b.0);
                 $name(r)
             }
         }

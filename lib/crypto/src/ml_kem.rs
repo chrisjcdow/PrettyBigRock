@@ -25,6 +25,7 @@
 //! Written from FIPS 203 (August 2024), algorithm by algorithm; the algorithm numbers are the
 //! standard's.
 
+use crate::hide::{hidden, mask};
 use crate::sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
 use crate::wipe::wipe;
 use alloc::vec;
@@ -75,7 +76,7 @@ impl Params {
 fn csub(x: u32) -> u32 {
     let d = x.wrapping_sub(Q);
     // The top bit of d is 1 exactly when x < q; the mask then keeps x.
-    let mask = 0u32.wrapping_sub(d >> 31);
+    let mask = 0u32.wrapping_sub(hidden(u64::from(d >> 31)) as u32);
     (d & !mask) | (x & mask)
 }
 
@@ -397,7 +398,9 @@ fn pke_encrypt(p: Params, ek: &[u8], m: &[u8; 32], r: &[u8]) -> Vec<u8> {
     }
     ntt_inverse(&mut v);
     add(&mut v, &e2);
-    let mu = byte_decode(m, 1).map(|b| decompress(b, 1));
+    // Each secret bit of the message becomes 0 or q/2: hidden, so that this can't become a
+    // branch on it (which is the one compilers have been seen to make).
+    let mu = byte_decode(m, 1).map(|b| decompress(hidden(u64::from(b)) as u32, 1));
     add(&mut v, &mu);
     for x in v.iter_mut() {
         *x = compress(*x, p.dv);
@@ -530,7 +533,7 @@ impl DecapsulationKey {
         let again = pke_encrypt(p, ek, &m, &kr[32..]);
         // Equal without a branch on where they differ.
         let same = crate::poly1305::equal(&again, c);
-        let mask = 0u8.wrapping_sub(u8::from(same));
+        let mask = mask(same) as u8;
         let mut k = [0u8; 32];
         for i in 0..32 {
             k[i] = (kr[i] & mask) | (rejected[i] & !mask);

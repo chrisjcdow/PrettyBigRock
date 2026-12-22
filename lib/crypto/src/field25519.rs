@@ -14,6 +14,7 @@
 //! look-ups on them), and the few added here (choosing, comparing) use masks, never branches.
 
 use crate::fiat::curve25519 as f;
+use crate::hide::hidden;
 use f::{fiat_25519_loose_field_element as Loose, fiat_25519_tight_field_element as Tight};
 
 /// A number modulo p, in fiat-crypto's tight form.
@@ -155,7 +156,7 @@ impl Fe {
     /// `b` if `choose`, else `a`, with no branch.
     pub(crate) fn select(a: Fe, b: Fe, choose: bool) -> Fe {
         let mut out = [0u64; 5];
-        f::fiat_25519_selectznz(&mut out, u8::from(choose), &a.0.0, &b.0.0);
+        f::fiat_25519_selectznz(&mut out, hidden(u64::from(choose)) as u8, &a.0.0, &b.0.0);
         Fe(Tight(out))
     }
 

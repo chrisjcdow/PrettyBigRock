@@ -218,6 +218,10 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
     kernel is built without the XMM registers and keeps the software.
   - **ARM64 still uses the software**: a program there can't ask the processor what it has
     (`ID_AA64ISAR0_EL1` is the kernel's to read), so the kernel must tell it first.
+  - **The value barrier** (section 2) is `lib/crypto/src/hide.rs`. Every bit that chooses
+    between two secret values goes through it: the curves' selections and swaps, ML-KEM's
+    reductions, message bits and rejection, Poly1305's last step, software GHASH, and comparing
+    tags. It costs nothing that can be measured.
   - **Wycheproof's vectors** (about 6,800 cases across 13 algorithms) are in
     `tests/data/crypto/wycheproof` and pass.
   - **Ed25519 refuses public keys and signature points of small order.** RFC 8032 allows them;

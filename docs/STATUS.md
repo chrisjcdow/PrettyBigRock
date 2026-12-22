@@ -37,9 +37,9 @@ works with OpenSSL's server in every suite and group, the post-quantum hybrid in
 `fetch https://` in the shell; and HTTPS in the self-test through PrettyBigRock's own stack.
 **Waiting on Chris**: the licence of `lib/crypto`, `lib/x509` and `lib/tls` (GPL now, MPL-2.0
 would suit app-facing libraries; note 0039's open questions), and Roxy visit 2. Done since:
-Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instructions are used on x86-64
-(note 0039, Changes). **Next**: the kernel telling ARM64 programs which instructions they have,
-and AES with them; the value barrier and the timing tests; NTS; then the review that tries to
+Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instructions are used on x86-64,
+and the value barrier is in (note 0039, Changes). **Next**: the kernel telling ARM64 programs which instructions they have,
+and AES with them; the timing tests; NTS; then the review that tries to
 break it all (stage 8b).
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,

@@ -26,6 +26,7 @@
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use crate::aes_x86 as hardware;
+use crate::hide::mask;
 use crate::wipe::wipe;
 
 /// What stands in for the instructions on a processor (or in a kernel) that can't use them.
@@ -254,6 +255,12 @@ impl Aes {
     }
 }
 
+/// All ones if `choose`, else 0, without a branch (`hide.rs`).
+fn wide_mask(choose: bool) -> u128 {
+    let half = u128::from(mask(choose));
+    (half << 64) | half
+}
+
 /// GF(2^128) as GCM defines it (SP 800-38D, 6.3): bits in the reflected order, the polynomial
 /// x^128 + x^7 + x^2 + x + 1. `x` and `y` are blocks read as big-endian numbers.
 pub(crate) fn gf128_mul(x: u128, y: u128) -> u128 {
@@ -262,9 +269,9 @@ pub(crate) fn gf128_mul(x: u128, y: u128) -> u128 {
     let mut v = y;
     for i in (0..128).rev() {
         // Bit i of x, counting from the most significant, chooses whether v is added.
-        let mask = 0u128.wrapping_sub((x >> i) & 1);
+        let mask = wide_mask((x >> i) & 1 == 1);
         z ^= v & mask;
-        let carry = 0u128.wrapping_sub(v & 1);
+        let carry = wide_mask(v & 1 == 1);
         v = (v >> 1) ^ (R & carry);
     }
     z
@@ -384,7 +391,7 @@ impl AesGcm {
 /// Doubling in GF(2^128) as CMAC and S2V define it (RFC 4493, 2.3; RFC 5297, 2.3): a shift
 /// left, and 0x87 added if the top bit fell off, chosen by a mask.
 fn dbl(x: u128) -> u128 {
-    (x << 1) ^ (0x87 & 0u128.wrapping_sub(x >> 127))
+    (x << 1) ^ (0x87 & wide_mask(x >> 127 == 1))
 }
 
 /// CMAC with AES (RFC 4493).

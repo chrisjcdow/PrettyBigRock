@@ -20,6 +20,7 @@
 //! compared in constant time.
 
 use crate::chacha20;
+use crate::hide::hidden;
 use crate::wipe::wipe;
 
 /// A Poly1305 computation: `r` (the point, "clamped" as the RFC says), `s` (added at the end),
@@ -145,7 +146,7 @@ impl Poly1305 {
         // The top limb keeps its carry: subtracting 2^26 from it is subtracting 2^130.
         g[4] = h[4].wrapping_add(carry).wrapping_sub(1 << 26);
         // If g didn't go negative (its top bit clear), h >= p: use g.
-        let keep_g = (g[4] >> 31).wrapping_sub(1);
+        let keep_g = (hidden(u64::from(g[4] >> 31)) as u32).wrapping_sub(1);
         for i in 0..5 {
             h[i] = (h[i] & !keep_g) | (g[i] & keep_g);
         }
@@ -191,8 +192,8 @@ pub fn equal(a: &[u8], b: &[u8]) -> bool {
     for (x, y) in a.iter().zip(b) {
         diff |= x ^ y;
     }
-    // `black_box` stops the compiler turning this back into an early exit.
-    core::hint::black_box(diff) == 0
+    // Hidden, so that the compiler can't turn the loop back into one that stops early.
+    hidden(u64::from(diff)) == 0
 }
 
 /// The tag over `aad` and `ciphertext` (RFC 8439, section 2.8): each padded to 16 bytes, then
