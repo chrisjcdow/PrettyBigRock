@@ -268,6 +268,8 @@ const APPS_FOLDER: &str = "/Home/Apps";
 const APP_PRIORITY: u8 = 1;
 /// How long a chosen capability's server has to say what it is (and make the app's copy).
 const CHOSEN_TIMEOUT_MS: u64 = 2_000;
+/// An answer slower than this is worth a line in the log.
+const SLOW_CHECK_MS: u64 = 500;
 /// Each grant's share of its filesystem server's records (note 0026, section 4): an app's place
 /// or chosen file, and each entry of a trusted app's tree.
 const RECORDS: u32 = 4096;
@@ -736,10 +738,19 @@ fn check_chosen(
     want: Option<u32>,
     derive: bool,
 ) -> Option<(bool, u32, Option<Handle>)> {
-    let end = now_ms() + CHOSEN_TIMEOUT_MS;
+    let started = now_ms();
+    let end = started + CHOSEN_TIMEOUT_MS;
     let mut node = file::Client::new(node);
     node.set_timeout_ms(CHOSEN_TIMEOUT_MS);
-    let info = node.info().ok()?;
+    // (Said in the log: the caller is told only `BadCapability`, whatever the reason.)
+    let info = node.info();
+    let took = now_ms() - started;
+    if let Err(e) = &info {
+        granite::warn!("sandbox: a chosen capability didn't say what it is after {took} ms: {e}");
+    } else if took > SLOW_CHECK_MS {
+        granite::warn!("sandbox: a chosen capability took {took} ms to say what it is.");
+    }
+    let info = info.ok()?;
     let folder = info.kind == NodeKind::Folder;
     let has = info.rights.0 & (FsRights::READ.0 | FsRights::WRITE.0);
     let rights = want.unwrap_or(has);
@@ -1159,10 +1170,24 @@ impl Sandbox {
         folder: bool,
         rights: u32,
     ) -> Option<(bool, u32, Handle)> {
-        let own =
-            self.files.open(path, FsRights(rights)).ok()?.limit(FsRights(rights), RECORDS).ok()?;
-        let is_folder = own.info().ok()?.kind == NodeKind::Folder;
-        (is_folder == folder).then(|| (folder, rights, own.into_handle()))
+        let open = || {
+            let own = self.files.open(path, FsRights(rights))?.limit(FsRights(rights), RECORDS)?;
+            let is_folder = own.info()?.kind == NodeKind::Folder;
+            Ok::<_, FilesError>((own, is_folder))
+        };
+        match open() {
+            Ok((own, is_folder)) => {
+                (is_folder == folder).then(|| (folder, rights, own.into_handle()))
+            }
+            Err(e) => {
+                let why = pbr_files::describe(e);
+                granite::warn!(
+                    "sandbox ({}): can't open {path}, which was chosen: {why}",
+                    self.user
+                );
+                None
+            }
+        }
     }
 
     /// The rest of `grant`, once the chosen capability is known to be a file or folder and
