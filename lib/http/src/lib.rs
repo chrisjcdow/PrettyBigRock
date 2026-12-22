@@ -84,12 +84,19 @@ impl Url {
         let (host, port) = if let Some(inside) = authority.strip_prefix('[') {
             let (h, after) = inside.split_once(']')?;
             h.parse::<core::net::Ipv6Addr>().ok()?;
-            (h, after.strip_prefix(':'))
+            // Only a port may follow the bracket.
+            (h, if after.is_empty() { None } else { Some(after.strip_prefix(':')?) })
         } else {
-            match authority.split_once(':') {
+            let (h, port) = match authority.split_once(':') {
                 Some((h, p)) => (h, Some(p)),
                 None => (authority, None),
+            };
+            // What a host name or an IPv4 address is made of. The host is written into the
+            // request, where anything else (a line break above all) could change its meaning.
+            if !h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) {
+                return None;
             }
+            (h, port)
         };
         if host.is_empty() || host.len() > 253 {
             return None;
@@ -146,24 +153,60 @@ pub fn request(url: &Url, head: bool) -> String {
 }
 
 /// Where a redirect from `from` to `location` (a Location header's value) goes, if it may be
-/// followed: an absolute URL, or one relative to `from` (`/path`, `//host/path`, or a path
-/// relative to `from`'s folder). Never from https to plain http (note 0039, section 5).
+/// followed: an absolute URL, or one relative to `from` (RFC 3986, 5.2: `//host/path`, `/path`,
+/// a path relative to `from`'s folder, or only a `?query`). Never from https to plain http
+/// (note 0039, section 5).
 pub fn redirect(from: &Url, location: &str) -> Option<Url> {
     let location = location.trim();
-    let to = if location.contains("://") {
+    // Absolute if it starts with a scheme: `/login?next=https://…` holds "://" too, but later.
+    let absolute = location.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    let to = if absolute {
         Url::parse(location)?
     } else if let Some(rest) = location.strip_prefix("//") {
         Url::parse(&alloc::format!("{}://{rest}", if from.secure { "https" } else { "http" }))?
-    } else if location.starts_with('/') {
-        Url { path: location.split('#').next()?.to_string(), ..from.clone() }
     } else {
-        let folder = &from.path[..from.path.rfind('/').map_or(1, |i| i + 1)];
-        Url { path: alloc::format!("{folder}{}", location.split('#').next()?), ..from.clone() }
+        let location = location.split('#').next()?;
+        // The page's own path, without its query, which may hold a `/` too.
+        let page = from.path.split('?').next()?;
+        let path = if location.is_empty() {
+            from.path.clone()
+        } else if location.starts_with('/') {
+            without_dots(location)
+        } else if location.starts_with('?') {
+            alloc::format!("{page}{location}")
+        } else {
+            let folder = &page[..page.rfind('/').map_or(0, |i| i + 1)];
+            without_dots(&alloc::format!("{folder}{location}"))
+        };
+        Url { path, ..from.clone() }
     };
     if to.path.bytes().any(|b| b <= b' ' || b == 0x7f) || (from.secure && !to.secure) {
         return None;
     }
     Some(to)
+}
+
+/// `path` (which starts with `/`, and may have a query) with its `.` and `..` segments worked
+/// out (RFC 3986, 5.2.4): `/a/b/../c` is `/a/c`. A `..` at the top stays at the top.
+fn without_dots(path: &str) -> String {
+    let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
+    let mut kept: Vec<&str> = Vec::new();
+    let mut segments = path.strip_prefix('/').unwrap_or(path).split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let dots = matches!(segment, "." | "..");
+        if segment == ".." {
+            kept.pop();
+        } else if !dots {
+            kept.push(segment);
+        }
+        // `/a/.` and `/a/b/..` are the folder `/a/`, with its slash.
+        if dots && segments.peek().is_none() {
+            kept.push("");
+        }
+    }
+    alloc::format!("/{}{query}", kept.join("/"))
 }
 
 /// How the body's end is known.
@@ -204,6 +247,8 @@ impl Head {
 /// A response being read.
 pub struct Response {
     head_bytes: Vec<u8>,
+    /// How many bytes of interim answers (1xx) came before this one.
+    interim: usize,
     head: Option<Head>,
     framing: Framing,
     /// Bytes of a chunk-size or trailer line not yet complete.
@@ -219,6 +264,7 @@ impl Response {
     pub fn new(head: bool) -> Response {
         Response {
             head_bytes: Vec::new(),
+            interim: 0,
             head: None,
             framing: Framing::Done,
             line: Vec::new(),
@@ -238,25 +284,34 @@ impl Response {
     }
 
     /// Takes bytes that arrived; the body's bytes among them go to `body`, in order.
-    pub fn receive(&mut self, mut data: &[u8], body: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
+    pub fn receive(&mut self, data: &[u8], body: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
         if self.head.is_none() {
             let before = self.head_bytes.len();
             self.head_bytes.extend_from_slice(data);
-            let Some(end) = find_end(&self.head_bytes, before) else {
-                if self.head_bytes.len() > MAX_HEAD {
+            let mut from = before;
+            let head = loop {
+                let end = find_end(&self.head_bytes, from);
+                if self.interim + end.unwrap_or(self.head_bytes.len()) > MAX_HEAD {
                     return Err(Error::HeadTooLarge);
                 }
-                return Ok(());
+                let Some(end) = end else { return Ok(()) };
+                let rest = self.head_bytes.split_off(end);
+                let head = parse_head(&core::mem::replace(&mut self.head_bytes, rest))?;
+                // An interim answer (100 Continue, 103 Early Hints) is only news: the real one
+                // follows (RFC 9110, 15.2). All of them together count towards the head's
+                // limit, so a server can't send them for ever. (101 would change protocols,
+                // which is never asked for.)
+                if head.status / 100 != 1 || head.status == 101 {
+                    break head;
+                }
+                self.interim += end;
+                from = 0;
             };
-            if end > MAX_HEAD {
-                return Err(Error::HeadTooLarge);
-            }
-            let head = parse_head(&self.head_bytes[..end])?;
             self.framing = framing(&head, self.asked_head)?;
             self.head = Some(head);
             // What came after the head is the start of the body.
-            let consumed = end - before;
-            data = &data[consumed..];
+            let after_head = core::mem::take(&mut self.head_bytes);
+            return self.body(&after_head, body);
         }
         self.body(data, body)
     }
@@ -314,6 +369,10 @@ impl Response {
                     };
                     self.line.extend_from_slice(&data[..nl]);
                     data = &data[nl + 1..];
+                    // (The same limit as above, so that it doesn't matter how a line arrives.)
+                    if self.line.len() > MAX_CHUNK_LINE {
+                        return Err(Error::BadFraming);
+                    }
                     let line = core::mem::take(&mut self.line);
                     let line = line.strip_suffix(b"\r").unwrap_or(&line);
                     self.framing = match self.framing {
@@ -361,6 +420,12 @@ fn parse_head(b: &[u8]) -> Result<Head, Error> {
     {
         return Err(Error::BadHead);
     }
+    // No control characters (a lone line break, an escape) in the status text or a value: they
+    // have no meaning there (RFC 9110, 5.5), and both may be shown to a person in a terminal.
+    let control = |s: &str| s.chars().any(|c| c.is_control() && c != '\t');
+    if control(reason) {
+        return Err(Error::BadHead);
+    }
     let status: u16 = code.parse().map_err(|_| Error::BadHead)?;
     let mut headers = Vec::new();
     for line in lines.filter(|l| !l.is_empty()) {
@@ -370,7 +435,7 @@ fn parse_head(b: &[u8]) -> Result<Head, Error> {
         // Folded lines (starting with a space) are obsolete and refused (RFC 9112, 5.2), as is
         // white space before the colon (5.1).
         let (name, value) = line.split_once(':').ok_or(Error::BadHead)?;
-        if name.is_empty() || name.bytes().any(|b| b <= b' ' || b >= 0x7f) {
+        if name.is_empty() || name.bytes().any(|b| b <= b' ' || b >= 0x7f) || control(value) {
             return Err(Error::BadHead);
         }
         headers.push((name.to_ascii_lowercase(), value.trim_matches([' ', '\t']).to_string()));

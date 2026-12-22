@@ -51,6 +51,11 @@ fn urls() {
         "http://x:99999/",
         "http://x/a b",
         "x.com",
+        "http://a\r\nX: y/",
+        "http://a b/",
+        "http://caf\u{e9}.example/",
+        "http://[::1]x/",
+        "http://[::1/",
     ] {
         assert!(Url::parse(bad).is_none(), "{bad}");
     }
@@ -67,6 +72,23 @@ fn redirects() {
     assert_eq!(redirect(&from, "c?d").unwrap().text(), "https://example.com/a/c?d");
     assert_eq!(redirect(&from, "//other.example/x").unwrap().text(), "https://other.example/x");
     assert!(redirect(&from, "http://example.com/").is_none(), "never from https to http");
+    // Relative to the page's folder (its query isn't part of it), dots worked out (RFC 3986).
+    let at = url("https://example.com/a/b/c?q=/x/y");
+    for (location, path) in [
+        ("d", "/a/b/d"),
+        ("./d", "/a/b/d"),
+        ("../d", "/a/d"),
+        ("../../../../d", "/d"),
+        ("..", "/a/"),
+        (".", "/a/b/"),
+        ("/x/./y/../z?w=/../", "/x/z?w=/../"),
+        ("?z", "/a/b/c?z"),
+        ("#top", "/a/b/c?q=/x/y"),
+        ("/login?next=https://example.com/", "/login?next=https://example.com/"),
+    ] {
+        assert_eq!(redirect(&at, location).map(|u| u.path).as_deref(), Some(path), "{location}");
+    }
+    assert!(redirect(&at, "//a\r\nX: y/").is_none());
     let plain = url("http://example.com/");
     assert_eq!(redirect(&plain, "https://example.com/").unwrap().text(), "https://example.com/");
 }
@@ -101,6 +123,27 @@ fn bodies_by_length_chunks_and_close() {
 }
 
 #[test]
+fn interim_answers_are_skipped() {
+    let (h, body, end) = both(
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n\
+          HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+    );
+    assert_eq!((h.unwrap().status, body.as_slice(), end), (200, &b"hi"[..], Ok(())));
+    // Nothing but interim answers, and more of them than a head may be.
+    assert_eq!(both(b"HTTP/1.1 100 Continue\r\n\r\n").2, Err(Error::Truncated));
+    let many = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(MAX_HEAD / 25 + 1);
+    assert_eq!(both(&many).2, Err(Error::HeadTooLarge));
+}
+
+#[test]
+fn a_long_chunk_line_is_refused_however_it_arrives() {
+    let mut long = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;".to_vec();
+    long.extend(vec![b'a'; MAX_CHUNK_LINE]);
+    long.extend(b"\r\nx\r\n0\r\n\r\n");
+    assert_eq!(both(&long).2, Err(Error::BadFraming));
+}
+
+#[test]
 fn what_is_refused() {
     // Cut short, by length and by chunks.
     assert_eq!(both(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf").2, Err(Error::Truncated));
@@ -125,6 +168,9 @@ fn what_is_refused() {
         b"HTTP/1.1 20x OK\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nA: b\r\n folded\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nA : b\r\n\r\n",
+        b"HTTP/1.1 200 \x1b[2J\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nA: b\nC: d\r\n\r\n",
+        b"HTTP/1.1 101 Switching Protocols\r\nA: \x07\r\n\r\n",
     ] {
         assert_eq!(both(bad).2, Err(Error::BadHead), "{}", String::from_utf8_lossy(bad));
     }

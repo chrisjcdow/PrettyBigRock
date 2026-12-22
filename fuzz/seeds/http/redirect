@@ -1,0 +1,4 @@
+HTTP/1.1 302 Found
+Location: //www.test.pbr/x/../y?z
+Content-Length: 0
+

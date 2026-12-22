@@ -150,6 +150,7 @@ dependencies = [
  "pbr-fs",
  "pbr-granite",
  "pbr-hid",
+ "pbr-http",
  "pbr-interfaces",
  "pbr-jpeg",
  "pbr-keymap",
@@ -179,6 +180,10 @@ dependencies = [
 
 [[package]]
 name = "pbr-hid"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-http"
 version = "0.0.0"
 
 [[package]]
@@ -274,10 +279,13 @@ dependencies = [
  "pbr-files",
  "pbr-filetree",
  "pbr-granite",
+ "pbr-http",
  "pbr-interfaces",
  "pbr-manifest",
  "pbr-socket",
+ "pbr-tls",
  "pbr-tz",
+ "pbr-x509",
 ]
 
 [[package]]
@@ -293,6 +301,8 @@ name = "pbr-tls"
 version = "0.0.0"
 dependencies = [
  "pbr-crypto",
+ "pbr-granite",
+ "pbr-socket",
  "pbr-x509",
 ]
 
