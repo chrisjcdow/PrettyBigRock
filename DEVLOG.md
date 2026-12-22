@@ -2196,3 +2196,6 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
 - AES and GHASH with x86-64's own instructions: 993 MB/s against the software's 7. The two are
   compared on every vector, every pair of bits in GF(2^128), and messages of every length to 300.
 - The value barrier (`lib/crypto/src/hide.rs`) around every choice a secret makes; no measurable cost.
+- CI's BIOS desktop boot failed once on `e6578ad`: the picker's file "couldn't be given",
+  `BadCapability`. Two emulated runs on Impala, one under load, got past that step. The sandbox manager's limit for a
+  file's server to answer went from 2 s to 8, and the log now says why such a check fails.

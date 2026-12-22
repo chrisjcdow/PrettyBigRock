@@ -266,8 +266,11 @@ const RULES: &str = "/System/rules.txt";
 const APPS_FOLDER: &str = "/Home/Apps";
 /// Apps run at the priority of ordinary programs.
 const APP_PRIORITY: u8 = 1;
-/// How long a chosen capability's server has to say what it is (and make the app's copy).
-const CHOSEN_TIMEOUT_MS: u64 = 2_000;
+/// How long a chosen capability's server has to say what it is (and make the app's copy). A
+/// slow disk can keep its server busy for seconds while it finishes writing, and only the
+/// helper thread waits, so this is generous, but shorter than the picker waits for its grant
+/// (10 seconds), so that the picker hears why.
+const CHOSEN_TIMEOUT_MS: u64 = 8_000;
 /// An answer slower than this is worth a line in the log.
 const SLOW_CHECK_MS: u64 = 500;
 /// Each grant's share of its filesystem server's records (note 0026, section 4): an app's place

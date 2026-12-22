@@ -74,7 +74,7 @@ mod program {
     /// The bit the users service signals when the user's settings change (note 0034).
     const SETTINGS: u64 = 1 << 10;
     /// How long the sandbox manager has to answer (a grant asks a filesystem server, for up to
-    /// two seconds).
+    /// eight seconds).
     const SANDBOX_MS: u64 = 10_000;
     /// Where it keeps each app's last folder, one `APP<tab>PATH` line each.
     const LAST: &str = "/Home/Apps/picker/last.txt";

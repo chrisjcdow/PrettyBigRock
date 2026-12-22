@@ -195,7 +195,7 @@ fn limits(u: &Users) -> Result<(), String> {
 }
 
 /// A chosen capability whose server never answers holds up only that `choose`: the sandbox
-/// manager asks it on a helper thread, with a 2-second limit, and answers `list` meanwhile.
+/// manager asks it on a helper thread, with an 8-second limit, and answers `list` meanwhile.
 /// One caller can have four checked at once: a fifth is refused at once, and another caller's
 /// `choose` isn't held up.
 fn never_answers(u: &Users) -> Result<(), String> {
@@ -258,7 +258,7 @@ fn never_answers(u: &Users) -> Result<(), String> {
     for (r, waited) in results {
         match r {
             Err(CallError::Service(SandboxError::BadCapability))
-                if (1_900_000_000..10_000_000_000).contains(&waited) => {}
+                if (7_900_000_000..16_000_000_000).contains(&waited) => {}
             other => {
                 return Err(format!("choosing a silent capability: {other:?} after {waited} ns"));
             }

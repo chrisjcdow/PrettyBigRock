@@ -341,6 +341,12 @@ The sandbox manager itself gets the session's display capability at its own role
 - Desktop icons for files and folders, not only apps.
 
 ## Changes
+- 22 December 2026 (M8): **a chosen capability's server has 8 seconds to answer**, not 2. Only
+  a helper thread waits, so a long limit holds up nobody, and a slow disk finishing a write can
+  need more than 2. CI's emulated BIOS desktop boot had failed once with `BadCapability` for a
+  good file just saved; the limit is the likely cause, not a proven one (it couldn't be made to
+  happen again), so the sandbox manager now logs why such a check failed and any that took over
+  half a second.
 - 9 December 2026 (M8, note 0041): `timezone` names a place (`Europe/London`, with its
   summer time) or a fixed offset, and UTC is the default; `clocks` names up to four more.
 - 9 December 2026 (M8, note 0040): the screenshot tool's **opener** badge, so its note's Open
