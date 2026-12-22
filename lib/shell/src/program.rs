@@ -254,6 +254,72 @@ impl Fetching {
     }
 }
 
+/// Whether an answer is the page asked for (RFC 9110, 15.3), not a redirect or an error's page.
+fn is_page(head: &pbr_http::Head) -> bool {
+    (200..300).contains(&head.status)
+}
+
+/// A page being saved as it arrives (`fetch URL FILE`), through a draft of the file, so this
+/// program's memory stays fixed and the file changes in one step at the end. If the fetch fails first, the file
+/// is left as it was; one that wasn't there isn't there afterwards either (`Drop`, which Rust
+/// runs whichever way this ends, sees to that).
+struct Saving<'f> {
+    files: &'f Files,
+    /// Absolute.
+    path: String,
+    draft: Option<pbr_files::Draft>,
+    /// The file was made for this, and nothing has been published in it yet.
+    made: bool,
+}
+
+impl<'f> Saving<'f> {
+    /// Nothing is opened or made until the page starts to arrive.
+    fn new(files: &'f Files, path: String) -> Saving<'f> {
+        Saving { files, path, draft: None, made: false }
+    }
+
+    /// The draft, begun the first time.
+    fn draft(&mut self) -> Result<&mut pbr_files::Draft, Reason> {
+        if self.draft.is_none() {
+            let file = match self.files.create(&self.path, false, READ_WRITE) {
+                Ok(f) => {
+                    self.made = true;
+                    f
+                }
+                Err(FilesError::File(FileError::AlreadyExists)) => {
+                    self.files.open(&self.path, READ_WRITE).map_err(files_reason)?
+                }
+                Err(e) => return Err(files_reason(e)),
+            };
+            self.draft = Some(file.rewrite().map_err(files_reason)?);
+        }
+        self.draft.as_mut().ok_or(Reason::text("the file couldn't be written"))
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), Reason> {
+        self.draft()?.append(data).map_err(files_reason)
+    }
+
+    /// The page is all here (perhaps an empty one): it becomes the file's contents.
+    fn finish(&mut self) -> Result<(), Reason> {
+        self.draft()?;
+        if let Some(d) = self.draft.take() {
+            d.publish().map_err(files_reason)?;
+        }
+        self.made = false;
+        Ok(())
+    }
+}
+
+impl Drop for Saving<'_> {
+    fn drop(&mut self) {
+        self.draft = None;
+        if self.made {
+            let _ = self.files.remove(&self.path);
+        }
+    }
+}
+
 /// Opens `path` to give to an app: with read and write if the shell has both, with read if
 /// that is all it has. Choosing a file is granting it (note 0017, section 6), and a grant can
 /// never be more than the shell holds.
@@ -417,11 +483,19 @@ impl<C: Console> Shell<C> {
             Command::Tz => self.say(clock::TZ_GONE),
             Command::Uptime => self.say(&clock::uptime_line(time::now() / 1_000_000_000)),
             Command::Mem => self.show_plain(name, self.mem()),
-            Command::Fetch(None) => self.say(&self.fetch()),
-            Command::Fetch(Some(url)) => {
-                let outcome = self.fetch_url(&url);
+            Command::Fetch => self.say(&self.fetch()),
+            Command::FetchUrl { url, file: None } => {
+                let outcome = self.fetch_url(&url, None);
                 self.show_plain(name, outcome)
             }
+            Command::FetchUrl { url, file: Some(file) } => match self.files.to_write(&file) {
+                Ok(path) => {
+                    let mut saving = Saving::new(&self.files.fs().0, path);
+                    let outcome = self.fetch_url(&url, Some(&mut saving));
+                    self.show_plain(name, outcome)
+                }
+                Err(e) => self.show(name, Err(e)),
+            },
             Command::Net => self.show_plain(name, self.net()),
             Command::Ping { host, count } => self.ping(&host, count),
             Command::Lookup(host) => self.show_plain(name, self.lookup(&host)),
@@ -639,13 +713,13 @@ impl<C: Console> Shell<C> {
         self.say(&net::ping_summary(sent, &times))
     }
 
-    /// `fetch URL`: an HTTP/1.0 request over a plain TCP connection (note 0038, section 10),
-    /// and what came back.
-    fn fetch_url(&self, typed: &str) -> Result<String, Reason> {
+    /// `fetch URL [FILE]` (note 0039, section 5): the page over HTTP or HTTPS, following
+    /// redirects, shown or saved by `saving`.
+    fn fetch_url(&self, typed: &str, mut saving: Option<&mut Saving>) -> Result<String, Reason> {
         let mut url = Url::parse(typed).map_err(Reason::text)?.to_http();
         let mut redirects = 0;
         loop {
-            let (head, body, total, ns) = self.fetch_once(&url)?;
+            let (head, body, total, ns) = self.fetch_once(&url, saving.as_deref_mut())?;
             // A redirect (RFC 9110, 15.4) is followed, up to ten times, never from https to
             // plain http (note 0039, section 5).
             let location = head.header("location");
@@ -666,15 +740,27 @@ impl<C: Console> Shell<C> {
                 url = next;
                 continue;
             }
-            return Ok(net::fetched(&head, &body, total, ns));
+            let Some(saving) = saving else {
+                return Ok(net::fetched(&head, &body, total, ns));
+            };
+            if !is_page(&head) {
+                return Err(Reason::Text(format!(
+                    "the site answered {} {}; nothing was saved",
+                    head.status, head.reason
+                )));
+            }
+            saving.finish()?;
+            return Ok(net::saved(&saving.path, total, ns));
         }
     }
 
     /// One request for `url` and its response: the head, the start of the body (as much as
-    /// `fetched` may show), the body's whole length, and how long it took.
+    /// `fetched` may show), the body's whole length, and how long it took. If the answer is the
+    /// page asked for, all of its body goes to `saving` too, as it arrives.
     fn fetch_once(
         &self,
         url: &pbr_http::Url,
+        mut saving: Option<&mut Saving>,
     ) -> Result<(pbr_http::Head, Vec<u8>, u64, u64), Reason> {
         let mut connection = if url.secure {
             // The TCP connection, the handshake and the certificate's check, all at once.
@@ -707,6 +793,9 @@ impl<C: Console> Shell<C> {
         // body, only what `fetched` may show is kept, and the rest is counted.
         let mut response = pbr_http::Response::new(false);
         let mut body = Vec::new();
+        // The body's bytes in what has just arrived, for the file: written once the parser is
+        // done with them, since writing can fail and the parser's callback can't say so.
+        let mut arrived = Vec::new();
         let mut buf = alloc::vec![0u8; 16 * 1024];
         while !response.done() {
             let n = connection.read(&mut buf, deadline())?;
@@ -718,8 +807,17 @@ impl<C: Console> Shell<C> {
                 .receive(&buf[..n], &mut |piece| {
                     let room = (net::SHOW_BODY + 1).saturating_sub(body.len());
                     body.extend_from_slice(&piece[..piece.len().min(room)]);
+                    if saving.is_some() {
+                        arrived.extend_from_slice(piece);
+                    }
                 })
                 .map_err(http_reason)?;
+            if let Some(s) = &mut saving
+                && response.head().is_some_and(is_page)
+            {
+                s.write(&arrived)?;
+            }
+            arrived.clear();
         }
         let head = response.head().cloned().ok_or(Reason::text("the server sent nothing"))?;
         Ok((head, body, response.body_len, time::now() - started))

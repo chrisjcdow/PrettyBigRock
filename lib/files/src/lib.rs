@@ -100,6 +100,31 @@ pub struct Listing {
     pub hidden: bool,
 }
 
+/// A file's new contents being written (note 0035, section 2): nobody else sees them until
+/// they are published, in one step. Dropped without that, they are discarded, and the file
+/// stays as it was.
+#[derive(Debug)]
+pub struct Draft {
+    file: File,
+    size: u64,
+}
+
+impl Draft {
+    /// Adds `data` at the end.
+    pub fn append(&mut self, data: &[u8]) -> Result<()> {
+        self.file.write_at(self.size, data)?;
+        self.size += data.len() as u64;
+        Ok(())
+    }
+
+    /// Makes what was written the file's contents, whatever the file holds now, in one step and
+    /// durably.
+    pub fn publish(self) -> Result<()> {
+        self.file.client.publish(true)?;
+        Ok(())
+    }
+}
+
 /// An open file or folder: its own capability, closed when this is dropped.
 #[derive(Debug)]
 pub struct File {
@@ -168,6 +193,15 @@ impl File {
         draft.client.set_size(0)?;
         draft.write_at(0, data)?;
         Ok(draft.client.publish(force)?)
+    }
+
+    /// New contents for the file, written a piece at a time: for what is too large to hold in
+    /// memory, or arrives slowly (a download). The file doesn't change until
+    /// [`Draft::publish`].
+    pub fn rewrite(&self) -> Result<Draft> {
+        let file = File { client: self.client.draft(&[])? };
+        file.client.set_size(0)?;
+        Ok(Draft { file, size: 0 })
     }
 
     /// Sets the size.

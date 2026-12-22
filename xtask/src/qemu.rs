@@ -416,12 +416,14 @@ pub fn check_fat(work: &Path) -> Result<(), String> {
 }
 
 /// After a boot: the system volume the shell test changed must have been shut down cleanly,
-/// with the shell's changes on it, as `tools/check_shell_after.py` checks.
-pub fn check_shell(work: &Path) -> Result<(), String> {
+/// with the shell's changes on it, as `tools/check_shell_after.py` checks (among them, on the
+/// test network, the page `fetch` saved).
+pub fn check_shell(cfg: &Config, work: &Path) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let out = Command::new("python3")
         .arg(root.join("tools/check_shell_after.py"))
         .arg(work.join(crate::testdisks::GPT_DISK))
+        .args(on_testnet(cfg).then_some("--page"))
         .output()
         .map_err(|e| format!("couldn't run python3: {e}"))?;
     if out.status.success() {
@@ -463,7 +465,7 @@ fn testnet_socket(cfg: &Config, work: &Path) -> PathBuf {
 /// `clock` is the time the machine's clock is set to, in seconds since 1970, if the boot sets
 /// it: NTP then agrees with it, instead of being [`NTP_AHEAD_S`] ahead of this computer's.
 fn start_testnet(cfg: &Config, work: &Path, clock: Option<u64>) -> Result<Option<Testnet>, String> {
-    if !matches!(cfg.net, Net::Testnet | Net::Testnet6) {
+    if !on_testnet(cfg) {
         return Ok(None);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -894,6 +896,7 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start QEMU: {e}"))?;
     let start = Instant::now();
+    let commands = shell_commands(cfg);
     let mut qmp = Qmp::new(qmp_path, input_screen(cfg, true));
     let mut vnc = None;
     if two_screens {
@@ -932,8 +935,8 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
             let ready = |command: &str| {
                 SHELL_WAITS.iter().all(|(c, line)| *c != command || text.contains(line))
             };
-            if typed < SHELL_COMMANDS.len() && typed < waiting && ready(SHELL_COMMANDS[typed].0) {
-                let (command, _, _) = SHELL_COMMANDS[typed];
+            if typed < commands.len() && typed < waiting && ready(commands[typed].0) {
+                let (command, _, _) = commands[typed];
                 eprintln!("  (typing: {command})");
                 let keys = SHELL_KEYS.iter().find(|(c, _)| *c == command).map_or(command, |k| k.1);
                 if let Err(e) = qmp.type_line(keys) {
@@ -1165,7 +1168,7 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
     let _ = child.kill();
     let _ = child.wait();
     let text = result?.replace('\r', "");
-    check_conversation(&text)?;
+    check_conversation(&text, &commands)?;
     let mut missing: Vec<String> =
         cfg.expect.iter().filter(|e| !text.contains(*e)).map(|e| e.to_string()).collect();
     // The loader said which partition it was read from (note 0027, section 4): the BIOS boot
@@ -1206,7 +1209,7 @@ const CONSOLE_LINE: &str = "[console] [console] ";
 /// everything shown between the command and the next prompt. `tools/check_shell_after.py`
 /// checks the disk afterwards, so keep the folder, names and text the same as there.
 #[rustfmt::skip]
-const SHELL_COMMANDS: &[(&str, &[&str], &[&str])] = &[
+const SHELL_COMMANDS: &[ShellCommand] = &[
     ("whoami", &["chris"], &[]),
     ("ls", &["Documents/", "Pictures/"], &[]),
     ("mkdir Shelltest", &[], &[]),
@@ -1236,7 +1239,10 @@ const SHELL_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("net", &[], &["net:"]),
     ("lookup localhost", &["127.0.0.1"], &["lookup:"]),
     ("ping 127.0.0.1 2", &["Answer from 127.0.0.1", "2 sent, 2 answered"], &["ping:"]),
-    ("fetch http://127.0.0.1:1/", &["fetch: the other computer refused the connection"], &[]),
+    // A page that can't be fetched leaves no file behind.
+    ("fetch http://127.0.0.1:1/ refused.txt", &["fetch: the other computer refused the connection"], &[]),
+    ("cat refused.txt", &["not found"], &[]),
+    (BEFORE_WEB, &["fetch: the other computer refused the connection"], &[]),
     // The grant as the permissions viewer shows it, and taken back: the shell's next lookup
     // fails (the sandbox manager revoked the capability it was given).
     ("grants shell", &["network  internet  manifest"], &[]),
@@ -1266,6 +1272,42 @@ const SHELL_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("zones london", &["Europe/London"], &[]),
     ("shutdown", &["It's now safe to turn off your computer."], &[]),
 ];
+
+/// A command, text the console must show in answer, and text it mustn't.
+type ShellCommand = (&'static str, &'static [&'static str], &'static [&'static str]);
+
+/// The command [`SHELL_WEB`] follows.
+const BEFORE_WEB: &str = "fetch http://127.0.0.1:1/";
+
+/// Typed too where there is a web server, which is on the test network: a page saved through a
+/// redirect, whose contents `tools/check_shell_after.py` checks on the disk; and an error's page
+/// isn't saved.
+#[rustfmt::skip]
+const SHELL_WEB: &[ShellCommand] = &[
+    ("fetch http://www.test.pbr/moved page.txt", &[
+        "Redirected to http://www.test.pbr/1mb.",
+        "Saved 1 MB in /Home/Shelltest/page.txt",
+    ], &["fetch:"]),
+    ("fetch http://www.test.pbr/none missing.txt",
+        &["fetch: the site answered 404 Not Found; nothing was saved"], &[]),
+    ("fetch http://www.test.pbr/hello.txt", &["Hello from the test network."], &["fetch:"]),
+];
+
+/// Whether `cfg`'s machine is on the test network, `tools/testnet.py`.
+fn on_testnet(cfg: &Config) -> bool {
+    matches!(cfg.net, Net::Testnet | Net::Testnet6)
+}
+
+/// What is typed into the shell on `cfg`'s machine.
+fn shell_commands(cfg: &Config) -> Vec<ShellCommand> {
+    let mut commands = SHELL_COMMANDS.to_vec();
+    if on_testnet(cfg)
+        && let Some(at) = commands.iter().position(|c| c.0 == BEFORE_WEB)
+    {
+        commands.splice(at + 1..at + 1, SHELL_WEB.iter().copied());
+    }
+    commands
+}
 
 /// The keys that type the commands a US keyboard's keys wouldn't: (the command as the console
 /// shows it, the keys in `Qmp::type_line`'s notation).
@@ -1312,8 +1354,8 @@ const SEAT_KEYS: &[(&str, &str, &[bool])] = &[
     ("Seat self-test: tap a", "a", &[true, false]),
 ];
 
-/// Checks the console's answer to every command in [`SHELL_COMMANDS`].
-fn check_conversation(text: &str) -> Result<(), String> {
+/// Checks the console's answer to every command in `commands` ([`shell_commands`]).
+fn check_conversation(text: &str, commands: &[ShellCommand]) -> Result<(), String> {
     let Some(at) = text.find(SHELL_READY) else { return Ok(()) };
     for line in SHELL_NETWORK_AGAIN {
         if !text[at..].contains(line) {
@@ -1322,7 +1364,7 @@ fn check_conversation(text: &str) -> Result<(), String> {
     }
     let lines: Vec<&str> = text[at..].lines().collect();
     let mut i = 0;
-    for (command, want, unwanted) in SHELL_COMMANDS {
+    for (command, want, unwanted) in commands {
         // The line the console showed when the command was entered: the prompt, then it.
         let entered = lines[i..]
             .iter()

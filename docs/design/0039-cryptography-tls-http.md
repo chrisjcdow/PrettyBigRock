@@ -210,6 +210,28 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 22 December 2026 (stage 8a, as built): the AES instructions, Wycheproof, HTTP and `fetch URL
+  FILE`.
+  - **AES-NI and PCLMULQDQ on x86-64** (`lib/crypto/src/aes_x86.rs`): AES-128-GCM at 993 MB/s
+    on Impala against 7 in software, and ChaCha20-Poly1305 at 392, so TLS offers AES first where
+    `aes::fast()` says the instructions are there. Every vector runs through both versions. The
+    kernel is built without the XMM registers and keeps the software.
+  - **ARM64 still uses the software**: a program there can't ask the processor what it has
+    (`ID_AA64ISAR0_EL1` is the kernel's to read), so the kernel must tell it first.
+  - **Wycheproof's vectors** (about 6,800 cases across 13 algorithms) are in
+    `tests/data/crypto/wycheproof` and pass.
+  - **Ed25519 refuses public keys and signature points of small order.** RFC 8032 allows them;
+    with such a key one signature can pass for many messages, which a signed release must not
+    allow.
+  - **`lib/http`** is as section 5 says. It also skips interim answers (1xx), and refuses
+    control characters in header values and the status text (the shell shows both) and a host
+    made of anything but a name's or an address's characters. Its fuzz target checks that a
+    response reads the same however its bytes are split. Compression is still to come.
+  - **`fetch URL FILE` writes through a draft** (note 0035) as the page arrives, so the file
+    changes in one step at the end, or not at all: a failed fetch, or an answer that isn't a
+    success (2xx), leaves an old file as it was and no new one. On RockFS memory stays fixed. A
+    FAT32 draft is kept in memory by its server, so there a page can be at most 16 MiB
+    (note 0035, Changes).
 - 18 December 2026 (stage 8a, as built): what building `lib/crypto`, `lib/x509` and `lib/tls` taught.
   - **`TlsStream` is in `lib/tls`** (its `stream` module, programs only), not in `lib/socket` as
     section 4 says: `lib/socket` is MPL-2.0 (DESIGN.md D16, app-facing) and `lib/tls`, `lib/x509`

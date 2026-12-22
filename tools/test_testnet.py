@@ -637,6 +637,8 @@ def test_http():
     assert not w.router.conns, "gone after TIME-WAIT"
     _, head, _ = http_get(b"/nothing")
     assert head.startswith(b"HTTP/1.1 404")
+    _, head, _ = http_get(b"/moved")
+    assert head.startswith(b"HTTP/1.1 302") and b"\r\nLocation: /1mb" in head
 
 
 def test_http_big_page_through_loss():

@@ -1040,7 +1040,7 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
         match qemu::test(cfg, &imgs.selftest, &work, BOOT_TEST_LIMIT)
             .and_then(|_| qemu::check_classic(cfg, &work, host.as_deref()))
             .and_then(|_| qemu::check_fat(&work))
-            .and_then(|_| qemu::check_shell(&work))
+            .and_then(|_| qemu::check_shell(cfg, &work))
             .and_then(|_| after_ahci(cfg, &work))
         {
             Ok(_) => println!("ok"),

@@ -18,8 +18,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "this list (also ?)"),
     ("about", "about PrettyBigRock (also ver)"),
     (
-        "fetch [URL]",
-        "system summary and a picture of Table Mountain (also neofetch); or a web page",
+        "fetch [URL [FILE]]",
+        "system summary and a picture of Table Mountain (also neofetch); or a web page, \
+         shown or saved in FILE",
     ),
     ("clear", "clear the screen (also cls)"),
     ("date [ZONE]", "show the date and time, here or in a zone such as Mars/Jezero (also time)"),

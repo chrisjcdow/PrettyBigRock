@@ -213,9 +213,15 @@ pub enum Command {
     Uptime,
     /// `mem`
     Mem,
-    /// `fetch` (and `neofetch`): the system summary; `fetch URL`: that page (note 0038,
-    /// section 10).
-    Fetch(Option<String>),
+    /// `fetch` (and `neofetch`): the system summary.
+    Fetch,
+    /// `fetch URL [FILE]`: that web page, shown or saved in FILE (note 0039, section 5).
+    FetchUrl {
+        /// What to fetch.
+        url: String,
+        /// Where to save it.
+        file: Option<String>,
+    },
     /// `net`: the network's cards, addresses, routes and DNS servers.
     Net,
     /// `ping HOST [COUNT]`
@@ -289,7 +295,7 @@ impl Command {
             Command::Tz => "tz",
             Command::Uptime => "uptime",
             Command::Mem => "mem",
-            Command::Fetch(_) => "fetch",
+            Command::Fetch | Command::FetchUrl { .. } => "fetch",
             Command::Net => "net",
             Command::Ping { .. } => "ping",
             Command::Lookup(_) => "lookup",
@@ -455,8 +461,13 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
         "mem" => no_arguments("mem", args, Command::Mem)?,
         "fetch" => {
             let operands: Vec<&str> = args.iter().map(String::as_str).collect();
-            let url = at_most_one("fetch", &operands)?;
-            Command::Fetch(url.map(|u| limited("fetch", "URL", u, MAX_URL)).transpose()?)
+            let (url, file) = match operands.as_slice() {
+                [] => return Ok(Some(Command::Fetch)),
+                [url] => (url, None),
+                [url, file] => (url, Some(String::from(*file))),
+                [_, _, extra, ..] => return Err(bad("fetch", Problem::Extra((*extra).into()))),
+            };
+            Command::FetchUrl { url: limited("fetch", "URL", url, MAX_URL)?, file }
         }
         "net" => no_arguments("net", args, Command::Net)?,
         "lookup" => {
@@ -1076,7 +1087,7 @@ mod tests {
         assert_eq!(ok("time"), Command::Date(None));
         assert_eq!(ok("uptime"), Command::Uptime);
         assert_eq!(ok("mem"), Command::Mem);
-        assert_eq!(ok("fetch"), Command::Fetch(None));
+        assert_eq!(ok("fetch"), Command::Fetch);
         assert_eq!(ok("disk"), Command::Disk);
         assert_eq!(ok("fortune"), Command::Fortune);
         for no_args in ["uptime", "mem", "disk", "fortune", "net"] {
@@ -1088,8 +1099,15 @@ mod tests {
     #[test]
     fn the_network_commands() {
         assert_eq!(ok("net"), Command::Net);
-        assert_eq!(ok("fetch example.com"), Command::Fetch(Some(s("example.com"))));
-        assert!(err("fetch a b").contains("too many arguments"));
+        assert_eq!(
+            ok("fetch example.com"),
+            Command::FetchUrl { url: s("example.com"), file: None }
+        );
+        assert_eq!(
+            ok(r#"fetch https://example.com/a "my page.html""#),
+            Command::FetchUrl { url: s("https://example.com/a"), file: Some(s("my page.html")) }
+        );
+        assert!(err("fetch a b c").contains("too many arguments"));
         assert!(err(&format!("fetch {}", "a".repeat(MAX_URL + 1))).contains("URL is too long"));
         assert_eq!(ok("lookup localhost"), Command::Lookup(s("localhost")));
         assert!(err("lookup").contains("NAME is missing"));
@@ -1185,7 +1203,7 @@ mod tests {
         for (other, line, command) in [
             ("?", "?", Command::Help),
             ("ver", "ver", Command::About),
-            ("neofetch", "neofetch", Command::Fetch(None)),
+            ("neofetch", "neofetch", Command::Fetch),
             ("cls", "cls", Command::Clear),
             ("time", "time", Command::Date(None)),
             ("dir", "dir", Command::Ls { all: false, path: None }),

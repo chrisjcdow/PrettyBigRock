@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 17 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
+Updated 22 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
 done (126 host tests, the `testnet.py` cross-check, fuzzed). Kernel 1.7 (the wall clock, and
 `handle_info` naming originals). **`services/net` runs**: it finds cards through the device
 manager (a thread per card wakes the one main thread), gets addresses by DHCP and SLAAC, keeps
@@ -15,8 +15,8 @@ checks a `local` grant's refusals, and takes a grant back. Manifests and rules h
 `network local|internet`, `network listen PORT` (`allow APP network ...`, `deny APP network`,
 `allow APP listen PORT`); the sandbox manager gives a granted app `pbr.network` at role 1006;
 the shell has `network internet`. The EFI system partition grew to 128 MiB (note 0004).
-The shell has `net`, `ping HOST [COUNT]`, `lookup NAME` and `fetch URL` (HTTP/1.0;
-`fetch` alone is still the summary); `pbr.sysinfo` reports the network; `grants APP` and the
+The shell has `net`, `ping HOST [COUNT]`, `lookup NAME` and `fetch URL [FILE]`
+(HTTP/1.1, `https://` too, redirects followed; `fetch` alone is still the summary); `pbr.sysinfo` reports the network; `grants APP` and the
 permissions viewer show an app's network and its open sockets, and `revoke APP network` takes
 it back. The users service keeps the stable-address secret in `System/network/secret`. The
 shell self-test types the network commands into the sandboxed shell, over loopback.
@@ -36,8 +36,11 @@ building, names, Mozilla's 113 roots by `cargo xtask roots`); `lib/tls`, a TLS 1
 works with OpenSSL's server in every suite and group, the post-quantum hybrid included;
 `fetch https://` in the shell; and HTTPS in the self-test through PrettyBigRock's own stack.
 **Waiting on Chris**: the licence of `lib/crypto`, `lib/x509` and `lib/tls` (GPL now, MPL-2.0
-would suit app-facing libraries; note 0039's open questions). Next: `lib/http`, the AES
-instructions, the timing tests, Wycheproof, then the review that tries to break it.
+would suit app-facing libraries; note 0039's open questions), and Roxy visit 2. Done since:
+Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instructions are used on x86-64
+(note 0039, Changes). **Next**: the kernel telling ARM64 programs which instructions they have,
+and AES with them; the value barrier and the timing tests; NTS; then the review that tries to
+break it all (stage 8b).
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY

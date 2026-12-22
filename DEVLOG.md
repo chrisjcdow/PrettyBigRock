@@ -2181,3 +2181,17 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   TLS through PrettyBigRock's own stack.
 - Open for Chris: the licence of `lib/crypto`, `lib/x509` and `lib/tls` (GPL now; MPL-2.0 would
   let any app use TLS through `lib/socket`).
+
+22 December: HTTP finished for `fetch`, and a fuzzer for it.
+- Wycheproof's vectors (18 December) found Ed25519 accepting small-order keys; refused now.
+- `lib/http` (HTTP/1.1, every body framing, redirects) replaced the shell's own HTTP/1.0 code.
+- Its fuzz target found, within seconds, that a URL's host could hold line breaks, which would
+  be written into the request, and then that a chunk line's limit depended on how the line
+  arrived. Reading the code around them found interim answers taken for the real one,
+  `/login?next=https://...` redirects refused, relative redirects going to the wrong folder,
+  and escape codes let through to the terminal. All fixed; 2.5 million runs since, none failing.
+- `fetch URL FILE` saves through a draft (`pbr_files::File::rewrite`). The shell self-test
+  fetches the test network's 1 MiB page through a redirect, and `check_shell_after.py` compares
+  the file on the disk with what was served.
+- AES and GHASH with x86-64's own instructions: 993 MB/s against the software's 7. The two are
+  compared on every vector, every pair of bits in GF(2^128), and messages of every length to 300.

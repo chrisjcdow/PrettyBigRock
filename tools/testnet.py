@@ -179,6 +179,7 @@ PAGES = {
     b"/10mb": (b"text/plain", None),
 }
 PAGE_SIZES = {b"/1mb": 1 << 20, b"/10mb": 10 << 20}
+REDIRECTS = {b"/moved": b"/1mb"}  # answered with 302 and this Location
 
 
 # ------------------------------------------------------------------------------------------
@@ -711,6 +712,10 @@ class HttpApp:
         if method not in (b"GET", b"HEAD"):
             return self.respond(b"405 Method Not Allowed", body=b"GET or HEAD only\n",
                                 extra=b"Allow: GET, HEAD\r\n")
+        if path in REDIRECTS:
+            log("%s: %s %s: 302" % (self.conn.name, method.decode(), path.decode()))
+            return self.respond(b"302 Found", body=b"Moved\n", head=method == b"HEAD",
+                                extra=b"Location: " + REDIRECTS[path] + b"\r\n")
         page = PAGES.get(path)
         if page is None:
             log("%s: %s %s: 404" % (self.conn.name, method.decode(), path.decode("latin-1")))

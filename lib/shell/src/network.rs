@@ -304,6 +304,11 @@ pub fn fetched(head: &pbr_http::Head, body: &[u8], total: u64, ns: u64) -> Strin
     out
 }
 
+/// What `fetch URL FILE` prints once the page is in the file `path`.
+pub fn saved(path: &str, total: u64, ns: u64) -> String {
+    format!("Saved {} in {path}, in {}.\n", crate::format::size(total), rate(total, ns))
+}
+
 /// How long `ns` was, and how fast `bytes` came in it.
 fn rate(bytes: u64, ns: u64) -> String {
     let ms = ns / 1_000_000;
@@ -487,5 +492,9 @@ mod tests {
         );
         let big = fetched(&head, &[], 10 * 1024 * 1024, 2_500_000_000);
         assert!(big.ends_with("10 MB of body in 2.5 s (4 MB/s)\n"), "{big}");
+        assert_eq!(
+            saved("/Home/page.html", 5, 2_000_000),
+            "Saved 5 bytes in /Home/page.html, in 2 ms (2.4 KB/s).\n"
+        );
     }
 }

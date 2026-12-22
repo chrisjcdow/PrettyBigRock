@@ -145,6 +145,14 @@ impl<F: Fs> FileShell<F> {
         go().map_err(|r| Failure::new(path, r))
     }
 
+    /// The absolute path of `path`, if a file may be written there as far as the tree's shape
+    /// tells: for a command that writes the file itself (`fetch URL FILE`).
+    pub fn to_write(&self, path: &str) -> Result<String, Failure> {
+        let abs = self.absolute(path)?;
+        self.check_spot(&abs, true).map_err(|r| Failure::new(path, r))?;
+        Ok(abs)
+    }
+
     /// `append FILE TEXT…`: adds `text` and a line end at the end of the file. Makes the file
     /// if needed.
     pub fn append(&self, path: &str, text: &str) -> Result<(), Failure> {
