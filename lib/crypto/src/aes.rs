@@ -20,10 +20,35 @@
 //!   ("SWAR": SIMD within a register).
 //! - **GHASH** multiplies in GF(2^128) one bit at a time, each step's choice made with a mask.
 //!
-//! That is slower than tables or the processor's own AES instructions (which come later, as
-//! separate paths), so TLS offers ChaCha20-Poly1305 first where they are missing.
+//! That is slower than tables, and far slower than the processor's own AES instructions, which
+//! are used instead where it has them (`aes_x86.rs`; [`fast`] says). Where it hasn't, TLS offers
+//! ChaCha20-Poly1305 first.
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use crate::aes_x86 as hardware;
 use crate::wipe::wipe;
+
+/// What stands in for the instructions on a processor (or in a kernel) that can't use them.
+/// [`available`](hardware::available) answers `false`, so the rest is never called.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+mod hardware {
+    pub(crate) const TOGETHER: usize = 1;
+
+    pub(crate) fn available() -> bool {
+        false
+    }
+
+    pub(crate) unsafe fn encrypt<const N: usize>(_: &[u128], _: &mut [u128; N]) {}
+
+    pub(crate) unsafe fn carryless(_: u128, _: u128) -> (u128, u128) {
+        (0, 0)
+    }
+}
+
+/// Whether AES here uses the processor's own instructions.
+pub fn fast() -> bool {
+    hardware::available()
+}
 
 /// Each byte of a u128 with only its low bit set.
 const LOW_BITS: u128 = 0x0101_0101_0101_0101_0101_0101_0101_0101;
@@ -102,21 +127,38 @@ fn mix_columns(x: u128) -> u128 {
 pub struct Aes {
     round_keys: [u128; 15],
     rounds: usize,
+    /// Whether to use the processor's instructions: only ever `true` if it has them.
+    fast: bool,
 }
 
 impl Drop for Aes {
     fn drop(&mut self) {
-        for k in &mut self.round_keys {
-            // SAFETY: the pointer is to a live u128 of ours; a volatile write can't be dropped
-            // by the optimiser as a store nobody reads.
-            unsafe { core::ptr::write_volatile(k, 0) };
-        }
+        wipe_blocks(&mut self.round_keys);
+    }
+}
+
+/// Overwrites secret blocks with zeros.
+fn wipe_blocks(blocks: &mut [u128]) {
+    for b in blocks {
+        // SAFETY: the pointer is to a live u128 of ours; a volatile write can't be dropped by
+        // the optimiser as a store nobody reads.
+        unsafe { core::ptr::write_volatile(b, 0) };
     }
 }
 
 impl Aes {
     /// The cipher with `key`: 16 bytes (AES-128) or 32 (AES-256); `None` for any other length.
     pub fn new(key: &[u8]) -> Option<Aes> {
+        Self::with(key, fast())
+    }
+
+    /// The same, always in software: so that tests can compare the two.
+    pub fn software(key: &[u8]) -> Option<Aes> {
+        Self::with(key, false)
+    }
+
+    /// (`fast` may be `true` only if [`fast`] answered so.)
+    fn with(key: &[u8], fast: bool) -> Option<Aes> {
         let nk = match key.len() {
             16 => 4,
             32 => 8,
@@ -147,26 +189,74 @@ impl Aes {
         }
         // (The key schedule's own words are wiped too.)
         for x in &mut w {
-            // SAFETY: as in `drop`.
+            // SAFETY: as in `wipe_blocks`.
             unsafe { core::ptr::write_volatile(x, 0) };
         }
-        Some(Aes { round_keys, rounds })
+        Some(Aes { round_keys, rounds, fast })
     }
 
     /// Encrypts one 16-byte block.
     pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
-        let mut s = u128::from_le_bytes(*block) ^ self.round_keys[0];
-        for r in 1..self.rounds {
-            s = mix_columns(shift_rows(sub_bytes(s))) ^ self.round_keys[r];
+        let mut b = [u128::from_le_bytes(*block)];
+        self.encrypt_blocks(&mut b);
+        b[0].to_le_bytes()
+    }
+
+    /// Encrypts blocks, each a number whose lowest byte is the block's first.
+    fn encrypt_blocks(&self, blocks: &mut [u128]) {
+        let keys = &self.round_keys[..=self.rounds];
+        if self.fast {
+            // As many whole groups as there are, as arrays of that size, then what is left.
+            let (groups, rest) = blocks.as_chunks_mut::<{ hardware::TOGETHER }>();
+            for group in groups {
+                // SAFETY: `fast` is set only when the processor has the instructions.
+                unsafe { hardware::encrypt(keys, group) };
+            }
+            for block in rest {
+                // SAFETY: as above.
+                unsafe { hardware::encrypt(keys, core::array::from_mut(block)) };
+            }
+            return;
         }
-        s = shift_rows(sub_bytes(s)) ^ self.round_keys[self.rounds];
-        s.to_le_bytes()
+        for block in blocks {
+            let mut s = *block ^ keys[0];
+            for key in &keys[1..self.rounds] {
+                s = mix_columns(shift_rows(sub_bytes(s))) ^ key;
+            }
+            *block = shift_rows(sub_bytes(s)) ^ keys[self.rounds];
+        }
+    }
+
+    /// XORs `data` with the keystream: the encryption of `counter`, then of what `next` makes
+    /// of it, and so on.
+    fn xor_keystream(&self, mut counter: u128, next: impl Fn(u128) -> u128, data: &mut [u8]) {
+        for chunk in data.chunks_mut(16 * hardware::TOGETHER) {
+            let mut keystream = [0u128; hardware::TOGETHER];
+            let keystream = &mut keystream[..chunk.len().div_ceil(16)];
+            for k in keystream.iter_mut() {
+                // (Counters count as big-endian numbers.)
+                *k = u128::from_le_bytes(counter.to_be_bytes());
+                counter = next(counter);
+            }
+            self.encrypt_blocks(keystream);
+            for (piece, k) in chunk.chunks_mut(16).zip(keystream.iter()) {
+                match <&mut [u8; 16]>::try_from(&mut *piece) {
+                    Ok(block) => *block = (u128::from_le_bytes(*block) ^ *k).to_le_bytes(),
+                    Err(_) => {
+                        for (d, k) in piece.iter_mut().zip(k.to_le_bytes()) {
+                            *d ^= k;
+                        }
+                    }
+                }
+            }
+            wipe_blocks(keystream);
+        }
     }
 }
 
 /// GF(2^128) as GCM defines it (SP 800-38D, 6.3): bits in the reflected order, the polynomial
 /// x^128 + x^7 + x^2 + x + 1. `x` and `y` are blocks read as big-endian numbers.
-fn gf128_mul(x: u128, y: u128) -> u128 {
+pub(crate) fn gf128_mul(x: u128, y: u128) -> u128 {
     const R: u128 = 0xe1 << 120;
     let mut z = 0u128;
     let mut v = y;
@@ -180,19 +270,47 @@ fn gf128_mul(x: u128, y: u128) -> u128 {
     z
 }
 
+/// The same product with the processor's carry-less multiplication.
+///
+/// # Safety
+///
+/// `hardware::available` must have answered `true`.
+pub(crate) unsafe fn gf128_mul_fast(x: u128, y: u128) -> u128 {
+    // SAFETY: the caller's promise.
+    let (high, low) = unsafe { hardware::carryless(x, y) };
+    // GCM's numbers have their bits reflected: the top bit is the coefficient of x^0. The
+    // product of two reflected numbers comes out one place too low, so it moves up by one.
+    let (high, low) = ((high << 1) | (low >> 127), low << 1);
+    // Now `high` holds the coefficients of x^0 to x^127, and `low` those of x^128 on, which
+    // must be brought down: x^128 is x^7 + x^2 + x + 1, and multiplying by x^n is a shift
+    // *right* by n here. What those shifts push out is x^128 and up again, so it is added to
+    // `low` first (it is at most 7 bits long, so once is enough).
+    let low = low ^ (low << 127) ^ (low << 126) ^ (low << 121);
+    high ^ low ^ (low >> 1) ^ (low >> 2) ^ (low >> 7)
+}
+
 /// GHASH (SP 800-38D, 6.4) over the additional data and the ciphertext, each padded to whole
 /// blocks, then their lengths in bits.
-fn ghash(h: u128, aad: &[u8], ct: &[u8]) -> u128 {
+fn ghash(h: u128, fast: bool, aad: &[u8], ct: &[u8]) -> u128 {
+    let mul = |x, y| {
+        if fast {
+            // SAFETY: `fast` comes from an [`Aes`], which sets it only when the processor has
+            // the instructions.
+            unsafe { gf128_mul_fast(x, y) }
+        } else {
+            gf128_mul(x, y)
+        }
+    };
     let mut y = 0u128;
     for part in [aad, ct] {
         for chunk in part.chunks(16) {
             let mut b = [0u8; 16];
             b[..chunk.len()].copy_from_slice(chunk);
-            y = gf128_mul(y ^ u128::from_be_bytes(b), h);
+            y = mul(y ^ u128::from_be_bytes(b), h);
         }
     }
     let lengths = (u128::from(aad.len() as u64 * 8) << 64) | u128::from(ct.len() as u64 * 8);
-    gf128_mul(y ^ lengths, h)
+    mul(y ^ lengths, h)
 }
 
 /// AES-GCM with a 12-byte nonce and a 16-byte tag, as TLS uses it.
@@ -205,27 +323,29 @@ pub struct AesGcm {
 impl AesGcm {
     /// With a 16- or 32-byte key.
     pub fn new(key: &[u8]) -> Option<AesGcm> {
-        let aes = Aes::new(key)?;
+        Aes::new(key).map(Self::with)
+    }
+
+    /// The same, always in software: so that tests can compare the two.
+    pub fn software(key: &[u8]) -> Option<AesGcm> {
+        Aes::software(key).map(Self::with)
+    }
+
+    fn with(aes: Aes) -> AesGcm {
         let h = u128::from_be_bytes(aes.encrypt_block(&[0; 16]));
-        Some(AesGcm { aes, h })
+        AesGcm { aes, h }
     }
 
     /// XORs `data` with the keystream from counter block `j0` + 1 on.
     fn ctr(&self, j0: &[u8; 16], data: &mut [u8]) {
-        let mut counter = *j0;
-        for chunk in data.chunks_mut(16) {
-            let c = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
-            counter[12..].copy_from_slice(&c.wrapping_add(1).to_be_bytes());
-            let mut ks = self.aes.encrypt_block(&counter);
-            for (d, k) in chunk.iter_mut().zip(&ks) {
-                *d ^= k;
-            }
-            wipe(&mut ks);
-        }
+        // Only the last 32 bits count, and wrap round (SP 800-38D, 6.2).
+        const COUNT: u128 = 0xffff_ffff;
+        let next = |c: u128| (c & !COUNT) | (c.wrapping_add(1) & COUNT);
+        self.aes.xor_keystream(next(u128::from_be_bytes(*j0)), next, data);
     }
 
     fn tag(&self, j0: &[u8; 16], aad: &[u8], ct: &[u8]) -> [u8; 16] {
-        let s = ghash(self.h, aad, ct);
+        let s = ghash(self.h, self.aes.fast, aad, ct);
         (u128::from_be_bytes(self.aes.encrypt_block(j0)) ^ s).to_be_bytes()
     }
 
@@ -311,6 +431,14 @@ impl AesSiv {
         Some(AesSiv { mac: Aes::new(&key[..16])?, ctr: Aes::new(&key[16..])? })
     }
 
+    /// The same, always in software: so that tests can compare the two.
+    pub fn software(key: &[u8]) -> Option<AesSiv> {
+        if key.len() != 32 {
+            return None;
+        }
+        Some(AesSiv { mac: Aes::software(&key[..16])?, ctr: Aes::software(&key[16..])? })
+    }
+
     /// S2V (RFC 5297, 2.4) over the associated data, in order, then the plaintext.
     fn s2v(&self, ad: &[&[u8]], plaintext: &[u8]) -> u128 {
         let mut d = cmac(&self.mac, &[0; 16]);
@@ -340,15 +468,8 @@ impl AesSiv {
     /// Counter mode from the synthetic IV `v`, with its bits 63 and 31 (from the right) cleared
     /// (RFC 5297, 2.5), counting as a 128-bit big-endian number.
     fn ctr(&self, v: u128, data: &mut [u8]) {
-        let mut q = v & !(1u128 << 63) & !(1u128 << 31);
-        for chunk in data.chunks_mut(16) {
-            let mut ks = self.ctr.encrypt_block(&q.to_be_bytes());
-            for (d, k) in chunk.iter_mut().zip(&ks) {
-                *d ^= k;
-            }
-            wipe(&mut ks);
-            q = q.wrapping_add(1);
-        }
+        let q = v & !(1u128 << 63) & !(1u128 << 31);
+        self.ctr.xor_keystream(q, |c| c.wrapping_add(1), data);
     }
 
     /// Encrypts `data` in place and answers the synthetic IV (the 16-byte tag), over `ad` (each
@@ -375,6 +496,6 @@ impl AesSiv {
 
 #[cfg(test)]
 pub(crate) mod internals {
-    //! For the tests: the S-box, checked against FIPS 197's table.
-    pub(crate) use super::sub_bytes;
+    //! For the tests: the S-box, checked against FIPS 197's table, and both multiplications.
+    pub(crate) use super::{gf128_mul, gf128_mul_fast, sub_bytes};
 }

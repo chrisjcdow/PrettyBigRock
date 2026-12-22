@@ -62,9 +62,9 @@ impl TlsStream {
     pub fn config(roots: alloc::vec::Vec<pbr_x509::path::TrustAnchor<'static>>) -> Config {
         Config {
             verifier: Box::new(WebPki { roots, now: time::wall_seconds() as i64, built: built() }),
-            // No AES instructions are used yet (note 0039, decision 3, is still to come), so
-            // ChaCha20-Poly1305, fast in software, is offered first.
-            aes_first: false,
+            // With the processor's AES instructions, AES-GCM is the fastest; without them,
+            // ChaCha20-Poly1305 is, by far (note 0039, decision 3).
+            aes_first: pbr_crypto::aes::fast(),
             alpn: Some(b"http/1.1"),
             random: Box::new(granite::random::fill),
         }

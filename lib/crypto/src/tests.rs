@@ -1301,15 +1301,59 @@ fn aes_fips197_vectors() {
     let pt: [u8; 16] = unhex("00112233445566778899aabbccddeeff").try_into().unwrap();
     let k128 = unhex("000102030405060708090a0b0c0d0e0f");
     let k256 = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-    assert_eq!(
-        hex(&Aes::new(&k128).unwrap().encrypt_block(&pt)),
-        "69c4e0d86a7b0430d8cdb78070b4c55a"
-    );
-    assert_eq!(
-        hex(&Aes::new(&k256).unwrap().encrypt_block(&pt)),
-        "8ea2b7ca516745bfeafc49904b496089"
-    );
+    for new in [Aes::new, Aes::software] {
+        assert_eq!(
+            hex(&new(&k128).unwrap().encrypt_block(&pt)),
+            "69c4e0d86a7b0430d8cdb78070b4c55a"
+        );
+        assert_eq!(
+            hex(&new(&k256).unwrap().encrypt_block(&pt)),
+            "8ea2b7ca516745bfeafc49904b496089"
+        );
+    }
     assert!(Aes::new(&[0; 24]).is_none(), "AES-192 isn't offered");
+}
+
+#[test]
+fn aes_instructions_and_software_agree() {
+    if !crate::aes::fast() {
+        std::eprintln!("skipped: this processor has no AES instructions we use");
+        return;
+    }
+    let mut rng = Rng(0x0fa5_7ae5);
+    let block = |rng: &mut Rng| u128::from_le_bytes(rng.bytes(16).try_into().unwrap());
+    // GF(2^128)'s product: single bits (every pair of places), then random numbers.
+    let mul = |x, y| {
+        // SAFETY: `fast` said the processor has the instruction.
+        let fast = unsafe { crate::aes::internals::gf128_mul_fast(x, y) };
+        assert_eq!(fast, crate::aes::internals::gf128_mul(x, y), "{x:#x} times {y:#x}");
+    };
+    for i in 0..128 {
+        for j in 0..128 {
+            mul(1 << i, 1 << j);
+        }
+    }
+    mul(u128::MAX, u128::MAX);
+    for _ in 0..2_000 {
+        mul(block(&mut rng), block(&mut rng));
+    }
+    // Whole messages of every length up to a few groups of blocks, in both modes.
+    for len in 0..300 {
+        let key = rng.bytes(if len % 2 == 0 { 16 } else { 32 });
+        let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
+        let aad = rng.bytes(len % 37);
+        let plain = rng.bytes(len);
+        let (fast, soft) = (AesGcm::new(&key).unwrap(), AesGcm::software(&key).unwrap());
+        let (mut a, mut b) = (plain.clone(), plain.clone());
+        let (tag_a, tag_b) = (fast.seal(&nonce, &aad, &mut a), soft.seal(&nonce, &aad, &mut b));
+        assert_eq!((&a, tag_a), (&b, tag_b), "GCM, {len} bytes");
+        assert!(fast.open(&nonce, &aad, &mut b, &tag_b) && b == plain);
+        let key = rng.bytes(32);
+        let (fast, soft) = (AesSiv::new(&key).unwrap(), AesSiv::software(&key).unwrap());
+        let (mut a, mut b) = (plain.clone(), plain.clone());
+        assert_eq!(fast.seal(&[&aad], &mut a), soft.seal(&[&aad], &mut b));
+        assert_eq!(a, b, "SIV, {len} bytes");
+    }
 }
 
 #[test]
@@ -1339,8 +1383,10 @@ fn aes_gcm_against_python() {
         return;
     };
     let out = String::from_utf8(out).unwrap();
-    for ((key, nonce, aad, pt), want) in cases.iter().zip(out.lines()) {
-        let gcm = AesGcm::new(key).unwrap();
+    let both = [AesGcm::new, AesGcm::software];
+    let answers = cases.iter().zip(out.lines()).flat_map(|c| both.map(|new| (c, new)));
+    for (((key, nonce, aad, pt), want), new) in answers {
+        let gcm = new(key).unwrap();
         let nonce: [u8; 12] = nonce.clone().try_into().unwrap();
         let mut data = pt.clone();
         let tag = gcm.seal(&nonce, aad, &mut data);
@@ -1391,8 +1437,9 @@ const RFC5297: &[(&str, &[&str], &str, &str)] = &[
 
 #[test]
 fn aes_siv_rfc5297_vectors() {
-    for (key, ad, pt, want) in RFC5297 {
-        let siv = AesSiv::new(&unhex(key)).unwrap();
+    let both = [AesSiv::new, AesSiv::software];
+    for ((key, ad, pt, want), new) in RFC5297.iter().flat_map(|c| both.map(|new| (c, new))) {
+        let siv = new(&unhex(key)).unwrap();
         let ad: Vec<Vec<u8>> = ad.iter().map(|a| unhex(a)).collect();
         let ad: Vec<&[u8]> = ad.iter().map(|a| a.as_slice()).collect();
         let mut data = unhex(pt);

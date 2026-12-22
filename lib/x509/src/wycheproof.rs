@@ -108,19 +108,22 @@ fn aes_gcm() {
         if !matches!(c.f[0].as_str(), "128" | "256") || c.f[1] != "96" || c.f[2] != "128" {
             return false;
         }
-        let gcm = AesGcm::new(&c.hex(3)).unwrap();
         let nonce: [u8; 12] = c.hex(4).try_into().unwrap();
         let (aad, msg, ct, tag) = (c.hex(5), c.hex(6), c.hex(7), c.hex(8));
         let tag: [u8; 16] = tag.try_into().unwrap();
-        let mut data = ct.clone();
-        let opened = gcm.open(&nonce, &aad, &mut data, &tag);
-        if c.valid() {
-            let mut sealed = msg.clone();
-            assert_eq!(gcm.seal(&nonce, &aad, &mut sealed), tag, "case {}", c.id);
-            assert_eq!(sealed, ct, "case {}", c.id);
-            assert!(opened && data == msg, "case {}", c.id);
-        } else if c.invalid() {
-            assert!(!opened, "case {}: a forgery opened", c.id);
+        // The processor's instructions (if it has them), then the software.
+        for new in [AesGcm::new, AesGcm::software] {
+            let gcm = new(&c.hex(3)).unwrap();
+            let mut data = ct.clone();
+            let opened = gcm.open(&nonce, &aad, &mut data, &tag);
+            if c.valid() {
+                let mut sealed = msg.clone();
+                assert_eq!(gcm.seal(&nonce, &aad, &mut sealed), tag, "case {}", c.id);
+                assert_eq!(sealed, ct, "case {}", c.id);
+                assert!(opened && data == msg, "case {}", c.id);
+            } else if c.invalid() {
+                assert!(!opened, "case {}: a forgery opened", c.id);
+            }
         }
         true
     });
@@ -156,22 +159,24 @@ fn aes_siv() {
         if c.f[0] != "256" {
             return false;
         }
-        let siv = AesSiv::new(&c.hex(1)).unwrap();
         let (aad, msg, ct) = (c.hex(2), c.hex(3), c.hex(4));
-        if c.valid() {
-            let mut data = msg.clone();
-            let iv = siv.seal(&[&aad], &mut data);
-            let mut whole = iv.to_vec();
-            whole.extend(&data);
-            assert_eq!(whole, ct, "case {}", c.id);
-        }
-        if ct.len() >= 16 {
-            let iv: [u8; 16] = ct[..16].try_into().unwrap();
-            let mut data = ct[16..].to_vec();
-            let opened = siv.open(&[&aad], &mut data, &iv);
-            assert_eq!(opened, !c.invalid(), "case {}", c.id);
-        } else {
-            assert!(c.invalid(), "case {}", c.id);
+        for new in [AesSiv::new, AesSiv::software] {
+            let siv = new(&c.hex(1)).unwrap();
+            if c.valid() {
+                let mut data = msg.clone();
+                let iv = siv.seal(&[&aad], &mut data);
+                let mut whole = iv.to_vec();
+                whole.extend(&data);
+                assert_eq!(whole, ct, "case {}", c.id);
+            }
+            if ct.len() >= 16 {
+                let iv: [u8; 16] = ct[..16].try_into().unwrap();
+                let mut data = ct[16..].to_vec();
+                let opened = siv.open(&[&aad], &mut data, &iv);
+                assert_eq!(opened, !c.invalid(), "case {}", c.id);
+            } else {
+                assert!(c.invalid(), "case {}", c.id);
+            }
         }
         true
     });
