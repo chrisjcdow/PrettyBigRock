@@ -89,12 +89,14 @@ pub fn put_u24(out: &mut Vec<u8>, v: usize) {
     out.extend_from_slice(&(v as u32).to_be_bytes()[1..]);
 }
 
-/// Appends whatever `f` writes, after its length in `width` bytes (1, 2 or 3).
+/// Appends whatever `f` writes, after its length in `width` bytes (1, 2 or 3). Panics
+/// if the length doesn't fit: everything we send is of our own making, or bounded when it came.
 pub fn with_length(out: &mut Vec<u8>, width: usize, f: impl FnOnce(&mut Vec<u8>)) {
     let at = out.len();
     out.extend(core::iter::repeat_n(0, width));
     f(out);
     let n = out.len() - at - width;
+    assert!(n < 1 << (8 * width), "too long for its length to be written");
     let be = (n as u32).to_be_bytes();
     out[at..at + width].copy_from_slice(&be[4 - width..]);
 }

@@ -259,8 +259,15 @@ server, written separately in Python, in the boot tests; and the fuzzers.
 
 - 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
   part each. What it found, and what changed (the kernel's generator is in note 0036):
-  - Hash states, HMACs and GCM's hash key wipe themselves when dropped, as section 1 promised of
-    every key. Copies the compiler makes on the stack can't all be prevented in Rust.
+  - **Secrets left in memory.** Hash states, HMACs and GCM's hash key wipe themselves when
+    dropped, as section 1 promised of every key. Keys and shared secrets are `wipe::Secret`s,
+    kept on the heap, because moving a value in Rust leaves its old bytes behind. Tests search
+    the stack and freed memory after signing, key agreement, ML-KEM, SLH-DSA and a handshake
+    (`residue.rs`, `leftovers.rs`, `secrets.rs`). They can't cover every compiler and register.
+  - **P-256's private keys were compared with the curve's order by a loop that stopped early**;
+    now the time says nothing.
+  - **Ed25519's rule**, written down: canonical encodings, no points of small order, and the
+    equation without RFC 8032's factor of 8.
   - **Certificates.** A version 1 certificate no longer counts as a CA, which had let anyone with
     an old server certificate issue for any site. RSA exponents are at most 32 bits, a signature
     is checked once however often a search comes back to it, and comparing names with constraints
@@ -271,6 +278,14 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     path length count, and TUBITAK's root is held to `.tr`, as Mozilla does in its code rather
     than in `certdata.txt` (`IMPOSED` in `xtask/src/roots.rs`, to compare at each refresh). An
     extra certificate that can't be read no longer spoils a good chain.
+  - **TLS.** Nobody could be accepted as a server, or read anything. But a cut connection
+    looked like a proper end: `TlsStream` now says `Truncated` unless the server said it was
+    done, so half a page is never taken for a whole one. "Closing" before the handshake is done
+    is a failure (it could be forged, in the clear). Time limits hold against a server that sends
+    records with nothing in them, of which 32 in a row are too many. A failed connection
+    forgets its keys, and an error stays the answer. Asked for new keys many times, we answer
+    once, before our next data. A cookie is at most 4 KiB. Smaller strictnesses are in
+    `lib/tls/tests/malicious_server.rs`, whose server can send anything at all.
   - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would

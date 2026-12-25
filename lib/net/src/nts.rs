@@ -298,11 +298,8 @@ impl Nts {
         };
         let draw = |to_us| t.client.export(wire::EXPORT_LABEL, &wire::export_context(to_us), 32);
         let keys = match (draw(false), draw(true)) {
-            (Some(mut ours), Some(mut theirs)) => {
-                let keys = Association::new(&ours, &theirs, agreement.cookies.clone());
-                pbr_crypto::wipe::wipe(&mut ours);
-                pbr_crypto::wipe::wipe(&mut theirs);
-                keys
+            (Some(ours), Some(theirs)) => {
+                Association::new(&ours, &theirs, agreement.cookies.clone())
             }
             _ => None,
         };

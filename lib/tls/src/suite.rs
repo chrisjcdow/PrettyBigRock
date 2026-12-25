@@ -63,14 +63,15 @@ pub enum Aead {
     /// AES-GCM (128 or 256), boxed: its round keys are much larger than ChaCha20's key.
     Aes(alloc::boxed::Box<AesGcm>),
     /// ChaCha20-Poly1305 (its key, wiped when dropped).
-    ChaCha([u8; 32]),
+    ChaCha(ChaChaKey),
 }
 
-impl Drop for Aead {
+/// ChaCha20-Poly1305's key, on the heap so that moving it leaves no copy (see `wipe::Secret`).
+pub struct ChaChaKey(alloc::boxed::Box<[u8; 32]>);
+
+impl Drop for ChaChaKey {
     fn drop(&mut self) {
-        if let Aead::ChaCha(k) = self {
-            pbr_crypto::wipe::wipe(k);
-        }
+        pbr_crypto::wipe::wipe(&mut *self.0);
     }
 }
 
@@ -82,8 +83,8 @@ impl Aead {
         }
         Some(match suite {
             Suite::ChaCha20Poly1305Sha256 => {
-                let mut k = [0u8; 32];
-                k.copy_from_slice(key);
+                let mut k = ChaChaKey(alloc::boxed::Box::new([0; 32]));
+                k.0.copy_from_slice(key);
                 Aead::ChaCha(k)
             }
             _ => Aead::Aes(alloc::boxed::Box::new(AesGcm::new(key)?)),
@@ -94,7 +95,7 @@ impl Aead {
     pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
         match self {
             Aead::Aes(a) => a.seal(nonce, aad, data),
-            Aead::ChaCha(k) => poly1305::seal(k, nonce, aad, data),
+            Aead::ChaCha(k) => poly1305::seal(&k.0, nonce, aad, data),
         }
     }
 
@@ -103,7 +104,7 @@ impl Aead {
     pub fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
         match self {
             Aead::Aes(a) => a.open(nonce, aad, data, tag),
-            Aead::ChaCha(k) => poly1305::open(k, nonce, aad, data, tag),
+            Aead::ChaCha(k) => poly1305::open(&k.0, nonce, aad, data, tag),
         }
     }
 }

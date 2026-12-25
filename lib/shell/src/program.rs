@@ -185,6 +185,10 @@ fn tls_reason(e: StreamError) -> Reason {
         |why: &str| Reason::Text(format!("the site's certificate isn't trusted: {why}"));
     match e {
         StreamError::Socket(e) => connection_reason(e),
+        StreamError::Truncated => Reason::text(
+            "the connection was cut before the site said it was done, so what came may not be \
+             the whole page",
+        ),
         StreamError::Tls(Tls::ClockNotSet) => Reason::text(
             "this computer's clock isn't set yet, so the site's certificate can't be checked \
              (it is set from the network a few seconds after starting)",

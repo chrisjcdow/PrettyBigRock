@@ -86,8 +86,9 @@ fn rfc8448s_key_exchange() {
     let at =
         sh.windows(8).position(|w| w == [0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20]).unwrap();
     let server: [u8; 32] = sh[at + 8..at + 40].try_into().unwrap();
-    let client =
-        pbr_crypto::x25519::SecretKey::from_bytes(unhex(CLIENT_X25519_PRIVATE).try_into().unwrap());
+    let client = pbr_crypto::x25519::SecretKey::from_bytes(
+        &unhex(CLIENT_X25519_PRIVATE).try_into().unwrap(),
+    );
     assert_eq!(hex(&client.agree(&server).unwrap()), SHARED_SECRET);
 }
 
@@ -109,7 +110,7 @@ fn rfc8448s_encrypted_flight_decrypts() {
     let mut bent = record[5..].to_vec();
     bent[40] ^= 1;
     let mut q = Protection::new(S, &unhex(SERVER_HS_KEY), &unhex(SERVER_HS_IV)).unwrap();
-    assert!(q.open(&header, &mut bent).is_none());
+    assert!(q.open(&header, &mut bent).is_err());
 }
 
 // ---- the client against OpenSSL's server ------------------------------------------------------

@@ -33,7 +33,7 @@ use pbr_crypto::ecc::{p256, p384};
 use pbr_crypto::ml_kem;
 use pbr_crypto::rsa;
 use pbr_crypto::sha2::{Sha256, Sha384};
-use pbr_crypto::wipe::wipe;
+use pbr_crypto::wipe::{Secret, wipe};
 use pbr_crypto::x25519;
 use pbr_x509::cert::{Certificate, PublicKey};
 use pbr_x509::path::{self, ServerName};
@@ -66,6 +66,8 @@ pub mod alert {
     pub const DECRYPT_ERROR: u8 = 51;
     /// A version we don't do (anything before TLS 1.3).
     pub const PROTOCOL_VERSION: u8 = 70;
+    /// The other side's person gave up (a close_notify usually follows).
+    pub const USER_CANCELED: u8 = 90;
     /// Something went wrong on our side.
     pub const INTERNAL_ERROR: u8 = 80;
     /// A required extension was missing.
@@ -198,6 +200,13 @@ const HRR_RANDOM: [u8; 32] = [
 const MAX_HANDSHAKE: usize = 160 * 1024;
 /// Records sent under one key before a key update is asked for (note 0039, section 4).
 const KEY_UPDATE_AFTER: u64 = 1 << 24;
+/// The most records in a row that bring the application nothing (tickets, key updates, empty
+/// ones, ChangeCipherSpecs). Each costs the server little and us some work, so a stranger could
+/// keep us busy with them for ever; no honest server sends so many.
+const MAX_EMPTY_RECORDS: u32 = 32;
+/// The longest cookie a HelloRetryRequest may give us to send back. (RFC 8446 has no limit but
+/// 64 KiB; this keeps our second ClientHello within one record.)
+const MAX_COOKIE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -208,15 +217,6 @@ enum State {
     Finished,
     Connected,
     Closed,
-}
-
-/// A secret, wiped from memory when dropped.
-struct Secret(Vec<u8>);
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        wipe(&mut self.0);
-    }
 }
 
 /// One TLS 1.3 connection, from the client's side.
@@ -232,12 +232,16 @@ pub struct Client {
     x25519: Option<x25519::SecretKey>,
     mlkem: Option<ml_kem::DecapsulationKey>,
     p256: Option<p256::SecretKey>,
-    /// Groups we sent a key share for.
-    shared_groups: Vec<u16>,
+    /// The key shares we sent (public values), by group.
+    shares: Vec<(u16, Vec<u8>)>,
     /// The suite a HelloRetryRequest chose (the ServerHello must choose it too).
     retried: Option<Suite>,
     ccs_sent: bool,
-    certificate_requested: Option<Vec<u8>>,
+    certificate_requested: bool,
+    /// The server asked for new keys from us too: a KeyUpdate goes before our next data.
+    update_owed: bool,
+    /// Records in a row that brought the application nothing.
+    empty_records: u32,
     leaf: Vec<u8>,
     alpn: Option<Vec<u8>>,
     /// The most data the server lets us put in a record.
@@ -277,15 +281,14 @@ impl Client {
         (config.random)(&mut random);
         (config.random)(&mut session_id);
         (config.random)(&mut seeds);
-        let mut x = [0u8; 32];
-        x.copy_from_slice(&seeds[..32]);
-        let (d, z): ([u8; 32], [u8; 32]) = (
-            seeds[32..64].try_into().unwrap_or([0; 32]),
-            seeds[64..].try_into().unwrap_or([0; 32]),
-        );
-        let (ek, dk) = ml_kem::keygen(ml_kem::ML_KEM_768, &d, &z);
+        // (Each part looked at where it is, not copied: one place to wipe.)
+        let parts = seeds.as_chunks::<32>().0;
+        let x = x25519::SecretKey::from_bytes(&parts[0]);
+        let (ek, dk) = ml_kem::keygen(ml_kem::ML_KEM_768, &parts[1], &parts[2]);
         wipe(&mut seeds);
-        let x = x25519::SecretKey::from_bytes(x);
+        let mut hybrid = ek;
+        hybrid.extend_from_slice(&x.public_key());
+        let shares = alloc::vec![(X25519MLKEM768, hybrid), (X25519, x.public_key().to_vec())];
         let mut c = Client {
             config,
             name,
@@ -294,21 +297,23 @@ impl Client {
             transcript: Vec::new(),
             random,
             session_id,
-            x25519: None,
-            mlkem: None,
+            x25519: Some(x),
+            mlkem: Some(dk),
             p256: None,
-            shared_groups: Vec::new(),
+            shares,
             retried: None,
             ccs_sent: false,
-            certificate_requested: None,
+            certificate_requested: false,
+            update_owed: false,
+            empty_records: 0,
             leaf: Vec::new(),
             alpn: None,
             record_limit: MAX_PLAINTEXT,
-            s_hs: Secret(Vec::new()),
-            c_hs: Secret(Vec::new()),
-            s_ap: Secret(Vec::new()),
-            c_ap: Secret(Vec::new()),
-            exporter: Secret(Vec::new()),
+            s_hs: Secret::zeros(0),
+            c_hs: Secret::zeros(0),
+            s_ap: Secret::zeros(0),
+            c_ap: Secret::zeros(0),
+            exporter: Secret::zeros(0),
             read: None,
             write: None,
             incoming: Vec::new(),
@@ -317,21 +322,14 @@ impl Client {
             received: Vec::new(),
             peer_closed: false,
         };
-        let mut x25519_share = x.public_key().to_vec();
-        let mut hybrid = ek;
-        hybrid.extend_from_slice(&x25519_share);
-        let shares = [(X25519MLKEM768, hybrid), (X25519, core::mem::take(&mut x25519_share))];
-        c.x25519 = Some(x);
-        c.mlkem = Some(dk);
-        c.shared_groups = shares.iter().map(|(g, _)| *g).collect();
-        let hello = c.client_hello(&shares, None);
+        let hello = c.client_hello(None);
         c.transcript.extend_from_slice(&hello);
         record::plain(content::HANDSHAKE, &hello, true, &mut c.outgoing);
         c
     }
 
-    /// The ClientHello, with these key shares and (after a HelloRetryRequest) its cookie.
-    fn client_hello(&self, shares: &[(u16, Vec<u8>)], cookie: Option<&[u8]>) -> Vec<u8> {
+    /// The ClientHello, with (after a HelloRetryRequest) its cookie.
+    fn client_hello(&self, cookie: Option<&[u8]>) -> Vec<u8> {
         let mut m = alloc::vec![msg::CLIENT_HELLO];
         with_length(&mut m, 3, |b| {
             put_u16(b, 0x0303);
@@ -381,7 +379,7 @@ impl Client {
                 }
                 extension(e, ext::KEY_SHARE, |x| {
                     with_length(x, 2, |l| {
-                        for (g, k) in shares {
+                        for (g, k) in &self.shares {
                             put_u16(l, *g);
                             with_length(l, 2, |s| s.extend_from_slice(k));
                         }
@@ -419,10 +417,14 @@ impl Client {
     }
 
     /// Takes bytes from the server. An error ends the connection; the alert for it, if one is
-    /// owed, is left in [`Client::take_outgoing`].
+    /// owed, is left in [`Client::take_outgoing`]. Whatever comes after the server's
+    /// close_notify is ignored: it isn't the server's (RFC 8446, 6.1).
     pub fn receive(&mut self, data: &[u8]) -> Result<(), Error> {
         if self.state == State::Closed {
             return Err(Error::Closed);
+        }
+        if self.peer_closed {
+            return Ok(());
         }
         self.incoming.extend_from_slice(data);
         let r = self.records();
@@ -439,9 +441,22 @@ impl Client {
             if let Some(a) = owed {
                 self.send_alert(a);
             }
-            self.state = State::Closed;
+            self.forget();
         }
         r
+    }
+
+    /// Ends the connection and forgets its keys, so that nothing more can be read, written or
+    /// drawn from it (RFC 8446, 6). What had already arrived can still be read.
+    fn forget(&mut self) {
+        self.state = State::Closed;
+        (self.read, self.write) = (None, None);
+        (self.x25519, self.mlkem, self.p256) = (None, None, None);
+        for s in
+            [&mut self.s_hs, &mut self.c_hs, &mut self.s_ap, &mut self.c_ap, &mut self.exporter]
+        {
+            *s = Secret::zeros(0);
+        }
     }
 
     /// Handles every complete record that has arrived.
@@ -465,7 +480,8 @@ impl Client {
             if let Err(e) = self.record(&header, &mut body) {
                 break Err(e);
             }
-            if self.state == State::Closed {
+            if self.peer_closed {
+                at = self.incoming.len();
                 break Ok(());
             }
         };
@@ -476,18 +492,13 @@ impl Client {
     /// One record.
     fn record(&mut self, header: &[u8; 5], body: &mut [u8]) -> Result<(), Error> {
         let kind = header[0];
-        // The compatibility ChangeCipherSpec (appendix D.4): one byte, 0x01, during the
-        // handshake; ignored.
+        // The compatibility ChangeCipherSpec (appendix D.4): one byte, 0x01, at any time during
+        // the handshake; ignored.
         if kind == content::CHANGE_CIPHER_SPEC {
-            return if body == [1]
-                && self.state != State::Connected
-                && self.state != State::ServerHello
-                || body == [1] && self.retried.is_some() && self.state == State::ServerHello
-            {
-                Ok(())
-            } else {
-                Err(Error::Protocol(alert::UNEXPECTED_MESSAGE))
-            };
+            if *body != [1] || self.state == State::Connected {
+                return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
+            }
+            return self.empty_record();
         }
         let (inner, len) = match &mut self.read {
             None => {
@@ -506,12 +517,19 @@ impl Client {
                 if kind != content::APPLICATION_DATA {
                     return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
                 }
-                p.open(header, body).ok_or(Error::Protocol(alert::BAD_RECORD_MAC))?
+                p.open(header, body).map_err(Error::Protocol)?
             }
         };
         let data = &body[..len];
+        // Nothing may come between the pieces of a handshake message (section 5.1).
+        if inner != content::HANDSHAKE && !self.handshake.is_empty() {
+            return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
+        }
         match inner {
             content::HANDSHAKE => {
+                if self.state == State::Connected {
+                    self.empty_record()?;
+                }
                 if data.is_empty() {
                     return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
                 }
@@ -519,7 +537,11 @@ impl Client {
                 self.messages()
             }
             content::ALERT => self.alert(data),
-            content::APPLICATION_DATA if self.state == State::Connected && !self.peer_closed => {
+            content::APPLICATION_DATA if self.state == State::Connected => {
+                if data.is_empty() {
+                    return self.empty_record();
+                }
+                self.empty_records = 0;
                 self.received.extend_from_slice(data);
                 Ok(())
             }
@@ -527,16 +549,33 @@ impl Client {
         }
     }
 
-    /// An alert from the server.
+    /// Counts a record that brought the application nothing.
+    fn empty_record(&mut self) -> Result<(), Error> {
+        self.empty_records += 1;
+        if self.empty_records > MAX_EMPTY_RECORDS {
+            return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
+        }
+        Ok(())
+    }
+
+    /// An alert from the server. Until the handshake is done, "closing" is a failure like any
+    /// other: the first alerts travel in the clear, where anyone can write one, and an
+    /// application must never be told that a server whose certificate was checked had nothing to
+    /// say, on a stranger's word.
     fn alert(&mut self, data: &[u8]) -> Result<(), Error> {
         let [_level, description] = data else {
             return Err(Error::Protocol(alert::DECODE_ERROR));
         };
-        if *description == alert::CLOSE_NOTIFY {
-            self.peer_closed = true;
-            return Ok(());
+        match *description {
+            alert::CLOSE_NOTIFY if self.state == State::Connected => {
+                self.peer_closed = true;
+                return Ok(());
+            }
+            alert::CLOSE_NOTIFY => return Err(Error::Closed),
+            // Said before a close_notify, which is what counts.
+            alert::USER_CANCELED if self.state == State::Connected => return self.empty_record(),
+            _ => {}
         }
-        self.state = State::Closed;
         Err(Error::PeerAlert(*description))
     }
 
@@ -560,8 +599,9 @@ impl Client {
             let state_before = self.state;
             self.message(whole[0], &whole)?;
             // A message that changes the keys must end its record (section 5.1).
-            let changed = self.state != state_before
-                && matches!(self.state, State::EncryptedExtensions | State::Connected);
+            let changed = whole[0] == msg::KEY_UPDATE
+                || self.state != state_before
+                    && matches!(self.state, State::EncryptedExtensions | State::Connected);
             if (changed || !keys_before && self.read.is_some()) && !self.handshake.is_empty() {
                 return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
             }
@@ -579,14 +619,9 @@ impl Client {
                 self.state = State::Certificate;
                 Ok(())
             }
-            (State::Certificate, msg::CERTIFICATE_REQUEST)
-                if self.certificate_requested.is_none() =>
-            {
-                let mut r = Reader::new(body);
-                let context = r.vec8().map_err(decode)?.to_vec();
-                r.vec16().map_err(decode)?;
-                r.finish().map_err(decode)?;
-                self.certificate_requested = Some(context);
+            (State::Certificate, msg::CERTIFICATE_REQUEST) if !self.certificate_requested => {
+                certificate_request(body)?;
+                self.certificate_requested = true;
                 self.transcript.extend_from_slice(whole);
                 Ok(())
             }
@@ -618,6 +653,7 @@ impl Client {
 
     /// ServerHello, or a HelloRetryRequest (4.1.3, 4.1.4).
     fn server_hello(&mut self, body: &[u8], whole: &[u8]) -> Result<(), Error> {
+        let illegal = Error::Protocol(alert::ILLEGAL_PARAMETER);
         let mut r = Reader::new(body);
         let version = r.u16().map_err(decode)?;
         let random = r.bytes(32).map_err(decode)?;
@@ -646,7 +682,16 @@ impl Client {
                 ext::KEY_SHARE => {
                     share = Some((x.u16().map_err(decode)?, x.vec16().map_err(decode)?))
                 }
-                ext::COOKIE if hrr => cookie = Some(x.vec16().map_err(decode)?.to_vec()),
+                ext::COOKIE if hrr => {
+                    let c = x.vec16().map_err(decode)?;
+                    if c.is_empty() {
+                        return Err(Error::Protocol(alert::DECODE_ERROR));
+                    }
+                    if c.len() > MAX_COOKIE {
+                        return Err(illegal);
+                    }
+                    cookie = Some(c.to_vec());
+                }
                 _ => return Err(Error::Protocol(alert::UNSUPPORTED_EXTENSION)),
             }
             x.finish().map_err(decode)?;
@@ -666,28 +711,29 @@ impl Client {
         if self.retried.is_some_and(|s| s != suite) {
             return Err(Error::Protocol(alert::ILLEGAL_PARAMETER));
         }
-        let (group, key) = share.ok_or(Error::Protocol(alert::MISSING_EXTENSION))?;
         if hrr {
-            return self.hello_retry(suite, group, cookie, whole);
+            return self.hello_retry(suite, share.map(|(group, _)| group), cookie, whole);
         }
-        if !self.shared_groups.contains(&group) {
-            return Err(Error::Protocol(alert::ILLEGAL_PARAMETER));
+        let (group, key) = share.ok_or(Error::Protocol(alert::MISSING_EXTENSION))?;
+        if !self.shares.iter().any(|(g, _)| *g == group) {
+            return Err(illegal);
         }
         let shared = self.agree(group, key)?;
         self.suite = Some(suite);
         self.transcript.extend_from_slice(whole);
-        let hs = Secret(keys::handshake_secret(suite, &shared.0));
+        let hs = keys::handshake_secret(suite, &shared);
         let h = self.hash();
-        self.c_hs = Secret(keys::derive_secret(suite, &hs.0, b"c hs traffic", &h));
-        self.s_hs = Secret(keys::derive_secret(suite, &hs.0, b"s hs traffic", &h));
-        self.read = Some(protection(suite, &self.s_hs.0)?);
-        self.write = Some(protection(suite, &self.c_hs.0)?);
+        self.c_hs = keys::derive_secret(suite, &hs, b"c hs traffic", &h);
+        self.s_hs = keys::derive_secret(suite, &hs, b"s hs traffic", &h);
+        self.read = Some(protection(suite, &self.s_hs)?);
+        self.write = Some(protection(suite, &self.c_hs)?);
         // The master secret is drawn after the server's Finished; the handshake secret is kept
         // as the client's handshake secret's parent only until then.
         self.c_ap = hs;
         self.x25519 = None;
         self.mlkem = None;
         self.p256 = None;
+        self.shares = Vec::new();
         self.state = State::EncryptedExtensions;
         Ok(())
     }
@@ -705,31 +751,35 @@ impl Client {
                 let ss = self.mlkem.as_ref().and_then(|d| d.decapsulate(ct)).ok_or(bad)?;
                 let x: [u8; 32] = x.try_into().map_err(|_| bad)?;
                 let xs = self.x25519.as_ref().and_then(|k| k.agree(&x)).ok_or(bad)?;
-                let mut out = ss.to_vec();
-                out.extend_from_slice(&xs);
-                Ok(Secret(out))
+                let mut out = Secret::zeros(64);
+                out[..32].copy_from_slice(&ss);
+                out[32..].copy_from_slice(&xs);
+                Ok(out)
             }
             X25519 => {
                 let x: [u8; 32] = key.try_into().map_err(|_| bad)?;
-                Ok(Secret(self.x25519.as_ref().and_then(|k| k.agree(&x)).ok_or(bad)?.to_vec()))
+                self.x25519.as_ref().and_then(|k| k.agree(&x)).ok_or(bad)
             }
-            SECP256R1 => {
-                Ok(Secret(self.p256.as_ref().and_then(|k| k.agree(key)).ok_or(bad)?.to_vec()))
-            }
+            SECP256R1 => self.p256.as_ref().and_then(|k| k.agree(key)).ok_or(bad),
             _ => Err(bad),
         }
     }
 
-    /// A HelloRetryRequest: the server wants a share for `group`. Allowed once (4.1.4).
+    /// A HelloRetryRequest: the server wants a share for `group`, or only its cookie back.
+    /// Allowed once (4.1.4).
     fn hello_retry(
         &mut self,
         suite: Suite,
-        group: u16,
+        group: Option<u16>,
         cookie: Option<Vec<u8>>,
         whole: &[u8],
     ) -> Result<(), Error> {
-        if self.retried.is_some() || !GROUPS.contains(&group) || self.shared_groups.contains(&group)
-        {
+        if self.retried.is_some() {
+            return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
+        }
+        // It must ask for something new: a cookie, or a group we have and sent no share for.
+        let shared = |g| self.shares.iter().any(|(s, _)| *s == g);
+        if group.map_or(cookie.is_none(), |g| !GROUPS.contains(&g) || shared(g)) {
             return Err(Error::Protocol(alert::ILLEGAL_PARAMETER));
         }
         self.retried = Some(suite);
@@ -744,18 +794,19 @@ impl Client {
         self.transcript.extend_from_slice(&digest);
         self.transcript.extend_from_slice(whole);
         // Only P-256 can be asked for: we sent shares for the other two.
-        let mut d = [0u8; 32];
-        let key = loop {
-            (self.config.random)(&mut d);
-            if let Some(k) = p256::SecretKey::from_bytes(d) {
-                break k;
-            }
-        };
-        wipe(&mut d);
-        let share = key.public_key().to_vec();
-        self.p256 = Some(key);
-        self.shared_groups = alloc::vec![group];
-        let hello = self.client_hello(&[(group, share)], cookie.as_deref());
+        if let Some(group) = group {
+            // Bytes that aren't a key come once in 2^32 tries, so eight times running means
+            // that the random numbers aren't.
+            let mut d = Secret::zeros(32);
+            let key = (0..8).find_map(|_| {
+                (self.config.random)(&mut d);
+                p256::SecretKey::from_bytes(d.first_chunk()?)
+            });
+            let key = key.ok_or(Error::Protocol(alert::INTERNAL_ERROR))?;
+            self.shares = alloc::vec![(group, key.public_key().to_vec())];
+            self.p256 = Some(key);
+        }
+        let hello = self.client_hello(cookie.as_deref());
         self.transcript.extend_from_slice(&hello);
         self.send_ccs();
         record::plain(content::HANDSHAKE, &hello, false, &mut self.outgoing);
@@ -778,8 +829,16 @@ impl Client {
             seen.push(t);
             match t {
                 // The server acknowledges our server name with an empty one.
-                ext::SERVER_NAME if v.is_empty() => {}
-                ext::SUPPORTED_GROUPS => {}
+                ext::SERVER_NAME if v.is_empty() && matches!(self.name, Name::Dns(_)) => {}
+                // What it would rather have next time: a list of groups, which we don't use.
+                ext::SUPPORTED_GROUPS => {
+                    let mut x = Reader::new(v);
+                    let list = x.vec16().map_err(decode)?;
+                    x.finish().map_err(decode)?;
+                    if list.is_empty() || list.len() % 2 != 0 {
+                        return Err(Error::Protocol(alert::DECODE_ERROR));
+                    }
+                }
                 ext::RECORD_SIZE_LIMIT => {
                     let mut x = Reader::new(v);
                     let limit = usize::from(x.u16().map_err(decode)?);
@@ -897,45 +956,43 @@ impl Client {
     /// The server's Finished (4.4.4); then ours, and the application keys.
     fn finished(&mut self, body: &[u8], whole: &[u8]) -> Result<(), Error> {
         let suite = self.suite.ok_or(Error::Protocol(alert::INTERNAL_ERROR))?;
-        let want = keys::finished(suite, &self.s_hs.0, &self.hash());
+        let want = keys::finished(suite, &self.s_hs, &self.hash());
         if !pbr_crypto::poly1305::equal(&want, body) {
             return Err(Error::Protocol(alert::DECRYPT_ERROR));
         }
         self.transcript.extend_from_slice(whole);
         let through_finished = self.hash();
         // (`c_ap` has held the handshake secret since the ServerHello.)
-        let master = Secret(keys::master_secret(suite, &self.c_ap.0));
-        self.c_ap =
-            Secret(keys::derive_secret(suite, &master.0, b"c ap traffic", &through_finished));
-        self.s_ap =
-            Secret(keys::derive_secret(suite, &master.0, b"s ap traffic", &through_finished));
-        self.exporter =
-            Secret(keys::derive_secret(suite, &master.0, b"exp master", &through_finished));
-        self.read = Some(protection(suite, &self.s_ap.0)?);
+        let master = keys::master_secret(suite, &self.c_ap);
+        self.c_ap = keys::derive_secret(suite, &master, b"c ap traffic", &through_finished);
+        self.s_ap = keys::derive_secret(suite, &master, b"s ap traffic", &through_finished);
+        self.exporter = keys::derive_secret(suite, &master, b"exp master", &through_finished);
+        self.read = Some(protection(suite, &self.s_ap)?);
         self.send_ccs();
         // An empty Certificate if the server asked for one: we have none to give.
-        if let Some(context) = self.certificate_requested.take() {
+        if self.certificate_requested {
             let mut m = alloc::vec![msg::CERTIFICATE];
             with_length(&mut m, 3, |b| {
-                with_length(b, 1, |c| c.extend_from_slice(&context));
+                b.push(0);
                 put_u24(b, 0);
             });
             self.transcript.extend_from_slice(&m);
             self.send_handshake(&m);
         }
-        let verify = keys::finished(suite, &self.c_hs.0, &self.hash());
+        let verify = keys::finished(suite, &self.c_hs, &self.hash());
         let mut m = alloc::vec![msg::FINISHED];
         with_length(&mut m, 3, |b| b.extend_from_slice(&verify));
         self.send_handshake(&m);
-        self.write = Some(protection(suite, &self.c_ap.0)?);
-        self.c_hs = Secret(Vec::new());
-        self.s_hs = Secret(Vec::new());
+        self.write = Some(protection(suite, &self.c_ap)?);
+        self.c_hs = Secret::zeros(0);
+        self.s_hs = Secret::zeros(0);
         self.transcript = Vec::new();
         self.state = State::Connected;
         Ok(())
     }
 
-    /// KeyUpdate (4.6.3): new keys for what the server sends; and if it asks, for ours too.
+    /// KeyUpdate (4.6.3): new keys for what the server sends; and if it asks, for ours too, once
+    /// we next have something to say (so however often it asks, a silent client answers once).
     fn key_update(&mut self, body: &[u8]) -> Result<(), Error> {
         let requested = match body {
             [0] => false,
@@ -943,20 +1000,19 @@ impl Client {
             _ => return Err(Error::Protocol(alert::ILLEGAL_PARAMETER)),
         };
         let suite = self.suite.ok_or(Error::Protocol(alert::INTERNAL_ERROR))?;
-        self.s_ap = Secret(keys::next_secret(suite, &self.s_ap.0));
-        self.read = Some(protection(suite, &self.s_ap.0)?);
-        if requested {
-            self.update_our_keys(false)?;
-        }
+        self.s_ap = keys::next_secret(suite, &self.s_ap);
+        self.read = Some(protection(suite, &self.s_ap)?);
+        self.update_owed |= requested;
         Ok(())
     }
 
     /// Sends a KeyUpdate and moves our sending to the next key.
     fn update_our_keys(&mut self, ask: bool) -> Result<(), Error> {
         let suite = self.suite.ok_or(Error::Protocol(alert::INTERNAL_ERROR))?;
+        self.update_owed = false;
         self.send_handshake(&[msg::KEY_UPDATE, 0, 0, 1, u8::from(ask)]);
-        self.c_ap = Secret(keys::next_secret(suite, &self.c_ap.0));
-        self.write = Some(protection(suite, &self.c_ap.0)?);
+        self.c_ap = keys::next_secret(suite, &self.c_ap);
+        self.write = Some(protection(suite, &self.c_ap)?);
         Ok(())
     }
 
@@ -990,6 +1046,8 @@ impl Client {
         for chunk in data.chunks(self.record_limit) {
             if self.write.as_ref().is_some_and(|w| w.count() >= KEY_UPDATE_AFTER) {
                 self.update_our_keys(true)?;
+            } else if self.update_owed {
+                self.update_our_keys(false)?;
             }
             if let Some(w) = &mut self.write {
                 w.seal(content::APPLICATION_DATA, chunk, &mut self.outgoing);
@@ -1008,12 +1066,13 @@ impl Client {
 
     /// `len` secret bytes (at most 32) that only this connection's two ends can work out, for
     /// another protocol to use as keys (RFC 8446, section 7.5; NTS makes its keys so). `label`
-    /// and `context` say what for: different ones give unrelated bytes. `None` until connected.
-    pub fn export(&self, label: &[u8], context: &[u8], len: usize) -> Option<Vec<u8>> {
-        if self.exporter.0.is_empty() || len > 32 {
+    /// and `context` say what for: different ones give unrelated bytes. `None` until
+    /// connected, and once closed.
+    pub fn export(&self, label: &[u8], context: &[u8], len: usize) -> Option<Secret> {
+        if self.exporter.is_empty() || len > 32 {
             return None;
         }
-        Some(keys::export(self.suite?, &self.exporter.0, label, context, len))
+        Some(keys::export(self.suite?, &self.exporter, label, context, len))
     }
 
     /// Says we are closing (close_notify); nothing more can be written.
@@ -1021,8 +1080,33 @@ impl Client {
         if self.state == State::Connected {
             self.send_alert(alert::CLOSE_NOTIFY);
         }
-        self.state = State::Closed;
+        self.forget();
     }
+}
+
+/// Checks a CertificateRequest (4.3.2), which we answer with no certificate: an empty context
+/// (only requests after the handshake have one), and extensions, of which the signature
+/// algorithms must be one. The others don't matter to us, as RFC 8446 says of any we don't know.
+fn certificate_request(body: &[u8]) -> Result<(), Error> {
+    let mut r = Reader::new(body);
+    if !r.vec8().map_err(decode)?.is_empty() {
+        return Err(Error::Protocol(alert::ILLEGAL_PARAMETER));
+    }
+    let mut e = Reader::new(r.vec16().map_err(decode)?);
+    r.finish().map_err(decode)?;
+    let mut seen = Vec::new();
+    while !e.is_empty() {
+        let t = e.u16().map_err(decode)?;
+        e.vec16().map_err(decode)?;
+        if seen.contains(&t) {
+            return Err(Error::Protocol(alert::ILLEGAL_PARAMETER));
+        }
+        seen.push(t);
+    }
+    if !seen.contains(&ext::SIGNATURE_ALGORITHMS) {
+        return Err(Error::Protocol(alert::MISSING_EXTENSION));
+    }
+    Ok(())
 }
 
 /// Appends an extension: its type, then what `f` writes after a two-byte length.

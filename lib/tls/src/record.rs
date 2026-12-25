@@ -7,6 +7,7 @@
 //! direction's current key, its real content type hidden inside, and a nonce made from the IV
 //! and a count of records so far, so that no nonce is ever used twice with one key.
 
+use crate::client::alert;
 use crate::suite::{Aead, Suite};
 use alloc::vec::Vec;
 
@@ -32,6 +33,12 @@ pub struct Protection {
     aead: Aead,
     iv: [u8; 12],
     seq: u64,
+}
+
+impl Drop for Protection {
+    fn drop(&mut self) {
+        pbr_crypto::wipe::wipe(&mut self.iv);
+    }
 }
 
 impl Protection {
@@ -71,31 +78,31 @@ impl Protection {
     }
 
     /// Decrypts the body of an encrypted record whose header is `header`, in place: answers the
-    /// real content type and the plaintext's length (the padding of zeros removed), or `None`
-    /// if the record doesn't authenticate or holds no content type.
-    pub fn open(&mut self, header: &[u8; 5], body: &mut [u8]) -> Option<(u8, usize)> {
-        if body.len() < 17 || body.len() > MAX_CIPHERTEXT {
-            return None;
-        }
-        let (data, tag) = body.split_at_mut(body.len() - 16);
-        let tag: [u8; 16] = (&*tag).try_into().ok()?;
-        let nonce = self.nonce();
-        if !self.aead.open(&nonce, header, data, &tag) {
-            return None;
+    /// real content type and the plaintext's length (the padding of zeros removed), or the alert
+    /// to send if the record doesn't authenticate, is too long, or holds no content type.
+    pub fn open(&mut self, header: &[u8; 5], body: &mut [u8]) -> Result<(u8, usize), u8> {
+        let Some((data, tag)) = body.split_last_chunk_mut::<16>() else {
+            return Err(alert::BAD_RECORD_MAC);
+        };
+        if data.is_empty() || !self.aead.open(&self.nonce(), header, data, tag) {
+            return Err(alert::BAD_RECORD_MAC);
         }
         self.seq += 1;
-        // The content type is the last byte that isn't zero (section 5.4).
-        let end = data.iter().rposition(|b| *b != 0)?;
-        if end > MAX_PLAINTEXT {
-            return None;
+        // The limit is for the data, the type and the padding together (section 5.4), and is
+        // the one our record_size_limit gives (RFC 8449).
+        if data.len() > MAX_PLAINTEXT + 1 {
+            return Err(alert::RECORD_OVERFLOW);
         }
-        Some((data[end], end))
+        // The content type is the last byte that isn't zero.
+        let end = data.iter().rposition(|b| *b != 0).ok_or(alert::UNEXPECTED_MESSAGE)?;
+        Ok((data[end], end))
     }
 }
 
 /// A record in the clear, appended to `out` (the legacy version 0x0303; 0x0301 for the very
-/// first ClientHello, as section 5.1 allows for middleboxes).
+/// first ClientHello, as section 5.1 allows for middleboxes). `data` must fit in one.
 pub fn plain(kind: u8, data: &[u8], first: bool, out: &mut Vec<u8>) {
+    assert!(data.len() <= MAX_PLAINTEXT, "too much for a record");
     out.extend_from_slice(&[kind, 3, if first { 1 } else { 3 }]);
     out.extend_from_slice(&(data.len() as u16).to_be_bytes());
     out.extend_from_slice(data);
