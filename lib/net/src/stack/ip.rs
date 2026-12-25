@@ -448,7 +448,10 @@ impl Stack {
             // that of the first with any.
             let global = |s: IpAddr| matches!(s, IpAddr::V6(a) if !icmpv6::is_link_local(a));
             if fallback.is_none_or(|f| !global(f.src) && global(src))
-                && let Some(r) = router
+                && let (Some(_), IpAddr::V6(from)) = (router, src)
+                // (The best address may after all be under another router's prefix, the first having
+                // announced only a private one, say.)
+                && let Some(r) = c.router_v6(Some(from))
             {
                 fallback = Some(route(Next::Neighbour(r.into())));
             }

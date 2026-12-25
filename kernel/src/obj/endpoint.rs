@@ -612,8 +612,14 @@ impl Endpoint {
                 let busy = matches!(*phase_of(me).lock(), Phase::Taken);
                 let dl = if busy { u64::MAX } else { deadline };
                 let woken = sched::wait_event(dl, || {
-                    matches!(*phase_of(me).lock(), Phase::Received(_) | Phase::LookAgain)
-                        || bound.as_ref().is_some_and(|n| n.pending())
+                    match *phase_of(me).lock() {
+                        Phase::Received(_) | Phase::LookAgain => return true,
+                        // A call is being copied to us: whatever else there is can wait till then,
+                        // and looking at it over and over would keep the caller from its copy.
+                        Phase::Taken => return false,
+                        _ => {}
+                    }
+                    bound.as_ref().is_some_and(|n| n.pending())
                         || self.gone_pending()
                         || !still_held()
                 });

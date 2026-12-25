@@ -328,6 +328,15 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 25 December 2026 (M8, the stack's own review, **round 3**, one session on round 2's fixes): the
+  kernel and the service came out clean, and TCP's recovery stood up to 30,000 lives with a lying
+  receiver. Six faults, fixed: a pause of two round trips on a clean path was taken for a loss (a
+  probe that carries new data says nothing of the kind); a recovery begun by one large
+  acknowledgement wasn't paced; a late segment from an end without timestamps had the window sent
+  again; a lost acknowledgement counted as lost data (D-SACK, RFC 2883, now read); a UDP server
+  remembered only its first 256 clients' addresses; and with two routers a first datagram could go
+  through the wrong one. No further round is planned: these last fixes are tested, not reviewed.
+
 - 25 December 2026 (M8, the stack's own review, **round 2**, two sessions on round 1's fixes):
   - **Round 1 had made some clean paths slower**: the tests had no path with a speed and a queue, so
     nothing measured it. The reviewer's table of sixteen such paths is now `speed_tests.rs`. TCP's

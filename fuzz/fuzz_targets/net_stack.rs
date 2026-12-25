@@ -84,6 +84,7 @@ fn drain(s: &mut Stack, card: CardId, now: Time, held: &mut Vec<SharedBuffers>) 
                     }
                 }
             }
+            Event::TcpConnected(id) => s.tcp_ready(id, now),
             Event::TcpReadable(id) => {
                 for b in held.iter() {
                     b.0.borrow_mut().read_all();

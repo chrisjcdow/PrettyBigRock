@@ -462,3 +462,6 @@ mod endpoint_tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 18000);
     }
 }
+
+#[path = "kernel_endpoint/many_receivers.rs"]
+mod many_receivers;

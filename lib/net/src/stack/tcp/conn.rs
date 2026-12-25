@@ -266,9 +266,11 @@ pub struct Conn {
     /// order, and duplicate acknowledgements say nothing new (RFC 6582, section 4).
     rto_recover: Option<Seq>,
     /// When to probe for a lost end of what was sent, and the probe on its way: the end it covers,
-    /// and our clock when it was sent.
+    /// and, if it was a second copy, our clock when it was sent.
     tail_at: Option<Time>,
-    tail_probe: Option<(Seq, u32)>,
+    tail_probe: Option<(Seq, Option<u32>)>,
+    /// When the recovery's segments were last sent again from the first gap.
+    resent_at: Time,
     /// The first gap when a recovery that had gone silent was last started over.
     rescued: Option<Seq>,
     fin_sent: bool,
@@ -355,6 +357,7 @@ impl Conn {
             rto_recover: None,
             tail_at: None,
             tail_probe: None,
+            resent_at: now,
             rescued: None,
             fin_sent: false,
             ack_now: false,
@@ -837,6 +840,7 @@ impl Conn {
         self.cc.on_loss(u64::from(flight));
         (self.prr_flight, self.prr_delivered, self.prr_out) = (flight.max(1), 0, 0);
         self.rexmit_next = self.snd_una;
+        self.resent_at = now;
         self.tail_at = None;
         // The first goes at once, whatever is on its way.
         self.retransmit_hole(true, now, out);
@@ -942,8 +946,12 @@ impl Conn {
                 }
                 Some(recover) if self.sack_ok => {
                     // What was sent again has arrived, so all that was sent before it has too, or
-                    // never will.
-                    self.lost_to = recover;
+                    // never will. (Unless it was the first copy, only late. Their echo has told
+                    // that apart above; without one, the second can't be back within a round trip.)
+                    let round_trip = self.rtt.srtt().unwrap_or(Duration::ZERO);
+                    if echo.is_some() || now - self.resent_at >= round_trip {
+                        self.lost_to = recover;
+                    }
                 }
                 Some(_) => {
                     // A partial acknowledgement: the next segment is lost too. What was let out for
@@ -970,9 +978,13 @@ impl Conn {
                 && ack.ge(end)
             {
                 self.tail_probe = None;
-                if echo.is_some() && after(sent) {
-                    // It was the probe that arrived, and not what it was a copy of: a loss like any
-                    // other, though already repaired (RFC 8985, section 7.4.2).
+                // They may say that they had it already (a D-SACK, RFC 2883: a block below what they
+                // acknowledge): then only their acknowledgement was lost.
+                let twice = seg.options.sack_blocks().first().is_some_and(|b| Seq(b.1).le(ack));
+                if echo.is_some() && sent.is_some_and(after) && !twice {
+                    // It was the second copy that arrived, and not the first: a loss like any other,
+                    // though already repaired (RFC 8985, section 7.4.2). A probe that carried
+                    // something new says nothing of the kind.
                     self.cc.on_loss(u64::from(flight));
                 }
             }
@@ -1052,10 +1064,10 @@ impl Conn {
         // the last recovery ended.
         let lost = self.snd_una.lt(self.lost_edge());
         if self.recovery.is_none() {
-            if lost && self.rto_recover.is_none() {
-                self.enter_recovery(now, out);
+            if !lost || self.rto_recover.is_some() {
+                return;
             }
-            return;
+            self.enter_recovery(now, out);
         }
         // The copy of the first gap was lost too, if they hold enough sent after it.
         if let Some((gap, high)) = self.rexmit_mark {
@@ -1085,6 +1097,7 @@ impl Conn {
         (self.prr_flight, self.prr_delivered, self.prr_out) = (flight.max(1), 0, 0);
         self.before = None;
         self.rexmit_next = self.snd_una;
+        self.resent_at = now;
         self.retransmit_hole(true, now, out);
     }
 
@@ -1144,7 +1157,7 @@ impl Conn {
             self.snd_nxt = seq.add(len);
             self.snd_max = self.snd_nxt;
         }
-        self.tail_probe = Some((seq.add(len), self.ts_now(now)));
+        self.tail_probe = Some((seq.add(len), (!new).then(|| self.ts_now(now))));
         self.rtt_sample = None;
         self.rto_at = Some(now + self.rtt.rto());
     }

@@ -5,6 +5,7 @@
 //! frames, with the tests playing each app through shared buffers; and segments built by hand
 //! for the defences.
 
+mod path_tests;
 mod service_tests;
 mod speed_tests;
 mod whole_stack_tests;

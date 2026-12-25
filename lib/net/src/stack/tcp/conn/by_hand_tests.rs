@@ -418,6 +418,15 @@ fn sack_with_a_moving_window_still_shows_a_loss() {
 
 impl Conn {
     /// Where a connection is, for a simulation that found it stuck.
+    pub fn congestion(&self) -> std::string::String {
+        std::format!(
+            "ssthresh {} recovery {} srtt {:?}",
+            self.cc.ssthresh as i64,
+            self.recovery.is_some(),
+            self.rtt.srtt()
+        )
+    }
+
     pub fn describe(&self) -> std::string::String {
         std::format!(
             "{:?} una {} nxt +{} max +{} data +{} wnd {} cwnd {} tries {} rto {:?} persist {:?}, rcv {} adv +{} room {} ooo {}",
@@ -460,3 +469,5 @@ fn the_cost_of_an_ack_with_many_pieces() {
 }
 
 mod recovery_tests;
+
+mod pause_tests;

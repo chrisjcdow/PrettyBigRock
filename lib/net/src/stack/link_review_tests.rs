@@ -770,3 +770,6 @@ mod months;
 
 #[path = "world_tests.rs"]
 mod world;
+
+#[path = "many_clients_tests.rs"]
+mod many_clients;

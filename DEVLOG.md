@@ -2290,3 +2290,12 @@ clock and ID were the only things in the way. `lib/release` reads and checks sig
 - The kernel could put a service to sleep for good if a call to it couldn't be copied. It was older
   than this review; the reviewer found it by compiling `endpoint.rs` for the host.
 - One more session looks at the reworked recovery.
+
+25 December, the network stack's review, round 3 (one session): six faults, all in round 2's new code
+but one, each small to fix. The kernel's and the service's changes held.
+- **Three rounds, seven sessions, about 115 findings.** Rounds 2 and 3 found fewer and smaller faults
+  each time, but always in the newest code. What helped most was new kinds of test: whole connections
+  over bad paths, paths with a speed and a queue, weeks of ordinary networks, the kernel's endpoint
+  on the host, and paths that pause.
+- The fuzzer never got past the handshake of the connection it opens, once connections had to be told
+  to go on; it does now.

@@ -47,10 +47,11 @@ all fixed (note 0039, Changes, and the DEVLOG): the cryptography, certificates, 
 clean in round 3, the clock in round 4. **The network stack's own
 review** (Chris agreed, before stage 9): round 1, four sessions, about ninety findings, fixed with
 tests (note 0038, Changes; the list and what is left in `~/pbr-wt/net1/ledger.md` on Impala);
-round 2 looks at the fixes. **Stage 9** (releases, note 0042) has begun: reproducible builds
+rounds 2 and 3 on the fixes, the last finding six small faults, also fixed. **Stage 9** (releases, note 0042) has begun: reproducible builds
 (`xtask/src/repeat.rs`, `cargo xtask compare`; the CI job that builds twice is still to come) and
-`lib/release` (signed manifests, key lists; fuzzed). Next in it: the locked key file and
-`cargo xtask keys`/`sign`. A
+`lib/release` (signed manifests, key lists; fuzzed), `cargo xtask keys` and `sign`, `lib/slots` (which
+of two systems starts), and public test keys in `keys/test`. Next in it: the boot partition with two
+slots, and the loaders checking a slot before they start it. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

@@ -95,8 +95,9 @@ pub(super) struct Udp {
 }
 
 impl Socket {
-    /// Remembers an exchange with `with`, at our address `local`. One a stranger began never pushes
-    /// out one we did.
+    /// Remembers an exchange with `with`, at our address `local`. On a port the stack chose, one a
+    /// stranger began never pushes out one we did; a server, all of whose are begun by strangers,
+    /// forgets the one longest quiet.
     fn talks_to(&mut self, with: IpAddr, local: Option<IpAddr>, sent: bool) {
         self.uses += 1;
         let used = self.uses;
@@ -105,8 +106,9 @@ impl Socket {
             return;
         }
         if self.peers.len() >= MAX_PEERS {
-            let oldest = self.peers.iter().min_by_key(|(_, p)| (p.sent, p.used));
-            match oldest.map(|(a, p)| (*a, p.sent)) {
+            let ours = |p: &Peer| p.sent && !self.listening;
+            let oldest = self.peers.iter().min_by_key(|(_, p)| (ours(p), p.used));
+            match oldest.map(|(a, p)| (*a, ours(p))) {
                 Some((_, true)) if !sent => return,
                 Some((a, _)) => _ = self.peers.remove(&a),
                 None => {}
