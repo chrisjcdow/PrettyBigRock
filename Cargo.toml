@@ -220,3 +220,6 @@ opt-level = 2
 [profile.release]
 panic = "abort"
 debug = true
+# How many pieces each crate is cut into to be compiled side by side. Left to itself it might one
+# day depend on the computer, and it changes the code (note 0042: builds anyone can repeat).
+codegen-units = 16
