@@ -138,7 +138,10 @@ fn sub_in_place(a: &mut [u64], b: &[u64]) -> bool {
 
 impl PublicKey {
     /// The key with modulus `n` and exponent `e` (both big-endian, as certificates carry them),
-    /// if n is odd and 2048 to 8192 bits long, and e is odd and from 3 to below n.
+    /// if n is odd and 2048 to 8192 bits long, and e is odd, at least 3 and at most 32 bits long
+    /// (nearly every key's is 65537). The standard allows e up to 256 bits (FIPS 186-5, 5.4), but
+    /// checking a signature takes time in proportion to e's length, and whoever makes the key
+    /// chooses it: a stranger's key mustn't be able to keep us busy.
     pub fn new(n: &[u8], e: &[u8]) -> Option<PublicKey> {
         let n = &n[n.iter().position(|b| *b != 0)?..];
         let e = &e[e.iter().position(|b| *b != 0)?..];
@@ -146,7 +149,7 @@ impl PublicKey {
         if !(MIN_BITS..=MAX_BITS).contains(&bits) || n[n.len() - 1] & 1 == 0 {
             return None;
         }
-        if e[e.len() - 1] & 1 == 0 || e.len() > n.len() || (e.len() == 1 && e[0] < 3) {
+        if e[e.len() - 1] & 1 == 0 || e.len() > 4 || (e.len() == 1 && e[0] < 3) {
             return None;
         }
         let count = n.len().div_ceil(8);

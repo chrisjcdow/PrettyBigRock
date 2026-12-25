@@ -232,15 +232,16 @@ impl<'a> Reader<'a> {
     }
 
     /// A BIT STRING of flags (as key usage is): its bytes and how many bits of the last are
-    /// unused, which DER requires to be zero, with no trailing zero byte.
+    /// unused, which DER requires to be as many as it can.
     pub fn bit_string_flags(&mut self) -> Result<(&'a [u8], u8), Error> {
         let v = self.read(tag::BIT_STRING)?;
         let (&unused, bits) = v.split_first().ok_or(Error::BadValue)?;
         if unused > 7 || (bits.is_empty() && unused != 0) {
             return Err(Error::BadValue);
         }
+        // The last bit used must be a 1: DER drops trailing zeros (X.690, 11.2.2).
         if let Some(last) = bits.last()
-            && last & ((1u8 << unused) - 1) != 0
+            && last.trailing_zeros() != u32::from(unused)
         {
             return Err(Error::BadValue);
         }
@@ -262,7 +263,8 @@ impl<'a> Reader<'a> {
                 let yy = digits(&v[..2])?;
                 (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &v[2..])
             }
-            // YYYYMMDDHHMMSSZ.
+            // YYYYMMDDHHMMSSZ. (RFC 5280 wants this only from 2050 on, but one of Mozilla's roots,
+            // Certum Trusted Network CA 2, has it for 2011, and there is no doubt what it means.)
             (tag::GENERALIZED_TIME, 15) => (digits(&v[..4])?, &v[4..]),
             (tag::UTC_TIME | tag::GENERALIZED_TIME, _) => return Err(Error::BadValue),
             (found, _) => return Err(Error::UnexpectedTag { expected: tag::UTC_TIME, found }),

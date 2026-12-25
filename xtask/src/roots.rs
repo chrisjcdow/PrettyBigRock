@@ -14,8 +14,14 @@
 //! (`CKA_TRUST_SERVER_AUTH CKT_NSS_TRUSTED_DELEGATOR`) go into the table.
 //!
 //! The table (read by `lib/x509/src/roots.rs`, which must agree): `PBRROOTS`, a u32 count, then
-//! for each root a u8 (1 if a distrust-after date follows), an i64 date (seconds since 1970, 0
-//! when there is none), a u16 length and the certificate's DER; numbers little-endian. The same
+//! for each root a u8 of flags (bit 0: it has a distrust-after date; bit 1: name constraints
+//! follow it), an i64 date (seconds since 1970, 0 when there is none), a u16 length and the
+//! certificate's DER, then, with bit 1, a u16 length and the constraints' DER; numbers
+//! little-endian.
+//!
+//! Mozilla limits a few government roots to their own country's names, in NSS's *code*
+//! (`lib/certdb/genname.c`, `builtInNameConstraints`), not in `certdata.txt`: [`IMPOSED`] is
+//! those, and must be compared with that file whenever `certdata.txt` is refreshed. The same
 //! source gives the same bytes, so a test checks the checked-in table is current.
 
 use std::collections::HashMap;
@@ -28,6 +34,24 @@ use crate::Result;
 
 /// Where the table goes.
 pub const TABLE: &str = "lib/x509/src/roots.bin";
+
+/// The roots Mozilla's code limits to some names (see above), as of the release in
+/// `data/roots/VERSION`: the common name at the end of the root's subject, and the DNS names it
+/// may issue for. (NSS's other entry, ANSSI's "IGC/A", is for a root no longer in the store;
+/// it is here so that its return would be noticed.)
+const IMPOSED: &[(&str, &[&str])] =
+    &[("TUBITAK Kamu SM SSL Kok Sertifikasi - Surum 1", &[".tr"]), ("IGC/A", &[])];
+
+/// The name constraints extension's contents permitting only `names` (RFC 5280, 4.2.1.10).
+fn constraints(names: &[&str]) -> Vec<u8> {
+    // (Every length here is below 128, so each fits DER's one-byte form.)
+    let tlv = |tag: u8, v: &[u8]| {
+        assert!(v.len() < 128, "imposed constraints too long for this short encoder");
+        [&[tag, v.len() as u8], v].concat()
+    };
+    let trees: Vec<u8> = names.iter().flat_map(|n| tlv(0x30, &tlv(0x82, n.as_bytes()))).collect();
+    tlv(0x30, &tlv(0xa0, &trees))
+}
 
 /// One object's attributes: name → (type, value). Octal values are decoded to bytes.
 type Object = HashMap<String, (String, Vec<u8>)>;
@@ -108,9 +132,15 @@ fn utc_time(b: &[u8]) -> Result<i64> {
 /// The table's bytes from `certdata.txt`'s text.
 pub fn table(text: &str) -> Result<(Vec<u8>, usize)> {
     let objs = objects(text)?;
+    let mut distrusted = 0;
     // Trust objects for websites, by (issuer, serial).
     let mut trusted: HashMap<(Vec<u8>, Vec<u8>), bool> = HashMap::new();
     for o in objs.iter().filter(|o| class(o) == b"CKO_NSS_TRUST") {
+        // Mozilla distrusts a certificate by name only when it must be refused wherever it turns
+        // up, which nothing here could do: it would have to be built first.
+        if o.values().any(|(_, v)| v.as_slice() == b"CKT_NSS_NOT_TRUSTED") {
+            distrusted += 1;
+        }
         let key = |k: &str| o.get(k).map(|(_, v)| v.clone()).unwrap_or_default();
         let server = o
             .get("CKA_TRUST_SERVER_AUTH")
@@ -120,6 +150,7 @@ pub fn table(text: &str) -> Result<(Vec<u8>, usize)> {
     let mut out = b"PBRROOTS".to_vec();
     out.extend(0u32.to_le_bytes());
     let mut count = 0usize;
+    let mut used = vec![false; IMPOSED.len()];
     for o in objs.iter().filter(|o| class(o) == b"CKO_CERTIFICATE") {
         let key = |k: &str| o.get(k).map(|(_, v)| v.clone()).unwrap_or_default();
         if trusted.get(&(key("CKA_ISSUER"), key("CKA_SERIAL_NUMBER"))) != Some(&true) {
@@ -129,19 +160,45 @@ pub fn table(text: &str) -> Result<(Vec<u8>, usize)> {
         if der.is_empty() || der.len() > u16::MAX as usize {
             return Err(String::from("certdata.txt: a trusted root without a usable certificate"));
         }
-        match o.get("CKA_NSS_SERVER_DISTRUST_AFTER") {
-            Some((kind, v)) if kind == "MULTILINE_OCTAL" => {
-                out.push(1);
-                out.extend(utc_time(v)?.to_le_bytes());
+        // The subject ends with its common name, so what it says is the end of the subject.
+        let subject = key("CKA_SUBJECT");
+        let limit = IMPOSED.iter().position(|(cn, _)| subject.ends_with(cn.as_bytes()));
+        let limits = match limit.map(|i| IMPOSED[i]) {
+            Some((cn, [])) => return Err(format!("certdata.txt: {cn} is back: give its names")),
+            Some((_, names)) => {
+                used[limit.unwrap_or(0)] = true;
+                // 2.5.29.30: with constraints of its own, both would have to be met.
+                if der.windows(5).any(|w| w == [6, 3, 0x55, 0x1d, 0x1e]) {
+                    return Err(String::from("a root with both its own and imposed constraints"));
+                }
+                Some(constraints(names))
             }
-            _ => {
-                out.push(0);
-                out.extend(0i64.to_le_bytes());
-            }
-        }
+            None => None,
+        };
+        // Anything but a date or "none" is an error: a limit missed would be trust given.
+        let date = match o.get("CKA_NSS_SERVER_DISTRUST_AFTER") {
+            Some((kind, v)) if kind == "MULTILINE_OCTAL" => Some(utc_time(v)?),
+            Some((_, v)) if v.as_slice() == b"CK_FALSE" => None,
+            None => None,
+            Some(_) => return Err(String::from("certdata.txt: a distrust date I can't read")),
+        };
+        out.push(u8::from(date.is_some()) | u8::from(limits.is_some()) << 1);
+        out.extend(date.unwrap_or(0).to_le_bytes());
         out.extend((der.len() as u16).to_le_bytes());
         out.extend(&der);
+        if let Some(nc) = limits {
+            out.extend((nc.len() as u16).to_le_bytes());
+            out.extend(nc);
+        }
         count += 1;
+    }
+    if distrusted > 0 {
+        return Err(format!("certdata.txt: {distrusted} certificates distrusted by name"));
+    }
+    for ((cn, names), used) in IMPOSED.iter().zip(used) {
+        if !names.is_empty() && !used {
+            return Err(format!("certdata.txt: no root called {cn}: is it still limited?"));
+        }
     }
     out[8..12].copy_from_slice(&(count as u32).to_le_bytes());
     Ok((out, count))

@@ -3,3 +3,4 @@ source https://github.com/mozilla/nss/blob/NSS_3_135_RTM/lib/ckfw/builtins/certd
 git-blob c9586bbd14646f66ebb0710b03f606c55e2ba283
 licence MPL-2.0 (stated at the top of certdata.txt)
 checked 2026-12-18
+limits imposed in code: lib/certdb/genname.c, builtInNameConstraints, same release (compare IMPOSED in xtask/src/roots.rs at each refresh)

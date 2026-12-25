@@ -176,7 +176,7 @@ fn openssl_certificates_are_read() {
         assert_eq!(c.not_after - c.not_before, 90 * 86_400);
         let nc = ca.name_constraints.as_ref().unwrap();
         assert_eq!(nc.permitted_dns, vec![&b".test.pbr"[..]]);
-        assert!(nc.excluded_dns.is_empty() && !nc.other_kinds);
+        assert!(nc.excluded_dns.is_empty() && nc.other_kinds == 0);
         assert_eq!(c.authority_key_id, ca.subject_key_id);
         let key_ok = match (kind, c.key) {
             (&"rsa", PublicKey::Rsa { n, e }) => n.len() == 256 && e == [1, 0, 1],

@@ -261,6 +261,20 @@ server, written separately in Python, in the boot tests; and the fuzzers.
   part each. What it found, and what changed (the kernel's generator is in note 0036):
   - Hash states, HMACs and GCM's hash key wipe themselves when dropped, as section 1 promised of
     every key. Copies the compiler makes on the stack can't all be prevented in Rust.
+  - **Certificates.** A version 1 certificate no longer counts as a CA, which had let anyone with
+    an old server certificate issue for any site. RSA exponents are at most 32 bits, a signature
+    is checked once however often a search comes back to it, and comparing names with constraints
+    has a limit: a stranger's certificates could keep the caller busy for half a minute.
+    Constraints cover directory names, and a name of a kind that is constrained but not compared
+    refuses the certificate; neither a wildcard nor a final dot gets round an exclusion. A clock
+    earlier than the build is never used, even when the dates would pass. A root's own dates and
+    path length count, and TUBITAK's root is held to `.tr`, as Mozilla does in its code rather
+    than in `certdata.txt` (`IMPOSED` in `xtask/src/roots.rs`, to compare at each refresh). An
+    extra certificate that can't be read no longer spoils a good chain.
+  - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
+    `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
+    "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would
+    match, and it is the CAs that must not issue it.
   - GCM refuses messages over 64 GiB and AES-SIV more than 126 pieces of associated data, as their
     standards say.
 - 25 December 2026: the **record size limit** (section 4) is offered, and a server's kept to.

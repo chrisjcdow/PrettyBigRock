@@ -84,6 +84,8 @@ pub(crate) mod oid {
     pub const EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
     pub const INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x36];
     pub const ANY_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
+    /// An e-mail address inside a directory name (PKCS #9).
+    pub const EMAIL_ADDRESS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01];
     pub const SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 }
 
@@ -145,10 +147,14 @@ pub struct NameConstraints<'a> {
     pub permitted_ip: Vec<&'a [u8]>,
     /// Excluded IP ranges.
     pub excluded_ip: Vec<&'a [u8]>,
-    /// Whether it constrains a kind of name this library doesn't check (e-mail, directory
-    /// names…): certificates below must then have no names of that kind, which TLS servers'
-    /// don't; recorded so that `path` can be strict about it.
-    pub other_kinds: bool,
+    /// Permitted directory names (as a certificate's subject is), each as DER.
+    pub permitted_directory: Vec<&'a [u8]>,
+    /// Excluded directory names.
+    pub excluded_directory: Vec<&'a [u8]>,
+    /// The kinds of name it constrains that this library doesn't compare (e-mail, web
+    /// addresses…), as [`Certificate::other_names`] counts them: a certificate below with a name
+    /// of such a kind is refused, as RFC 5280 requires of a constraint that isn't processed.
+    pub other_kinds: u16,
 }
 
 /// A parsed certificate, borrowing from its bytes.
@@ -188,6 +194,11 @@ pub struct Certificate<'a> {
     pub dns_names: Vec<&'a [u8]>,
     /// See `dns_names`.
     pub ip_addresses: Vec<&'a [u8]>,
+    /// Its directory names besides the subject, as DER.
+    pub directory_names: Vec<&'a [u8]>,
+    /// The other kinds of name it has, a bit for each GeneralName tag number (bit 1 is e-mail,
+    /// 6 a web address), an e-mail address in the subject included.
+    pub other_names: u16,
     /// Name constraints, for a CA.
     pub name_constraints: Option<NameConstraints<'a>>,
     /// The subject key identifier and the authority key identifier's key part, as hints for
@@ -239,7 +250,7 @@ fn signature_algorithm(r: &mut Reader<'_>) -> Result<SignatureAlgorithm, Error> 
 }
 
 /// RSASSA-PSS-params (RFC 4055, 3.1), accepted only in the form TLS and the web use: the hash
-/// given, MGF1 with the same hash, and a salt as long as the hash; trailer field 1.
+/// given, MGF1 with the same hash, and a salt as long as the hash.
 fn pss_params(seq: &mut Reader<'_>) -> Result<Hash, Error> {
     let mut p = seq.sequence()?;
     let mut h =
@@ -267,10 +278,13 @@ fn pss_params(seq: &mut Reader<'_>) -> Result<Hash, Error> {
     mgf_hash.finish()?;
     mgf.finish()?;
     m.finish()?;
-    let salt = match p.optional(tag::explicit(2))? {
-        Some(v) => Reader::new(v).small_unsigned()?,
-        None => 20,
+    let number = |v| {
+        let mut r = Reader::new(v);
+        let n = r.small_unsigned()?;
+        r.finish()?;
+        Ok::<_, Error>(n)
     };
+    let salt = p.optional(tag::explicit(2))?.map_or(Ok(20), number)?;
     let want = match hash {
         Hash::Sha256 => 32,
         Hash::Sha384 => 48,
@@ -279,11 +293,7 @@ fn pss_params(seq: &mut Reader<'_>) -> Result<Hash, Error> {
     if salt != want {
         return Err(Error::UnsupportedAlgorithm);
     }
-    if let Some(v) = p.optional(tag::explicit(3))?
-        && Reader::new(v).small_unsigned()? != 1
-    {
-        return Err(Error::UnsupportedAlgorithm);
-    }
+    // The trailer field: only its default, 1, exists, and DER never writes a default out.
     p.finish()?;
     Ok(hash)
 }
@@ -342,42 +352,59 @@ fn name<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], Error> {
             return Err(Error::TooLarge);
         }
         let mut set = Reader::new(parts.read(tag::SET)?);
+        if set.is_empty() {
+            return Err(Error::Der(DerError::BadValue));
+        }
         while !set.is_empty() {
-            let mut atv = set.sequence()?;
-            atv.oid()?;
-            atv.read_any()?;
-            atv.finish()?;
+            attribute(&mut set)?;
         }
     }
     Ok(whole)
 }
 
-/// GeneralNames' DNS names (`[2]` IA5String) and IP addresses (`[7]` OCTET STRING), with
-/// whether any other kind appeared.
-fn general_names<'a>(
-    v: &'a [u8],
-    dns: &mut Vec<&'a [u8]>,
-    ip: &mut Vec<&'a [u8]>,
-) -> Result<bool, Error> {
-    let mut r = Reader::new(v);
-    let mut other = false;
-    while !r.is_empty() {
-        if dns.len() + ip.len() >= MAX_NAMES {
-            return Err(Error::TooLarge);
+/// One attribute of a name: its type, and its value's tag and bytes.
+pub(crate) type Attribute<'a> = (&'a [u8], u8, &'a [u8]);
+
+/// Reads one attribute of a name.
+fn attribute<'a>(set: &mut Reader<'a>) -> Result<Attribute<'a>, Error> {
+    let mut atv = set.sequence()?;
+    let kind = atv.oid()?;
+    let (tag, value, _) = atv.read_any()?;
+    atv.finish()?;
+    Ok((kind, tag, value))
+}
+
+/// The parts of a name already checked by [`name`]: each a list of attributes.
+pub(crate) fn name_parts(der: &[u8]) -> Vec<Vec<Attribute<'_>>> {
+    let mut out = Vec::new();
+    let Ok(mut parts) = Reader::new(der).sequence() else { return out };
+    while let Ok(set) = parts.read(tag::SET) {
+        let mut set = Reader::new(set);
+        let mut part = Vec::new();
+        while let Ok(a) = attribute(&mut set) {
+            part.push(a);
         }
-        let (t, value, _) = r.read_any()?;
-        match t {
-            0x82 => {
-                if !value.is_ascii() {
-                    return Err(Error::BadExtension);
-                }
-                dns.push(value);
-            }
-            0x87 => ip.push(value),
-            _ => other = true,
-        }
+        out.push(part);
     }
-    Ok(other)
+    out
+}
+
+/// The bit in [`Certificate::other_names`] for the GeneralName tagged `t` (0xa0, 0x81…).
+fn kind_bit(t: u8) -> Result<u16, Error> {
+    match t & 0x1f {
+        n @ 0..=8 if t & 0x80 != 0 => Ok(1 << n),
+        _ => Err(Error::BadExtension),
+    }
+}
+
+/// Whether `d` is a DNS name a constraint may give: labels of letters, digits, `-` and `_`,
+/// perhaps with a dot in front; or nothing, which means every name. Anything else (a wildcard,
+/// a final dot) would silently never match, which for an exclusion is the wrong way to fail.
+fn constrains_dns(d: &[u8]) -> bool {
+    let label = |l: &[u8]| {
+        !l.is_empty() && l.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    d.is_empty() || d.strip_prefix(b".").unwrap_or(d).split(|b| *b == b'.').all(label)
 }
 
 impl<'a> Certificate<'a> {
@@ -406,6 +433,7 @@ impl<'a> Certificate<'a> {
         let mut cert = outer.sequence()?;
         outer.finish()?;
         let tbs = cert.read_whole(tag::SEQUENCE)?;
+        let outer_bytes = cert.clone().read_whole(tag::SEQUENCE)?;
         let outer_alg = algorithm(&mut cert)?;
         let signature = cert.bit_string_bytes()?;
         cert.finish()?;
@@ -424,23 +452,35 @@ impl<'a> Certificate<'a> {
             }
             None => 1,
         };
+        // (Negative ones exist, from CAs that made a mistake; needless leading bytes don't read.)
         let serial = t.read(tag::INTEGER)?;
-        if serial.is_empty() || serial.len() > 21 {
+        let padded = matches!(serial, [0, b, ..] if b & 0x80 == 0)
+            || matches!(serial, [0xff, b, ..] if b & 0x80 != 0);
+        if serial.is_empty() || serial.len() > 21 || padded {
             return Err(Error::Der(DerError::BadValue));
         }
+        // The signature covers only the one inside, so the two must be the same bytes.
+        let inner_bytes = t.clone().read_whole(tag::SEQUENCE)?;
         let inner_alg = algorithm(&mut t)?;
-        if inner_alg != outer_alg {
+        if inner_alg != outer_alg || inner_bytes != outer_bytes {
             return Err(Error::AlgorithmMismatch);
         }
         let issuer = name(&mut t)?;
+        if name_parts(issuer).is_empty() {
+            return Err(Error::Der(DerError::BadValue));
+        }
         let mut validity = t.sequence()?;
         let (not_before, not_after) = (validity.time()?, validity.time()?);
         validity.finish()?;
         let subject = name(&mut t)?;
         let key = public_key(&mut t)?;
         // Unique identifiers (v2 and v3 only), which nothing uses; skipped.
-        t.optional(tag::implicit(1))?;
-        t.optional(tag::implicit(2))?;
+        let unique =
+            t.optional(tag::implicit(1))?.is_some() | t.optional(tag::implicit(2))?.is_some();
+        if unique && version == 1 {
+            return Err(Error::BadVersion);
+        }
+        let email = name_parts(subject).iter().flatten().any(|a| a.0 == oid::EMAIL_ADDRESS);
         let mut c = Certificate {
             der,
             tbs,
@@ -459,6 +499,8 @@ impl<'a> Certificate<'a> {
             ext_key_usage: None,
             dns_names: Vec::new(),
             ip_addresses: Vec::new(),
+            directory_names: Vec::new(),
+            other_names: if email { 1 << 1 } else { 0 },
             name_constraints: None,
             subject_key_id: None,
             authority_key_id: None,
@@ -474,6 +516,30 @@ impl<'a> Certificate<'a> {
         }
         t.finish()?;
         Ok(c)
+    }
+
+    /// Reads the subject alternative names: DNS names (`[2]` IA5String), IP addresses (`[7]`
+    /// OCTET STRING), directory names (`[4]`), and which other kinds there are.
+    fn alternative_names(&mut self, mut names: Reader<'a>) -> Result<(), Error> {
+        if names.is_empty() {
+            return Err(Error::BadExtension);
+        }
+        let mut count = 0;
+        while !names.is_empty() {
+            count += 1;
+            if count > MAX_NAMES {
+                return Err(Error::TooLarge);
+            }
+            let (t, value, _) = names.read_any()?;
+            match t {
+                0x82 if !value.is_ascii() => return Err(Error::BadExtension),
+                0x82 => self.dns_names.push(value),
+                0x87 => self.ip_addresses.push(value),
+                0xa4 => self.directory_names.push(directory_name(value)?),
+                _ => self.other_names |= kind_bit(t)?,
+            }
+        }
+        Ok(())
     }
 
     /// Reads the extensions.
@@ -508,6 +574,10 @@ impl<'a> Certificate<'a> {
                         }
                     }
                     if bc.peek_tag() == Some(tag::INTEGER) {
+                        // (Only a CA may have one.)
+                        if !self.ca {
+                            return Err(Error::BadExtension);
+                        }
                         self.path_len = Some(bc.small_unsigned()?);
                     }
                     bc.finish()?;
@@ -541,8 +611,7 @@ impl<'a> Certificate<'a> {
                     self.ext_key_usage = Some(server);
                 }
                 oid::SUBJECT_ALT_NAME => {
-                    let names = v.read(tag::SEQUENCE)?;
-                    general_names(names, &mut self.dns_names, &mut self.ip_addresses)?;
+                    self.alternative_names(v.sequence()?)?;
                 }
                 oid::NAME_CONSTRAINTS => {
                     self.name_constraints = Some(name_constraints(&mut v)?);
@@ -569,11 +638,20 @@ impl<'a> Certificate<'a> {
     }
 }
 
+/// A GeneralName's directoryName: a Name inside an explicit tag, whose contents are `v`.
+fn directory_name(v: &[u8]) -> Result<&[u8], Error> {
+    let mut r = Reader::new(v);
+    let n = name(&mut r)?;
+    r.finish()?;
+    Ok(n)
+}
+
 /// NameConstraints (RFC 5280, 4.2.1.10): permitted `[0]` and excluded `[1]` subtrees, each a
 /// GeneralSubtree whose minimum is 0 and maximum absent, as the RFC requires.
-fn name_constraints<'a>(v: &mut Reader<'a>) -> Result<NameConstraints<'a>, Error> {
+pub(crate) fn name_constraints<'a>(v: &mut Reader<'a>) -> Result<NameConstraints<'a>, Error> {
     let mut nc = v.sequence()?;
     let mut out = NameConstraints::default();
+    let mut count = 0;
     for (t, excluded) in [(tag::explicit(0), false), (tag::explicit(1), true)] {
         let Some(trees) = nc.optional(t)? else { continue };
         let mut trees = Reader::new(trees);
@@ -582,18 +660,21 @@ fn name_constraints<'a>(v: &mut Reader<'a>) -> Result<NameConstraints<'a>, Error
             let (t, value, _) = subtree.read_any()?;
             // minimum and maximum: DER leaves out the default 0, and the RFC forbids a maximum.
             subtree.finish()?;
-            let (dns, ip) = if excluded {
-                (&mut out.excluded_dns, &mut out.excluded_ip)
+            let (dns, ip, directory) = if excluded {
+                (&mut out.excluded_dns, &mut out.excluded_ip, &mut out.excluded_directory)
             } else {
-                (&mut out.permitted_dns, &mut out.permitted_ip)
+                (&mut out.permitted_dns, &mut out.permitted_ip, &mut out.permitted_directory)
             };
             match t {
-                0x82 => dns.push(value),
+                0x82 if constrains_dns(value) => dns.push(value),
+                0x82 => return Err(Error::BadExtension),
+                0xa4 => directory.push(directory_name(value)?),
                 0x87 if value.len() == 8 || value.len() == 32 => ip.push(value),
                 0x87 => return Err(Error::BadExtension),
-                _ => out.other_kinds = true,
+                _ => out.other_kinds |= kind_bit(t)?,
             }
-            if dns.len() + ip.len() > MAX_NAMES {
+            count += 1;
+            if count > MAX_NAMES {
                 return Err(Error::TooLarge);
             }
         }

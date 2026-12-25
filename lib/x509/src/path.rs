@@ -8,19 +8,23 @@
 //! whose name is its issuer's name and whose key checks its signature, and so on up to a root in
 //! the trust store. Servers send incomplete, extra or misordered chains, so more than one path
 //! is tried, in a depth-first search bounded both in length and in signature checks (so that a
-//! crafted chain can't make it work forever). Along the chosen path every certificate must be
+//! crafted chain can't make it work for long). Along the chosen path every certificate must be
 //! within its dates, every issuer a CA allowed to issue (basic constraints, key usage, path
 //! length), the server's certificate meant for servers (extended key usage), the name asked for
 //! among its names, and every name below a CA within that CA's name constraints.
 
-use crate::cert::{Certificate, Error as CertError, NameConstraints, PublicKey};
+use crate::cert::{
+    Attribute, Certificate, Error as CertError, NameConstraints, PublicKey, name_parts,
+};
 use crate::verify::signature_ok;
 use alloc::vec::Vec;
 
 /// The most certificates a server may send (note 0039, section 3).
 pub const MAX_CHAIN: usize = 8;
-/// The most signatures checked while looking for a path.
-const MAX_SIGNATURE_CHECKS: usize = 64;
+/// The most steps (an issuer tried for a certificate) while looking for a path.
+const MAX_STEPS: usize = 64;
+/// The most comparisons of a name with a constraint, for one server.
+const MAX_COMPARISONS: usize = 100_000;
 /// Key usage bits.
 const DIGITAL_SIGNATURE: u16 = 1;
 const KEY_CERT_SIGN: u16 = 1 << 5;
@@ -75,6 +79,10 @@ pub struct TrustAnchor<'a> {
     pub subject: &'a [u8],
     /// Its key.
     pub key: PublicKey<'a>,
+    /// When it becomes valid and stops being valid (seconds since 1970).
+    pub validity: (i64, i64),
+    /// How many CAs may be below it, if it says.
+    pub path_len: Option<u64>,
     /// Name constraints on what it may issue, if any.
     pub name_constraints: Option<NameConstraints<'a>>,
     /// Certificates it issued with a start date after this (seconds since 1970) aren't trusted.
@@ -87,6 +95,8 @@ impl<'a> TrustAnchor<'a> {
         TrustAnchor {
             subject: c.subject,
             key: c.key,
+            validity: (c.not_before, c.not_after),
+            path_len: c.path_len,
             name_constraints: c.name_constraints.clone(),
             distrust_after: None,
         }
@@ -115,9 +125,9 @@ pub struct Context<'r, 'a> {
 /// Whether `pattern` (a DNS name from a certificate) matches `host` (lower case, without a
 /// final dot): equal ignoring case, or a wildcard "*.rest" matching exactly one label in place
 /// of the "*". The wildcard must be the whole left-most label, and at least two labels must
-/// follow it ("*.com" matches nothing) (RFC 9525, 6.3).
+/// follow it ("*.com" matches nothing) (RFC 9525, 6.3). A name written with a final dot in a
+/// certificate matches nothing (RFC 5280, 4.2.1.6 has no such form).
 fn dns_matches(pattern: &[u8], host: &[u8]) -> bool {
-    let pattern = pattern.strip_suffix(b".").unwrap_or(pattern);
     if let Some(rest) = pattern.strip_prefix(b"*.") {
         if rest.contains(&b'*') || rest.iter().filter(|b| **b == b'.').count() < 1 {
             return false;
@@ -129,10 +139,9 @@ fn dns_matches(pattern: &[u8], host: &[u8]) -> bool {
     !pattern.contains(&b'*') && pattern.eq_ignore_ascii_case(host)
 }
 
-/// Whether DNS `name` is within constraint `c` (RFC 5280, 4.2.1.10): "example.com" covers it and
+/// Whether DNS `name`, which has no wildcard, is within constraint `c` (RFC 5280, 4.2.1.10): "example.com" covers it and
 /// every name below; ".example.com" (as OpenSSL writes them) only the names below.
 fn dns_within(name: &[u8], c: &[u8]) -> bool {
-    let name = name.strip_prefix(b"*.").unwrap_or(name);
     if c.is_empty() {
         return true;
     }
@@ -145,6 +154,74 @@ fn dns_within(name: &[u8], c: &[u8]) -> bool {
             && name[name.len() - c.len() - 1] == b'.')
 }
 
+/// Whether everything `name` can stand for is within `c`. "*.example.com" stands for the names
+/// one label below example.com, so ".example.com" covers it too.
+fn dns_permitted(name: &[u8], c: &[u8]) -> bool {
+    match name.strip_prefix(b"*.") {
+        Some(rest) => {
+            dns_within(rest, c)
+                || c.strip_prefix(b".").is_some_and(|c| c.eq_ignore_ascii_case(rest))
+        }
+        None => dns_within(name, c),
+    }
+}
+
+/// Whether anything `name` can stand for is within `c`: as well as the above, "*.example.com" can
+/// stand for "secret.example.com" itself.
+fn dns_excluded(name: &[u8], c: &[u8]) -> bool {
+    dns_permitted(name, c)
+        || name.strip_prefix(b"*.").is_some_and(|rest| {
+            let dot = c.iter().position(|b| *b == b'.');
+            dot.is_some_and(|d| d > 0 && c[d + 1..].eq_ignore_ascii_case(rest))
+        })
+}
+
+/// Whether two attributes of directory names are the same, ignoring case and how the text is
+/// encoded (RFC 5280, 7.1), or `None` if that can't be told: old encodings aren't read here.
+fn same_attribute(a: Attribute<'_>, b: Attribute<'_>) -> Option<bool> {
+    // UTF8String, PrintableString and IA5String, which are all UTF-8 (or ASCII, a part of it).
+    let text = |t: u8| matches!(t, 0x0c | 0x13 | 0x16);
+    // Words, so that spaces at the ends don't count, nor how many there are between words.
+    let words = |v: &[u8]| -> Vec<Vec<u8>> {
+        let words = v.split(|b| *b == b' ').filter(|w| !w.is_empty());
+        words.map(<[u8]>::to_ascii_lowercase).collect()
+    };
+    if a.0 != b.0 {
+        Some(false)
+    } else if (a.1, a.2) == (b.1, b.2) || (text(a.1) && text(b.1) && words(a.2) == words(b.2)) {
+        Some(true)
+    } else if text(a.1) && text(b.1) && a.2.is_ascii() && b.2.is_ascii() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether directory name `name` is within `c`: starts with all of `c`'s parts, in order. `None`
+/// if that can't be told.
+fn directory_within(name: &[u8], c: &[u8]) -> Option<bool> {
+    let (name, c) = (name_parts(name), name_parts(c));
+    if name.len() < c.len() {
+        return Some(false);
+    }
+    let mut sure = true;
+    for (n, c) in name.iter().zip(&c) {
+        if n.len() != c.len() {
+            return Some(false);
+        }
+        // A part is a set: each attribute of one must be somewhere in the other.
+        for a in c {
+            let answers = n.iter().map(|b| same_attribute(*a, *b));
+            match answers.max_by_key(|x| x.map_or(1, |same| if same { 2 } else { 0 })) {
+                Some(Some(true)) => {}
+                Some(None) => sure = false,
+                _ => return Some(false),
+            }
+        }
+    }
+    sure.then_some(true)
+}
+
 /// Whether IP `addr` is within `c`, an address and a mask of the same family.
 fn ip_within(addr: &[u8], c: &[u8]) -> bool {
     let half = c.len() / 2;
@@ -152,17 +229,37 @@ fn ip_within(addr: &[u8], c: &[u8]) -> bool {
         && addr.iter().zip(&c[..half]).zip(&c[half..]).all(|((a, n), m)| a & m == n & m)
 }
 
+/// How many comparisons [`names_allowed`] may make.
+fn comparisons(c: &Certificate<'_>, nc: &NameConstraints<'_>) -> usize {
+    c.dns_names.len() * (nc.permitted_dns.len() + nc.excluded_dns.len())
+        + c.ip_addresses.len() * (nc.permitted_ip.len() + nc.excluded_ip.len())
+        + (c.directory_names.len() + 1)
+            * (nc.permitted_directory.len() + nc.excluded_directory.len())
+}
+
 /// Whether every name of `c` is allowed by `nc`.
 fn names_allowed(c: &Certificate<'_>, nc: &NameConstraints<'_>) -> bool {
     let dns_ok = |d: &[u8]| {
-        !nc.excluded_dns.iter().any(|x| dns_within(d, x))
-            && (nc.permitted_dns.is_empty() || nc.permitted_dns.iter().any(|p| dns_within(d, p)))
+        !nc.excluded_dns.iter().any(|x| dns_excluded(d, x))
+            && (nc.permitted_dns.is_empty() || nc.permitted_dns.iter().any(|p| dns_permitted(d, p)))
     };
+    // Where a comparison can't be told, it counts against the name.
+    let directory_ok = |d: &[u8]| {
+        !nc.excluded_directory.iter().any(|x| directory_within(d, x) != Some(false))
+            && (nc.permitted_directory.is_empty()
+                || nc.permitted_directory.iter().any(|p| directory_within(d, p) == Some(true)))
+    };
+    // An empty subject isn't a name.
+    let subject_ok = name_parts(c.subject).is_empty() || directory_ok(c.subject);
     let ip_ok = |a: &[u8]| {
         !nc.excluded_ip.iter().any(|x| ip_within(a, x))
             && (nc.permitted_ip.is_empty() || nc.permitted_ip.iter().any(|p| ip_within(a, p)))
     };
-    c.dns_names.iter().all(|d| dns_ok(d)) && c.ip_addresses.iter().all(|a| ip_ok(a))
+    c.dns_names.iter().all(|d| dns_ok(d))
+        && c.ip_addresses.iter().all(|a| ip_ok(a))
+        && subject_ok
+        && c.directory_names.iter().all(|d| directory_ok(d))
+        && c.other_names & nc.other_kinds == 0
 }
 
 /// The search's state: the parsed chain, and the work done.
@@ -170,7 +267,12 @@ struct Search<'c, 'r, 'a> {
     end: &'c Certificate<'a>,
     intermediates: &'c [Certificate<'a>],
     ctx: &'c Context<'r, 'a>,
-    checks: usize,
+    steps: usize,
+    comparisons: usize,
+    /// Signatures already checked, by issuer (a root's number, or an intermediate's after them)
+    /// and certificate: a search that comes back to a pair doesn't check it again. A stranger
+    /// chooses the certificates, and with them how long a check takes.
+    checked: Vec<(usize, *const u8, bool)>,
     /// The most specific reason a path failed, reported if none succeeds.
     best: Error,
 }
@@ -183,51 +285,97 @@ impl Search<'_, '_, '_> {
         }
     }
 
-    fn signature(&mut self, key: &PublicKey<'_>, c: &Certificate<'_>) -> Result<bool, Error> {
-        self.checks += 1;
-        if self.checks > MAX_SIGNATURE_CHECKS {
-            return Err(Error::TooMuchWork);
+    /// Whether issuer number `issuer`, whose key is `key`, signed `c`.
+    fn signature(&mut self, issuer: usize, key: &PublicKey<'_>, c: &Certificate<'_>) -> bool {
+        // (Each certificate's bytes are in one place, so where they are says which it is.)
+        let which = c.der.as_ptr();
+        if let Some(known) = self.checked.iter().find(|k| (k.0, k.1) == (issuer, which)) {
+            return known.2;
         }
-        Ok(signature_ok(key, c.signature_algorithm, c.tbs, c.signature))
+        let ok = signature_ok(key, c.signature_algorithm, c.tbs, c.signature);
+        self.checked.push((issuer, which, ok));
+        ok
     }
 
-    /// Dates, for a certificate on a candidate path.
-    fn dates(&self, c: &Certificate<'_>) -> Result<(), Error> {
+    /// Counts one more issuer tried.
+    fn step(&mut self) -> Result<(), Error> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS { Err(Error::TooMuchWork) } else { Ok(()) }
+    }
+
+    /// Whether now is between two dates.
+    fn dates(&self, (from, to): (i64, i64)) -> Result<(), Error> {
         let now = self.ctx.now;
-        if now >= c.not_before && now <= c.not_after {
-            return Ok(());
+        if now < from {
+            Err(Error::NotYetValid)
+        } else if now > to {
+            Err(Error::Expired)
+        } else {
+            Ok(())
         }
-        if now < self.ctx.built {
-            return Err(Error::ClockNotSet);
-        }
-        Err(if now < c.not_before { Error::NotYetValid } else { Error::Expired })
     }
 
-    /// Checks `issuer` as a CA for a path where `below` certificates (including the end
-    /// entity) are under it, `cas_below` of them CAs.
-    fn ca_ok(
-        &self,
-        issuer: &Certificate<'_>,
-        cas_below: usize,
-        path: &[usize],
-    ) -> Result<(), Error> {
-        if issuer.version == 3 && !issuer.ca {
+    /// How many of the CAs on `path` count towards a path length: a CA's new key signed by its
+    /// old one (the same name twice) isn't one more CA (RFC 5280, 6.1.4 (l)).
+    fn cas(&self, path: &[usize]) -> u64 {
+        let counts = |i: &&usize| {
+            let c = &self.intermediates[**i];
+            c.subject != c.issuer
+        };
+        path.iter().filter(counts).count() as u64
+    }
+
+    /// Checks `issuer` as a CA with `path` below it, all but its name constraints.
+    fn ca_ok(&self, issuer: &Certificate<'_>, path: &[usize]) -> Result<(), Error> {
+        // (A version 1 certificate has no way to say it is a CA, so it isn't one here.)
+        if !issuer.ca {
             return Err(Error::NotCa);
         }
         if issuer.key_usage.is_some_and(|k| k & KEY_CERT_SIGN == 0) {
             return Err(Error::NotCa);
         }
-        if issuer.path_len.is_some_and(|n| (cas_below as u64) > n) {
+        if issuer.path_len.is_some_and(|n| self.cas(path) > n) {
             return Err(Error::PathTooLong);
         }
         if issuer.ext_key_usage == Some(false) {
             return Err(Error::NotForServers);
         }
-        self.dates(issuer)?;
-        if let Some(nc) = &issuer.name_constraints {
-            let below = path.iter().map(|i| &self.intermediates[*i]);
-            if !names_allowed(self.end, nc) || below.into_iter().any(|c| !names_allowed(c, nc)) {
+        self.dates((issuer.not_before, issuer.not_after))
+    }
+
+    /// Checks everything below a CA with constraints `nc`, `path` and the server's own
+    /// certificate, against them.
+    fn constrained(&mut self, nc: &NameConstraints<'_>, path: &[usize]) -> Result<(), Error> {
+        // (A CA's own renewal is let by, as RFC 5280, 6.1.4 (b) says.)
+        let below = path.iter().map(|i| &self.intermediates[*i]).filter(|c| c.subject != c.issuer);
+        for c in below.chain([self.end]) {
+            self.comparisons += comparisons(c, nc);
+            if self.comparisons > MAX_COMPARISONS {
+                return Err(Error::TooMuchWork);
+            }
+            if !names_allowed(c, nc) {
                 return Err(Error::NameConstraints);
+            }
+        }
+        Ok(())
+    }
+
+    /// The last checks, on a whole path to `root`: its limits, and every CA's name constraints
+    /// (left until now because they can take long, and few paths get this far).
+    fn whole_path_ok(&mut self, root: &TrustAnchor<'_>, path: &[usize]) -> Result<(), Error> {
+        self.dates(root.validity)?;
+        if root.path_len.is_some_and(|n| self.cas(path) > n) {
+            return Err(Error::PathTooLong);
+        }
+        if root.distrust_after.is_some_and(|after| self.end.not_before > after) {
+            return Err(Error::Distrusted);
+        }
+        if let Some(nc) = &root.name_constraints {
+            self.constrained(nc, path)?;
+        }
+        for (at, i) in path.iter().enumerate() {
+            if let Some(nc) = &self.intermediates[*i].name_constraints {
+                self.constrained(nc, &path[..at])?;
             }
         }
         Ok(())
@@ -237,29 +385,20 @@ impl Search<'_, '_, '_> {
     /// intermediate on it). `path` holds the intermediates used so far.
     fn issuer_of(&mut self, c: &Certificate<'_>, path: &mut Vec<usize>) -> Result<(), Error> {
         // A root?
-        for root in self.ctx.roots {
+        for (n, root) in self.ctx.roots.iter().enumerate() {
             if root.subject != c.issuer {
                 continue;
             }
-            if !self.signature(&root.key, c)? {
+            self.step()?;
+            if !self.signature(n, &root.key, c) {
                 self.note(Error::BadSignature);
                 continue;
             }
-            if let Some(nc) = &root.name_constraints {
-                let ok = names_allowed(self.end, nc)
-                    && path.iter().all(|i| names_allowed(&self.intermediates[*i], nc));
-                if !ok {
-                    self.note(Error::NameConstraints);
-                    continue;
-                }
+            match self.whole_path_ok(root, path) {
+                Ok(()) => return Ok(()),
+                Err(Error::TooMuchWork) => return Err(Error::TooMuchWork),
+                Err(e) => self.note(e),
             }
-            if let Some(after) = root.distrust_after
-                && self.end.not_before > after
-            {
-                self.note(Error::Distrusted);
-                continue;
-            }
-            return Ok(());
         }
         // An intermediate not yet on the path.
         if path.len() + 1 >= MAX_CHAIN {
@@ -270,11 +409,14 @@ impl Search<'_, '_, '_> {
             if path.contains(&i) || candidate.subject != c.issuer {
                 continue;
             }
-            if !self.signature(&candidate.key, c)? {
+            self.step()?;
+            // Signed by it first, so that a stranger's look-alike doesn't choose the reason
+            // reported.
+            if !self.signature(self.ctx.roots.len() + i, &candidate.key, c) {
                 self.note(Error::BadSignature);
                 continue;
             }
-            if let Err(e) = self.ca_ok(candidate, path.len(), path) {
+            if let Err(e) = self.ca_ok(candidate, path) {
                 self.note(e);
                 continue;
             }
@@ -300,9 +442,23 @@ pub fn verify_server(
     if chain.is_empty() || chain.len() > MAX_CHAIN {
         return Err(Error::BadChain);
     }
+    // Dates mean nothing by a clock that hasn't been set, whether they seem right or wrong: an
+    // old certificate, whose key may be known by now, would be in date again.
+    if ctx.now < ctx.built {
+        return Err(Error::ClockNotSet);
+    }
     let end = Certificate::parse(chain[0])?;
-    let intermediates =
-        chain[1..].iter().map(|d| Certificate::parse(d)).collect::<Result<Vec<_>, _>>()?;
+    // Servers send certificates that aren't needed (an old root, a cross-signature on a curve we
+    // don't have). One that can't be read can't be on a path; it is the reason given only if
+    // there turns out to be no path.
+    let mut unreadable = None;
+    let mut intermediates = Vec::new();
+    for der in &chain[1..] {
+        match Certificate::parse(der) {
+            Ok(c) => intermediates.push(c),
+            Err(e) => unreadable = unreadable.or(Some(e)),
+        }
+    }
     // The server's own certificate.
     if end.ca || end.key_usage.is_some_and(|k| k & DIGITAL_SIGNATURE == 0) {
         return Err(Error::BadEndEntity);
@@ -313,7 +469,11 @@ pub fn verify_server(
     let named = match name {
         ServerName::Dns(host) => {
             let host = host.strip_suffix('.').unwrap_or(host).as_bytes();
-            end.dns_names.iter().any(|p| dns_matches(p, host))
+            // An address, however it is written, matches only IP entries. (No top-level domain
+            // is a number.)
+            let last = host.rsplit(|b| *b == b'.').next().unwrap_or(host);
+            !last.iter().all(u8::is_ascii_digit)
+                && end.dns_names.iter().any(|p| dns_matches(p, host))
         }
         ServerName::Ip(addr) => end.ip_addresses.contains(&addr),
     };
@@ -324,11 +484,16 @@ pub fn verify_server(
         end: &end,
         intermediates: &intermediates,
         ctx,
-        checks: 0,
+        steps: 0,
+        comparisons: 0,
+        checked: Vec::new(),
         best: Error::UnknownIssuer,
     };
-    search.dates(&end)?;
-    search.issuer_of(&end, &mut Vec::new())
+    search.dates((end.not_before, end.not_after))?;
+    match (search.issuer_of(&end, &mut Vec::new()), unreadable) {
+        (Err(Error::UnknownIssuer), Some(e)) => Err(Error::Certificate(e)),
+        (answer, _) => answer,
+    }
 }
 
 #[cfg(test)]
@@ -339,7 +504,7 @@ mod tests {
     fn names_match_as_rfc9525_says() {
         assert!(dns_matches(b"www.example.com", b"www.example.com"));
         assert!(dns_matches(b"WWW.Example.COM", b"www.example.com"));
-        assert!(dns_matches(b"www.example.com.", b"www.example.com"));
+        assert!(!dns_matches(b"www.example.com.", b"www.example.com"), "no final dot");
         assert!(dns_matches(b"*.example.com", b"www.example.com"));
         assert!(!dns_matches(b"*.example.com", b"example.com"), "one label, not none");
         assert!(!dns_matches(b"*.example.com", b"a.b.example.com"), "one label, not two");
@@ -356,7 +521,12 @@ mod tests {
         assert!(!dns_within(b"eviltest.pbr", b"test.pbr"), "a whole label");
         assert!(dns_within(b"www.test.pbr", b".test.pbr"));
         assert!(!dns_within(b"test.pbr", b".test.pbr"), "below only");
-        assert!(dns_within(b"*.media.test.pbr", b"test.pbr"));
+        assert!(dns_permitted(b"*.media.test.pbr", b"test.pbr"));
+        assert!(dns_permitted(b"*.test.pbr", b".test.pbr"));
+        assert!(!dns_permitted(b"*.test.pbr", b"a.test.pbr"), "only some of them");
+        assert!(dns_excluded(b"*.test.pbr", b"a.test.pbr"), "one of them");
+        assert!(!dns_excluded(b"*.test.pbr", b"b.a.test.pbr"), "a wildcard is one label");
+        assert!(!dns_excluded(b"*.test.pbr", b".a.test.pbr"), "only names below a");
         assert!(ip_within(&[192, 168, 77, 9], &[192, 168, 77, 0, 255, 255, 255, 0]));
         assert!(!ip_within(&[192, 168, 78, 9], &[192, 168, 77, 0, 255, 255, 255, 0]));
         assert!(!ip_within(&[0; 16], &[192, 168, 77, 0, 255, 255, 255, 0]), "another family");
