@@ -57,7 +57,9 @@ jobs:
           sudo chown -R someone-else: /home/someone-else
           git clone --quiet "file://$PWD" /tmp/a
           sudo mkdir -p /tmp/b/deeper && sudo chown -R someone-else: /tmp/b
-          sudo -u someone-else git clone --quiet "file://$PWD" /tmp/b/deeper/rock
+          # (From the first copy: nobody else may look into the runner's home.)
+          chmod -R a+rX /tmp/a
+          cd /tmp && sudo -u someone-else git clone --quiet file:///tmp/a /tmp/b/deeper/rock
       - name: Build it here and now
         run: cd /tmp/a && cargo xtask build --release
       - name: Build it as someone else, elsewhere, tomorrow, with other settings
