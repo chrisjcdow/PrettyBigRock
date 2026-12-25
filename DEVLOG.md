@@ -2240,3 +2240,21 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
 - A rule of RFC 5280 (dates before 2050 in the short form) had to go: one of Mozilla's roots breaks it.
 - The nightly timing workflow, started by hand from `main`, tested `m8` and passed on both kinds
   of processor.
+
+25 December, stage 8b, rounds 2 to 4.
+- **Round 2** (four sessions, on the fixed code): no way in from outside. A simulator of the clock,
+  85,000 days of it, found that my new rules still let one dishonest operator outvote the only
+  plain server that contradicted it, and lost the clock for good on some honest networks. Secrets
+  were still on dead stacks in other forms, which no wiping of variables reaches: hence
+  `wipe::clearing_stack`. Two of round 1's stricter rules refused honest certificates and sites.
+- **Round 3** (two): only small things, except that round 2 had broken the clock on networks without
+  IPv6. The logic was in `services/net`, where nothing tests it; it is now `lib/net`'s `Timekeeper`.
+- **Round 4** (one, the clock): its rules held. It joined the two simulators, and found two old
+  faults below them: IPv6 addresses made without end by one router advertisement, and DNS over TCP
+  asked for without limit.
+- **Worth keeping in mind**: each round's worst finding was in the fixes of the one before. Code in a
+  service has no host tests, so logic belongs in a library, with the service only driving it.
+- **CI failed once** on `28c8a40`, on the runner: it read the serial log while QEMU was in the middle
+  of writing a "—", `read_to_string` refused the whole file, and the log seemed empty.
+- The self-test's clock check had a fixed limit of 1,000 ns, too little for an emulated machine that
+  is slow between two calls; it now works out how much is right.

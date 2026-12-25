@@ -511,3 +511,107 @@ fn a_truncated_answer_is_asked_again_over_tcp() {
     let got = n.lookup("many.test.pbr").unwrap();
     assert_eq!(got.len(), 40);
 }
+
+/// A DNS server that answers for one family and says nothing about the other (there are
+/// such home routers). While the second half is waited for, the resolver must not say "at once".
+#[test]
+fn half_an_answer_doesnt_make_the_service_spin() {
+    let mut n = Net::new();
+    n.answer("www.test.pbr", kind::A, |id| {
+        let a = [a_record("www.test.pbr", [192, 168, 77, 1], 300)];
+        response(id, 0, false, "www.test.pbr", kind::A, &a, None)
+    });
+    let _ = n.r.resolve(&mut n.a, "www.test.pbr", n.now).unwrap();
+    // (By hand: `Net::run` would never come back.)
+    let mut late = 0;
+    for ms in 0..15_000u64 {
+        n.now = T0 + Duration::ms(ms);
+        for _ in 0..10 {
+            while let Some((_, f)) = n.a.transmit() {
+                n.b.receive(n.cb, &f, n.now);
+            }
+            while let Some(e) = n.b.event() {
+                n.serve(&e);
+            }
+            while let Some((_, f)) = n.b.transmit() {
+                n.a.receive(n.ca, &f, n.now);
+            }
+            while let Some(e) = n.a.event() {
+                n.r.handle(&mut n.a, &e, n.now);
+            }
+        }
+        // (The first poll does what is due; the second says when to come back.)
+        n.r.poll(&mut n.a, n.now);
+        let due = n.r.poll(&mut n.a, n.now);
+        late += u32::from(due.is_some_and(|t| t <= n.now));
+    }
+    assert!(n.r.finished().is_some());
+    assert_eq!(
+        late, 0,
+        "for {late} ms the resolver asked to be called at once, with nothing to do"
+    );
+}
+
+/// Whoever answers DNS says "too long, ask over TCP" again and again.
+#[test]
+fn a_server_that_keeps_saying_truncated_cant_hold_a_lookup_or_open_connections() {
+    let mut n = Net::new();
+    n.silent = true;
+    n.r.resolve(&mut n.a, "www.test.pbr", n.now).unwrap();
+    // The two questions, taken off the wire at the server.
+    let mut asked = Vec::new();
+    for _ in 0..20 {
+        while let Some((_, f)) = n.a.transmit() {
+            n.b.receive(n.cb, &f, n.now);
+        }
+        while let Some((_, f)) = n.b.transmit() {
+            n.a.receive(n.ca, &f, n.now);
+        }
+        while let Some(d) = n.b.udp_receive(n.server) {
+            asked.push((d.from, d.port, d.data));
+        }
+    }
+    let (to, port, q) =
+        asked.into_iter().find(|a| a.2.windows(5).any(|w| w == [b'r', 0, 0, 1, 0])).unwrap();
+    let id = u16::from_be_bytes([q[0], q[1]]);
+    let mut most = 0;
+    for _ in 0..200 {
+        let m = response(id, 0, true, "www.test.pbr", kind::A, &[], None);
+        n.b.udp_send(n.server, to, port, &m, None, n.now).unwrap();
+        for _ in 0..4 {
+            while let Some((_, f)) = n.b.transmit() {
+                n.a.receive(n.ca, &f, n.now);
+            }
+            while let Some(e) = n.a.event() {
+                n.r.handle(&mut n.a, &e, n.now);
+            }
+            while let Some((_, f)) = n.a.transmit() {
+                if (f[12], f[13]) == (8, 6) {
+                    n.b.receive(n.cb, &f, n.now); // (ARP; the server's TCP port says nothing.)
+                }
+            }
+        }
+        n.now = n.now + Duration::secs(1);
+        n.a.poll(n.now);
+        n.r.poll(&mut n.a, n.now);
+        most = most.max(n.r.tcps.len());
+    }
+    let done = n.r.finished();
+    assert!(done.is_some() && most <= 2, "after 200 s: {done:?}; {most} connections at once");
+}
+
+/// The same, all at once: how many connections one question can be made to open.
+#[test]
+fn one_question_doesnt_open_connections_without_end() {
+    let mut n = Net::new();
+    n.r.resolve(&mut n.a, "www.test.pbr", n.now).unwrap();
+    let (id, q) = n.r.queries.iter().next().map(|(i, q)| (*i, q.subs[1].id)).unwrap();
+    let socket = n.r.queries[&id].subs[1].socket.unwrap();
+    for _ in 0..1000 {
+        let data = response(q, 0, true, "www.test.pbr", kind::A, &[], None);
+        let to = IP_A.into();
+        let d = crate::stack::Datagram { from: IP_B.into(), port: 53, to, card: n.ca, data };
+        n.r.udp_answer(&mut n.a, id, socket, d, n.now);
+    }
+    assert!(n.r.tcps.len() <= 1, "{} connections, each with 64 KiB to receive in", n.r.tcps.len());
+}

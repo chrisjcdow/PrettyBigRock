@@ -1375,3 +1375,78 @@ fn multicast_macs_cover_all_nodes_and_each_solicited_node_group() {
     );
     assert!(s.multicast_macs(CardId(7)).is_empty());
 }
+
+/// How many addresses a prefix makes in the last seconds it is preferred. (RFC 8981,
+/// section 3.4, item 5: a temporary address is only made if it would stay preferred for longer than
+/// REGEN_ADVANCE.)
+fn temporaries_and_polls(preferred: u32, wait: u64) -> (usize, usize, usize) {
+    let (mut s, c, mut now) = slaac_ready();
+    s.receive(c, &ra_frame(u32::MAX, preferred), now);
+    let until = now + Duration::secs(wait);
+    let (mut polls, mut same, mut frames) = (0, 0, 0);
+    loop {
+        let next = s.poll(now);
+        while s.transmit().is_some() {
+            frames += 1;
+        }
+        let Some(t) = next.filter(|t| *t <= until) else { break };
+        // As the service does: told to come back now, it comes back now (say 50 us later).
+        if t <= now {
+            same += 1;
+            now = now + Duration(50_000);
+        } else {
+            now = t;
+        }
+        polls += 1;
+        if polls > 5000 {
+            break;
+        }
+    }
+    (s.ipv6(c).iter().filter(|a| a.temporary).count(), same, frames)
+}
+
+#[test]
+fn a_prefix_soon_no_longer_preferred_doesnt_make_addresses_without_end() {
+    let (n, spun, frames) = temporaries_and_polls(4, 10);
+    assert!(
+        n <= 2,
+        "one advertisement: {n} temporary addresses, {spun} polls at once, {frames} frames"
+    );
+}
+
+#[test]
+fn a_router_that_goes_away_doesnt_make_addresses_without_end() {
+    let (n, spun, frames) = temporaries_and_polls(1800, 1900);
+    assert!(n <= 2, "{n} temporary addresses, {spun} polls at once, {frames} frames");
+}
+
+/// The same in real time, one forged advertisement every four seconds for a minute.
+#[test]
+#[ignore = "takes a minute"]
+fn temporaries_in_real_time() {
+    let (mut s, c, start) = slaac_ready();
+    let clock = std::time::Instant::now();
+    let (mut next_ra, mut slowest) = (start, 0);
+    loop {
+        let now = start + Duration(clock.elapsed().as_nanos() as u64);
+        if now >= next_ra {
+            s.receive(c, &ra_frame(u32::MAX, 5), now);
+            next_ra = next_ra + Duration::secs(4);
+            std::println!(
+                "{} s: {} addresses, slowest poll {slowest} us",
+                (now - start).as_ms() / 1000,
+                s.ipv6(c).len()
+            );
+        }
+        let t = std::time::Instant::now();
+        s.poll(now);
+        while let Some((_, f)) = s.transmit() {
+            s.recycle(f);
+        }
+        while s.event().is_some() {}
+        slowest = slowest.max(t.elapsed().as_micros());
+        if now > start + Duration::secs(60) {
+            break;
+        }
+    }
+}

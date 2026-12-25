@@ -55,6 +55,10 @@ const REGEN_ADVANCE: Duration = Duration::secs(5);
 /// The most prefixes and DNS servers kept a card (note 0038, section 7).
 const MAX_PREFIXES: usize = 16;
 const MAX_DNS: usize = 4;
+/// The most addresses made on one card: a stable one and a temporary one for each prefix, and
+/// temporary ones still valid from before. (Each is in a multicast group of its own, and a report
+/// of more than about seventy groups doesn't fit in a frame.)
+const MAX_ADDRESSES: usize = 64;
 
 /// What we know about one of our addresses beyond [`Ipv6Address`].
 #[derive(Clone, Debug)]
@@ -242,8 +246,13 @@ impl Stack {
         self.slaac_add(card, info, now);
     }
 
-    /// Makes a temporary address under `p` (RFC 8981, section 3.3).
+    /// Makes a temporary address under `p` (RFC 8981, section 3.4), unless it would be due for
+    /// replacing at once (item 5): anyone on the network can say that a prefix is preferred for only
+    /// a few seconds more, and each address made then would be followed by another, without end.
     fn slaac_make_temporary(&mut self, card: CardId, p: &Prefix, now: Time) {
+        if p.preferred_until.is_some_and(|t| t <= now + REGEN_ADVANCE) {
+            return;
+        }
         let iid = loop {
             let iid = self.rng.u64();
             if !reserved(iid) {
@@ -277,6 +286,9 @@ impl Stack {
         let wait = Duration::ms(self.rng.below(START_DELAY_MS));
         info.dad_at = Some(now + wait);
         let c = self.card_mut(card);
+        if c.slaac.infos.len() >= MAX_ADDRESSES {
+            return;
+        }
         c.ipv6.retain(|a| a.addr != info.addr);
         c.slaac.infos.retain(|i| i.addr != info.addr);
         c.ipv6.push(Ipv6Address {
@@ -447,6 +459,16 @@ impl Stack {
             } else if remaining.is_some_and(|rem| rem > TWO_HOURS) {
                 i.valid_until = Some(now + TWO_HOURS);
             }
+        }
+        // A temporary address that got no successor, as the prefix seemed about to go, is due one in
+        // its time after all, now that the prefix stays.
+        let mut temporaries: Vec<&mut Info> =
+            s.infos.iter_mut().filter(|i| i.temporary && i.prefix == prefix).collect();
+        if temporaries.iter().all(|i| i.succeeded)
+            && let Some(newest) = temporaries.iter_mut().max_by_key(|i| i.made)
+            && newest.preferred_until.is_some_and(|t| t > now + REGEN_ADVANCE)
+        {
+            newest.succeeded = false;
         }
         let valid = at(p.valid);
         let preferred = at(p.preferred);

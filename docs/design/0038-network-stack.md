@@ -292,6 +292,11 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Open questions
 
+- **A review whose only job is to break this stack**, as note 0039's work has had: neighbours,
+  multicast, reassembly, TCP, DNS and DHCP. That one only touched it, and found the three faults
+  above ("Changes", 25 December 2026).
+- A network where every DNS answer takes more than two seconds never resolves a name, if it has
+  more than one DNS server: each try gives up the one before. (A satellite link might.)
 - Multicast DNS and service discovery (`.local` names, printers, M12's printing).
 - DNSSEC validation; DNS over TLS or HTTPS as a choice (after note 0039).
 - DHCPv6, if a network needs it.
@@ -301,6 +306,20 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 25 December 2026 (M8 stage 8b, the review of note 0039's work, which reached here): **three
+  faults in the stack, fixed.**
+  - **One router advertisement could make IPv6 addresses without end.** A temporary address's
+    successor is made five seconds before it is wanted; under a prefix with five seconds left,
+    the successor was due for one of its own at once, and so on, with the service never
+    sleeping. Anyone on the network could send that, and a router that merely went away did the
+    same. None is made now that would be due for replacing at once (RFC 8981, section 3.4), and a
+    card has at most 64 addresses.
+  - **A DNS server could hold a lookup for ever and open connections without limit**, by saying
+    "too long, ask over TCP" again and again. It is asked over TCP once.
+  - **The service spun** while one half of a DNS answer (the IPv4 or the IPv6 addresses) was
+    awaited after the other had come.
+  - A link that goes down, and a DNS server a router adds or drops, now say `AddressesChanged`.
+  - The clock's part of the network service is `lib/net`'s `Timekeeper` (note 0039, section 7).
 - 18 December 2026 (stage 7, Chris chose this): **after the network service restarts, apps ask
   for the network again.** Section 1 says apps reconnect, but an app's `pbr.network` capability
   dies with the service that served it, and so does the sandbox manager's

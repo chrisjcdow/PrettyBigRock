@@ -90,6 +90,10 @@ const BURST_GAP: Duration = Duration::secs(2);
 const BURST: u8 = 4;
 /// How long an answer may take.
 const TIMEOUT: Duration = Duration::secs(2);
+/// How long a server that refuses us is left alone, even if it leaves the list and comes back.
+const REFUSED: Duration = Duration::secs(24 * 3600);
+/// How many such servers are remembered.
+const MAX_LEFT_ALONE: usize = 64;
 /// The first wait after no answer.
 const RETRY: Duration = Duration::secs(64);
 /// The most plain servers used.
@@ -216,6 +220,9 @@ pub struct Ntp {
     lost: Vec<usize>,
     /// Servers whose keys have been used with success.
     working: Vec<usize>,
+    /// Servers that asked to be left alone, and until when: DHCP may name one again in a moment
+    /// (a link that comes and goes), and it would seem to be new.
+    left_alone: Vec<(IpAddr, Time)>,
     /// How many times the clock has been moved.
     moved: u64,
     /// How far plain servers have slewed the clock since proof last had a say.
@@ -297,7 +304,12 @@ impl Ntp {
         }
         for a in servers.iter().take(MAX_SERVERS) {
             if !keep.iter().any(|s| s.proof.is_none() && s.addr == *a) {
-                keep.push(Server::new(*a, ntp::PORT, None, now));
+                let mut s = Server::new(*a, ntp::PORT, None, now);
+                if let Some((_, until)) = self.left_alone.iter().find(|l| l.0 == *a && l.1 > now) {
+                    s.next_at = *until;
+                    s.no_use();
+                }
+                keep.push(s);
                 self.joined = now;
             }
         }
@@ -463,6 +475,14 @@ impl Ntp {
                     _ => {}
                 }
                 s.no_use();
+                if s.proof.is_none() && (s.refused || s.next_at > now + POLL) {
+                    let until = if s.refused { now + REFUSED } else { s.next_at };
+                    let addr = s.addr;
+                    self.left_alone.retain(|l| l.0 != addr && l.1 > now);
+                    if self.left_alone.len() < MAX_LEFT_ALONE {
+                        self.left_alone.push((addr, until));
+                    }
+                }
                 self.decide(now);
                 return true;
             }

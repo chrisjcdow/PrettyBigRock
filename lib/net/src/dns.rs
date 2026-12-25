@@ -327,6 +327,11 @@ impl Resolver {
     fn ask_over_tcp(&mut self, stack: &mut Stack, id: QueryId, i: usize, now: Time) {
         let Some(q) = self.queries.get_mut(&id) else { return };
         let sub = &mut q.subs[i];
+        // Once: whoever answers could say "too long" again and again, each time for another
+        // connection and more time.
+        if sub.tcp.is_some() || sub.found.is_some() {
+            return;
+        }
         let Some(server) = sub.server else { return };
         let mut msg = Vec::new();
         dns::write_query(&mut msg, sub.id, &q.name, sub.kind);
@@ -528,7 +533,9 @@ impl Resolver {
             self.send(stack, id, i, now);
             self.check_done(stack, id);
         }
-        self.queries.values().flat_map(|q| q.subs.iter().map(|s| s.deadline)).fold(None, earliest)
+        // (Not of the halves already answered, whose time may be past.)
+        let waiting = self.queries.values().flat_map(|q| &q.subs).filter(|s| s.found.is_none());
+        waiting.map(|s| s.deadline).fold(None, earliest)
     }
 }
 

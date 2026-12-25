@@ -490,13 +490,14 @@ fn survey_year_out() {
     }
 }
 
-/// How often things happen on an ordinary network, over a week: nothing spins.
+/// How often things happen on an ordinary network, over a week: nothing spins. (The pool is looked
+/// up daily, and a few times more here, as it has addresses of one family only.)
 #[test]
 fn a_quiet_week_is_quiet() {
     let mut s = Service::new(vec![net(1, &[])]);
     s.pool6.clear();
     s.run(7 * 86_400);
-    assert!(s.pool_lookups <= 8, "{} pool lookups", s.pool_lookups);
+    assert!(s.pool_lookups <= 16, "{} pool lookups", s.pool_lookups);
     assert!(s.works < 40_000, "{} wakes", s.works);
     std::println!("{} wakes, {} lookups, asked {:?}", s.works, s.pool_lookups, s.asked);
 }

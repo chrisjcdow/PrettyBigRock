@@ -236,7 +236,8 @@ rules let one dishonest operator walk the clock away; see Changes.)
    plain servers that *answer*: DHCP seldom names so many, those it names may be dead, and a
    machine with an IPv6 address often has no way to the IPv6 internet. The list is made afresh
    on each network.
-9. **Everyone is asked again when the network comes back**, NTS servers and plain ones.
+9. **Everyone who wasn't answering is asked again when the network comes back**, NTS servers and
+   plain ones; but a server that asked to be left alone is, even if it leaves the list and returns.
 
 This is `lib/net`'s `Timekeeper`, which the network service drives. It is there, and not in the
 service, so that tests can run it on simulated networks.
@@ -366,6 +367,10 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     something: of the four pool servers asked, two were IPv6, so on a network without IPv6 a
     clock that was years out never had the three votes to be put right. That logic was in the
     network service, where nothing tested it; it is now `Timekeeper`, with rules 8 and 9.
+  - **Round 4**, on the clock alone, found nothing above "low" in its rules: on a network whose
+    router is its DNS server, the NTS servers' first try was made before there was an address to
+    make it from, and counted; half an answer from the pool was kept for a day. It did find two
+    older faults in what the clock stands on, the IPv6 addresses and the resolver (note 0038).
   - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would

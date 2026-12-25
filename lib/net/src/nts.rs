@@ -97,6 +97,9 @@ struct Host {
     wait: Duration,
     /// Whether the first try has ended, well or badly.
     tried: bool,
+    /// The network changed during a try, which may have been bound to fail: if it does, it is made
+    /// again at once, and doesn't count.
+    again: bool,
 }
 
 /// Key establishment with a list of servers.
@@ -117,6 +120,7 @@ impl Nts {
             stage: Stage::Idle,
             wait: RETRY,
             tried: false,
+            again: false,
         };
         Nts {
             hosts: hosts.iter().map(host).collect(),
@@ -134,6 +138,8 @@ impl Nts {
             if matches!(h.stage, Stage::Idle | Stage::Waiting(_)) {
                 h.stage = Stage::Waiting(now);
                 h.wait = RETRY;
+            } else if !matches!(h.stage, Stage::Agreed) {
+                h.again = true;
             }
         }
     }
@@ -334,9 +340,34 @@ impl Nts {
         }
     }
 
+    /// For a simulator without TLS: the server at the other end of the connection in progress
+    /// agrees on keys, or fails.
+    #[cfg(test)]
+    pub(crate) fn test_agree(&mut self, stack: &mut Stack, host: usize, ok: bool, now: Time) {
+        let Stage::Talking(t) = &self.hosts[host].stage else { return };
+        let (tcp, addr) = (t.tcp, t.addr);
+        if ok {
+            stack.tcp_release(tcp, false, now);
+            let keys = wire::tests::association(8);
+            self.succeed(Agreed { host, addr, port: 123, keys });
+        } else {
+            self.next_address(stack, host, Failure::TimedOut, now);
+        }
+    }
+
+    /// Which address is being talked to.
+    #[cfg(test)]
+    pub(crate) fn test_talking(&self, host: usize) -> Option<IpAddr> {
+        match &self.hosts[host].stage {
+            Stage::Talking(t) => Some(t.addr),
+            _ => None,
+        }
+    }
+
     fn succeed(&mut self, agreed: Agreed) {
         let h = &mut self.hosts[agreed.host];
         h.stage = Stage::Agreed;
+        h.again = false;
         h.tried = true;
         self.news.push_back((h.name.clone(), Ok(())));
         self.agreed.push_back(agreed);
@@ -356,6 +387,10 @@ impl Nts {
 
     fn fail(&mut self, i: usize, why: Failure, now: Time) {
         let h = &mut self.hosts[i];
+        if core::mem::take(&mut h.again) {
+            h.stage = Stage::Waiting(now);
+            return;
+        }
         h.stage = Stage::Waiting(now + h.wait);
         h.wait = h.wait.doubled(LONGEST_WAIT);
         h.tried = true;
