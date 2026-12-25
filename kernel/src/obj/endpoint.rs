@@ -166,6 +166,9 @@ struct Inner {
     watch: Option<(Arc<Notification>, u64)>,
     /// Watched badges whose last capability has gone, waiting to be received.
     gone: VecDeque<Arc<Watch>>,
+    /// Which of the three things a receive can bring (bits, a gone notice, a call) is looked for
+    /// first next time: the one after the last brought.
+    turn: usize,
     /// Who wants to know when `receiver_caps` reaches zero. Emptied when it does.
     receiver_watches: Vec<ReceiverWatch>,
 }
@@ -250,6 +253,7 @@ impl Endpoint {
                     receiver_caps: 0,
                     watch: None,
                     gone: VecDeque::new(),
+                    turn: 0,
                     receiver_watches: Vec::new(),
                 },
             ),
@@ -539,38 +543,60 @@ impl Endpoint {
         still_held: impl Fn() -> bool,
     ) -> Result<Received, Error> {
         let bound = self.inner.lock().bound.clone();
-        loop {
-            if let Some(n) = &bound {
-                let bits = n.take();
-                if bits != 0 {
-                    return Ok(Received::Bits(bits));
+        'again: loop {
+            // Bits, gone notices and calls take turns. With a fixed order, whoever can keep the
+            // first supplied shuts out the rest: a program ringing its doorbell without pause
+            // would keep a service from ever hearing that the program had lost its rights.
+            let first = self.inner.lock().turn;
+            for what in (first..first + 3).map(|k| k % 3) {
+                let mut i = self.inner.lock();
+                match what {
+                    0 => {
+                        drop(i);
+                        let bits = bound.as_ref().map_or(0, |n| n.take());
+                        if bits != 0 {
+                            self.inner.lock().turn = 1;
+                            return Ok(Received::Bits(bits));
+                        }
+                    }
+                    1 => {
+                        if let Some(w) = i.gone.pop_front() {
+                            i.turn = 2;
+                            drop(i);
+                            drop(w.charge.lock().take()); // the record's cost goes back to its minter
+                            return Ok(Received::Gone(w.badge));
+                        }
+                    }
+                    _ => {
+                        let Some(c) = i.callers.pop_front() else { continue };
+                        i.turn = 0;
+                        set_phase(&c.thread, Phase::Delivering);
+                        drop(i);
+                        let weak = Arc::downgrade(&c.reply);
+                        match deliver(&c.thread, me, c.badge, Some(c.reply.clone()), None) {
+                            Ok(h) => {
+                                set_phase(&c.thread, Phase::AwaitingReply(weak));
+                                drop(c.reply); // our table holds it now
+                                sched::wake(&c.thread);
+                                return Ok(Received::Message(h));
+                            }
+                            Err(e) => {
+                                // The caller gets the error; this receiver carries on.
+                                c.reply.caller.lock().take();
+                                set_phase(&c.thread, Phase::Replied(Err(e)));
+                                sched::wake(&c.thread);
+                                continue 'again;
+                            }
+                        }
+                    }
                 }
             }
             let mut i = self.inner.lock();
-            if let Some(w) = i.gone.pop_front() {
-                drop(i);
-                drop(w.charge.lock().take()); // the record's cost goes back to its minter
-                return Ok(Received::Gone(w.badge));
-            }
-            if let Some(c) = i.callers.pop_front() {
-                set_phase(&c.thread, Phase::Delivering);
-                drop(i);
-                let weak = Arc::downgrade(&c.reply);
-                match deliver(&c.thread, me, c.badge, Some(c.reply.clone()), None) {
-                    Ok(h) => {
-                        set_phase(&c.thread, Phase::AwaitingReply(weak));
-                        drop(c.reply); // our table holds it now
-                        sched::wake(&c.thread);
-                        return Ok(Received::Message(h));
-                    }
-                    Err(e) => {
-                        // The caller gets the error; this receiver carries on.
-                        c.reply.caller.lock().take();
-                        set_phase(&c.thread, Phase::Replied(Err(e)));
-                        sched::wake(&c.thread);
-                        continue;
-                    }
-                }
+            // The lock was let go of between those three, so something may have come since. From
+            // here on whoever brings something finds this thread waiting. (Bits are looked for
+            // again below.)
+            if !i.gone.is_empty() || !i.callers.is_empty() {
+                continue;
             }
             if !still_held() {
                 return Err(Error::Revoked);

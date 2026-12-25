@@ -4,7 +4,7 @@
 //! The tests of kernel interface 1.2 (docs/design/0013-kernel-1.2.md; note 0018, section 7,
 //! test 1), run by the root program as part of the program self-test:
 //! - **watched badges**: the kernel tells a service when the last capability carrying one of
-//!   its badges has gone, after closes, copies and revocation, in the right order with
+//!   its badges has gone, after closes, copies and revocation, taking turns with
 //!   notifications and messages, and gives the record's memory back;
 //! - **derived replies**: a service answers with a capability that is a child of the one the
 //!   caller used, so revoking the caller's capability takes it too, while closing doesn't;
@@ -129,7 +129,8 @@ fn watched() -> Outcome {
     drop(x);
     expect_gone(&e, 9, "after closing the revoked capability's original")?;
 
-    // Order: notification bits, then gone notices, then calls.
+    // Notification bits, gone notices and calls take turns, so that none can be shut out by
+    // another that never runs dry.
     let n = Notification::create().map_err(|e| format!("{e}"))?;
     e.bind(&n).map_err(|e| format!("binding: {e}"))?;
     let client = e.mint(11, rights::SEND).map_err(|e| format!("{e}"))?;
@@ -138,20 +139,29 @@ fn watched() -> Outcome {
     })
     .map_err(|e| format!("starting a thread: {e}"))?;
     time::sleep_ms(300); // give the caller time to be waiting
-    n.signal(0x10).map_err(|e| format!("{e}"))?;
     let w = e.mint_watched(12, rights::ALL).map_err(|e| format!("{e}"))?;
     drop(w);
-    match next(&e, 0) {
-        Ok(Event::Signal(0x10)) => {}
-        _ => return Err("the notification's bits didn't come first".into()),
-    }
-    expect_gone(&e, 12, "after the notification's bits")?;
-    match next(&e, 30_000) {
-        Ok(Event::Call(_, reply)) => {
-            reply.reply(&Outgoing::new(0, &[]), &[]).map_err(|e| format!("replying: {e}"))?
+    let (mut bits, mut gone, mut calls) = (0, 0, 0);
+    for _ in 0..4 {
+        // As a program does that rings its doorbell without pause.
+        n.signal(0x10).map_err(|e| format!("{e}"))?;
+        match next(&e, 0) {
+            Ok(Event::Signal(0x10)) => bits += 1,
+            Ok(Event::Gone(12)) => gone += 1,
+            Ok(Event::Call(_, reply)) => {
+                reply.reply(&Outgoing::new(0, &[]), &[]).map_err(|e| format!("replying: {e}"))?;
+                calls += 1;
+            }
+            _ => return Err("something that was never sent".into()),
         }
-        _ => return Err("the call didn't come after the gone notice".into()),
     }
+    if (bits, gone, calls) != (2, 1, 1) {
+        return Err(format!(
+            "with a doorbell rung without pause, four receives gave {bits} rings, {gone} gone \
+             notices and {calls} calls"
+        ));
+    }
+    let _ = next(&e, 0); // the last ring
     caller.join().map_err(|e| format!("joining the caller: {e}"))?;
 
     // The record is charged to whoever minted, until its notice is received.
