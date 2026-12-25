@@ -41,10 +41,13 @@ Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instruc
 and the value barrier is in (note 0039, Changes). 25 December: kernel interface 1.8 tells ARM64
 programs which instructions they have, and AES uses them there too; `cargo xtask timing` checks
 that timings don't depend on secrets (it found a leak in Ed25519 signing, fixed); and the clock
-is set by servers that prove their time (NTS, note 0039, section 7). **Now**: the review that
-tries to break it all (stage 8b), in separate sessions, a part each. Four rounds, all
-fixed (note 0039, Changes, and the DEVLOG): the cryptography, certificates, TLS and HTTP came out
-clean in round 3, the clock in round 4. The nightly workflows
+is set by servers that prove their time (NTS, note 0039, section 7). **Done 25 December**:
+stage 8b, the review that tries to break it all, in separate sessions, a part each. Four rounds,
+all fixed (note 0039, Changes, and the DEVLOG): the cryptography, certificates, TLS and HTTP came out
+clean in round 3, the clock in round 4. **Next**: stage 9, releases (note 0042). **For Chris**:
+whether the network stack should have a review of its own first (note 0038, open questions). A
+checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
+yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub
 only runs scheduled workflows from there; they test the branch named in their `TESTED` line, which
 must change, on `main` as well, when a new milestone starts.
