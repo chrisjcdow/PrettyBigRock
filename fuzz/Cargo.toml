@@ -42,6 +42,7 @@ pbr-net = { path = "../lib/net" }
 pbr-netdev = { path = "../lib/netdev" }
 pbr-partition = { path = "../lib/partition" }
 pbr-png = { path = "../lib/png" }
+pbr-release = { path = "../lib/release" }
 pbr-rockfs = { path = "../lib/rockfs" }
 pbr-rtl8168 = { path = "../lib/rtl8168" }
 pbr-shell = { path = "../lib/shell" }
@@ -229,6 +230,13 @@ bench = false
 [[bin]]
 name = "http"
 path = "fuzz_targets/http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "release"
+path = "fuzz_targets/release.rs"
 test = false
 doc = false
 bench = false

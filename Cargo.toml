@@ -78,6 +78,7 @@ members = [
     "lib/platform",
     "lib/png",
     "lib/ranges",
+    "lib/release",
     "lib/rockfs",
     "lib/rtl8168",
     "lib/sandstone",

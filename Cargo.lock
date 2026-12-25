@@ -653,6 +653,13 @@ name = "pbr-ranges"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-release"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
+]
+
+[[package]]
 name = "pbr-rockfs"
 version = "0.0.0"
 dependencies = [

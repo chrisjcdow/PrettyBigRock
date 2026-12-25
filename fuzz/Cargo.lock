@@ -163,6 +163,7 @@ dependencies = [
  "pbr-netdev",
  "pbr-partition",
  "pbr-png",
+ "pbr-release",
  "pbr-rockfs",
  "pbr-rtl8168",
  "pbr-shell",
@@ -257,6 +258,13 @@ version = "0.0.0"
 dependencies = [
  "pbr-crc",
  "pbr-deflate",
+]
+
+[[package]]
+name = "pbr-release"
+version = "0.0.0"
+dependencies = [
+ "pbr-crypto",
 ]
 
 [[package]]
