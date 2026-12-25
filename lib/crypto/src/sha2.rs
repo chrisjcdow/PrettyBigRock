@@ -61,7 +61,7 @@ impl Sha256 {
     pub fn digest(data: &[u8]) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(data);
-        h.finish()
+        h.finish_here()
     }
 
     /// Adds `data` to what is hashed.
@@ -75,8 +75,7 @@ impl Sha256 {
             if self.buffered < 64 {
                 return;
             }
-            let block = self.buffer;
-            compress(&mut self.state, &block);
+            compress(&mut self.state, &self.buffer);
             self.buffered = 0;
         }
         // `chunks_exact` gives whole 64-byte pieces and leaves the rest for the buffer.
@@ -92,6 +91,12 @@ impl Sha256 {
     /// The 32-byte hash of everything added. The hash can't be added to after this (it takes
     /// `self` by value: the old one is used up).
     pub fn finish(mut self) -> [u8; 32] {
+        self.finish_here()
+    }
+
+    /// [`Sha256::finish`] without moving the hash, which would leave a copy of its state, perhaps
+    /// a secret, where it was (see `wipe::Secret`). Start another hash after this.
+    pub(crate) fn finish_here(&mut self) -> [u8; 32] {
         let bits = self.length.wrapping_mul(8);
         // The padding: a 1 bit, then zeros up to 8 bytes short of a block's end, then the
         // length in bits, big-endian.
@@ -295,8 +300,7 @@ impl Engine512 {
             if self.buffered < 128 {
                 return;
             }
-            let block = self.buffer;
-            compress512(&mut self.state, &block);
+            compress512(&mut self.state, &self.buffer);
             self.buffered = 0;
         }
         let mut blocks = data.chunks_exact(128);
@@ -309,7 +313,7 @@ impl Engine512 {
     }
 
     /// The final state, as bytes: the caller keeps as many as its hash is long.
-    fn finish(mut self) -> [u8; 64] {
+    fn finish(&mut self) -> [u8; 64] {
         let bits = self.length.wrapping_mul(8);
         // A 1 bit, zeros to 16 bytes short of a block's end, then the 128-bit length.
         let mut pad = [0u8; 144];
@@ -391,14 +395,18 @@ impl Sha512 {
     pub fn digest(data: &[u8]) -> [u8; 64] {
         let mut h = Sha512::new();
         h.update(data);
-        h.finish()
+        h.finish_here()
     }
     /// Adds `data` to what is hashed.
     pub fn update(&mut self, data: &[u8]) {
         self.0.update(data);
     }
     /// The 64-byte hash of everything added.
-    pub fn finish(self) -> [u8; 64] {
+    pub fn finish(mut self) -> [u8; 64] {
+        self.finish_here()
+    }
+    /// As `Sha256`'s.
+    pub(crate) fn finish_here(&mut self) -> [u8; 64] {
         self.0.finish()
     }
 }
@@ -422,14 +430,18 @@ impl Sha384 {
     pub fn digest(data: &[u8]) -> [u8; 48] {
         let mut h = Sha384::new();
         h.update(data);
-        h.finish()
+        h.finish_here()
     }
     /// Adds `data` to what is hashed.
     pub fn update(&mut self, data: &[u8]) {
         self.0.update(data);
     }
     /// The 48-byte hash of everything added.
-    pub fn finish(self) -> [u8; 48] {
+    pub fn finish(mut self) -> [u8; 48] {
+        self.finish_here()
+    }
+    /// As `Sha256`'s.
+    pub(crate) fn finish_here(&mut self) -> [u8; 48] {
         let mut full = self.0.finish();
         let mut out = [0u8; 48];
         out.copy_from_slice(&full[..48]);

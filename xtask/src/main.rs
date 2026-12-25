@@ -1379,6 +1379,9 @@ fn check_vendored(root: &Path) -> Result {
         }
         for entry in fs::read_dir(&dir).map_err(|e| format!("{v}: {e}"))?.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
+            if entry.path().is_dir() {
+                problems.push(format!("{v}{name}: a folder, which SHA256SUMS can't answer for"));
+            }
             if name.ends_with(".rs") && name != "mod.rs" && !listed.contains(&name) {
                 problems.push(format!("{v}{name}: not in SHA256SUMS"));
             }

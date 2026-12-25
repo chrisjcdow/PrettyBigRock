@@ -315,20 +315,20 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
     }));
 
     // Key exchange on the curves, with one other side.
-    let theirs = x25519::SecretKey::from_bytes(rng.array()).public_key();
+    let theirs = x25519::SecretKey::from_bytes(&rng.array()).public_key();
     all.push(subject("X25519, the private key", zeros_or_random::<32>, move |s| {
-        black_box(x25519::SecretKey::from_bytes(first(s)).agree(&theirs));
+        black_box(x25519::SecretKey::from_bytes(&first(s)).agree(&theirs));
     }));
-    let key = ecc::p256::SecretKey::from_bytes(first(&one_or_random::<32>(rng, true)));
+    let key = ecc::p256::SecretKey::from_bytes(&first(&one_or_random::<32>(rng, true)));
     let theirs = key.expect("in range").public_key();
     all.push(subject("P-256, the private key", one_or_random::<32>, move |s| {
-        let key = ecc::p256::SecretKey::from_bytes(first(s)).expect("in range");
+        let key = ecc::p256::SecretKey::from_bytes(&first(s)).expect("in range");
         black_box(key.agree(&theirs));
     }));
-    let key = ecc::p384::SecretKey::from_bytes(first(&one_or_random::<48>(rng, true)));
+    let key = ecc::p384::SecretKey::from_bytes(&first(&one_or_random::<48>(rng, true)));
     let theirs = key.expect("in range").public_key();
     all.push(subject("P-384, the private key", one_or_random::<48>, move |s| {
-        let key = ecc::p384::SecretKey::from_bytes(first(s)).expect("in range");
+        let key = ecc::p384::SecretKey::from_bytes(&first(s)).expect("in range");
         black_box(key.agree(&theirs));
     }));
     all.push(subject("Ed25519 signing, the private key", zeros_or_random::<32>, |s| {

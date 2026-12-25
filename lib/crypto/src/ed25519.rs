@@ -33,7 +33,7 @@
 use crate::field25519::Fe;
 use crate::hide::hidden;
 use crate::sha2::Sha512;
-use crate::wipe::wipe;
+use crate::wipe::{Secret, wipe, wipe_u64};
 
 /// d, the curve's constant: -121665/121666 modulo p (worked out with Python, and checked by the
 /// tests, which would all fail with a wrong one).
@@ -127,7 +127,7 @@ impl Point {
 
     /// [n]self, for a 256-bit little-endian `n`: one doubling and one addition per bit, the
     /// addition always made and kept or not by a mask, so the time is the same for every `n`.
-    fn mul(self, n: &[u8; 32]) -> Point {
+    fn mul(self, n: &[u8]) -> Point {
         let mut r = Point::IDENTITY;
         for i in (0..256).rev() {
             r = r.add(r);
@@ -137,7 +137,6 @@ impl Point {
         r
     }
 
-    /// The 32-byte encoding: y, with the top bit holding x's "sign" (RFC 8032, section 5.1.2).
     /// Whether 8 × this point is the identity: one of the curve's eight points of small order.
     fn is_small_order(self) -> bool {
         let p2 = self.add(self);
@@ -149,6 +148,7 @@ impl Point {
         p8.encode() == identity
     }
 
+    /// The 32-byte encoding: y, with the top bit holding x's "sign" (RFC 8032, section 5.1.2).
     fn encode(self) -> [u8; 32] {
         let zi = self.z.invert();
         let x = self.x.mul(zi);
@@ -198,11 +198,13 @@ const L: [u64; 4] = [0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0, 0x10000000000000
 
 /// `x` (a little-endian number of up to 512 bits) reduced modulo L, as 32 bytes. For each shift
 /// of L from the highest down, L is subtracted if that doesn't go below zero, the choice made
-/// with a mask: the same steps whatever `x` is. It starts at L << 259, the highest shift that
+/// with a mask: the same steps whatever `x` is. The answer goes straight into `out`, and nothing
+/// on the way is left behind: `x` may be a secret, or give one away. It starts at L << 259, the highest shift that
 /// still fits in 512 bits; since L > 2^252, twice that is more than any `x`, which is what long
 /// division needs.
-fn reduce(x: &[u64; 8]) -> [u8; 32] {
+fn reduce(x: &[u64; 8], out: &mut [u8]) {
     let mut r = *x;
+    let mut d = [0u64; 8];
     for shift in (0..=259).rev() {
         // L << shift, as 8 words.
         let mut s = [0u64; 8];
@@ -218,7 +220,6 @@ fn reduce(x: &[u64; 8]) -> [u8; 32] {
             }
         }
         // d = r - s, and whether it went below zero.
-        let mut d = [0u64; 8];
         let mut borrow = 0u64;
         for i in 0..8 {
             let (v1, b1) = r[i].overflowing_sub(s[i]);
@@ -234,26 +235,40 @@ fn reduce(x: &[u64; 8]) -> [u8; 32] {
             r[i] = (r[i] & !keep) | (d[i] & keep);
         }
     }
-    let mut out = [0u8; 32];
     for i in 0..4 {
         out[i * 8..i * 8 + 8].copy_from_slice(&r[i].to_le_bytes());
     }
-    out
+    wipe_u64(&mut r);
+    wipe_u64(&mut d);
 }
 
-fn words(b: &[u8]) -> [u64; 8] {
-    let mut w = [0u64; 8];
+/// A little-endian number as words, into `w` (the rest zeros).
+fn words(b: &[u8], w: &mut [u64; 8]) {
+    w.fill(0);
     for (i, chunk) in b.chunks(8).enumerate() {
         let mut x = [0u8; 8];
         x[..chunk.len()].copy_from_slice(chunk);
         w[i] = u64::from_le_bytes(x);
     }
-    w
 }
 
-/// (a * b + c) modulo L, for 32-byte little-endian scalars.
-fn mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
-    let (a, b, c) = (words(a), words(b), words(c));
+/// The SHA-512 hash `h` modulo L, into `out`. A signature's one-time secret is made this way.
+fn hash_mod_l(h: &mut Sha512, out: &mut [u8]) {
+    let mut digest = h.finish_here();
+    let mut w = [0; 8];
+    words(&digest, &mut w);
+    reduce(&w, out);
+    wipe_u64(&mut w);
+    wipe(&mut digest);
+}
+
+/// (a * b + c) modulo L, for 32-byte little-endian scalars, into `out`.
+fn mul_add(a: &[u8], b: &[u8], c: &[u8], out: &mut [u8]) {
+    let (mut aw, mut bw, mut cw) = ([0; 8], [0; 8], [0; 8]);
+    words(a, &mut aw);
+    words(b, &mut bw);
+    words(c, &mut cw);
+    let (a, b, c) = (&aw, &bw, &cw);
     let mut r = [0u64; 8];
     for i in 0..4 {
         let mut carry = 0u128;
@@ -270,12 +285,17 @@ fn mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
         r[i] = v as u64;
         carry = v >> 64;
     }
-    reduce(&r)
+    reduce(&r, out);
+    // (Before it is reduced, this gives the private key away to whoever has the signature.)
+    for w in [&mut r, &mut aw, &mut bw, &mut cw] {
+        wipe_u64(w);
+    }
 }
 
 /// Whether the 32-byte scalar is below L (the canonical S of a signature).
 fn below_l(s: &[u8; 32]) -> bool {
-    let w = words(s);
+    let mut w = [0; 8];
+    words(s, &mut w);
     for i in (0..4).rev() {
         if w[i] != L[i] {
             return w[i] < L[i];
@@ -288,78 +308,68 @@ fn below_l(s: &[u8; 32]) -> bool {
 
 /// A private key: the 32-byte seed it is made from, wiped when dropped. It can't be printed.
 pub struct SecretKey {
-    seed: [u8; 32],
+    seed: Secret,
 }
 
-impl Drop for SecretKey {
-    fn drop(&mut self) {
-        wipe(&mut self.seed);
-    }
-}
-
-/// The scalar and the prefix RFC 8032 derives from a seed (section 5.1.5).
-fn expand(seed: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
-    let mut h = Sha512::digest(seed);
-    let mut a = [0u8; 32];
-    a.copy_from_slice(&h[..32]);
-    a[0] &= 248;
-    a[31] &= 127;
-    a[31] |= 64;
-    let mut prefix = [0u8; 32];
-    prefix.copy_from_slice(&h[32..]);
-    wipe(&mut h);
-    (a, prefix)
+/// The scalar (the first 32 bytes) and the prefix (the rest) that RFC 8032 derives from a seed
+/// (section 5.1.5).
+fn expand(seed: &[u8]) -> Secret {
+    let mut digest = Sha512::digest(seed);
+    let mut h = Secret::copy_of(&digest);
+    wipe(&mut digest);
+    h[0] &= 248;
+    h[31] &= 127;
+    h[31] |= 64;
+    h
 }
 
 impl SecretKey {
     /// The key made from a 32-byte seed (which should come from `random`, note 0036).
     pub fn from_seed(seed: &[u8; 32]) -> SecretKey {
-        SecretKey { seed: *seed }
+        SecretKey { seed: Secret::copy_of(seed) }
     }
 
     /// The seed, for keeping the key (locked, note 0042): handle with care.
     pub fn seed(&self) -> &[u8; 32] {
-        &self.seed
+        self.seed.first_chunk().expect("made this long")
     }
 
     /// The public key that checks this key's signatures.
     pub fn public(&self) -> [u8; 32] {
-        let (mut a, mut prefix) = expand(&self.seed);
-        let public = B.mul(&a).encode();
-        wipe(&mut a);
-        wipe(&mut prefix);
-        public
+        B.mul(&expand(&self.seed)[..32]).encode()
     }
 
     /// The 64-byte signature of `message` (RFC 8032, section 5.1.6). Ed25519 needs no random
     /// numbers to sign: the same key and message always give the same signature.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
-        let (mut a, mut prefix) = expand(&self.seed);
-        let public = B.mul(&a).encode();
+        let secret = expand(&self.seed);
+        let (a, prefix) = secret.split_at(32);
+        let public = B.mul(a).encode();
         let mut h = Sha512::new();
-        h.update(&prefix);
+        h.update(prefix);
         h.update(message);
-        let mut r = reduce(&words(&h.finish()));
+        let mut r = Secret::zeros(32);
+        hash_mod_l(&mut h, &mut r);
         let big_r = B.mul(&r).encode();
         let mut h = Sha512::new();
         h.update(&big_r);
         h.update(&public);
         h.update(message);
-        let k = reduce(&words(&h.finish()));
-        let s = mul_add(&k, &a, &r);
+        let mut k = [0; 32];
+        hash_mod_l(&mut h, &mut k);
         let mut sig = [0u8; 64];
         sig[..32].copy_from_slice(&big_r);
-        sig[32..].copy_from_slice(&s);
-        wipe(&mut a);
-        wipe(&mut prefix);
-        wipe(&mut r);
+        mul_add(&k, a, &r, &mut sig[32..]);
         sig
     }
 }
 
 /// Whether `signature` is `public`'s signature of `message` (RFC 8032, section 5.1.7), checked
 /// strictly: S must be below L, and the public key and R must be canonical encodings of points
-/// on the curve; then [S]B must equal R + [k]A exactly.
+/// on the curve, and not of small order; then [S]B must equal R + [k]A, with k reduced modulo L.
+/// (That is RFC 8032's equation without its factor of 8. The two differ only for a key or an R
+/// with a small-order part added, which only the key's own owner could make; every signature
+/// made as the RFC says passes both.)
 pub fn verify(public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
     let Some(a) = Point::decode(public) else { return false };
     let mut r_bytes = [0u8; 32];
@@ -374,7 +384,8 @@ pub fn verify(public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
     h.update(&r_bytes);
     h.update(public);
     h.update(message);
-    let k = reduce(&words(&h.finish()));
+    let mut k = [0; 32];
+    hash_mod_l(&mut h, &mut k);
     // [S]B - [k]A must be R.
     let check = B.mul(&s).add(a.mul(&k).neg());
     crate::poly1305::equal(&check.encode(), &r_bytes)

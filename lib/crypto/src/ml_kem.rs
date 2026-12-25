@@ -27,7 +27,7 @@
 
 use crate::hide::{hidden, mask};
 use crate::sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
-use crate::wipe::wipe;
+use crate::wipe::{Secret, wipe, wipe_u32};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -233,8 +233,7 @@ fn byte_encode(f: &Poly, d: u32, out: &mut [u8]) {
 }
 
 /// Algorithm 6, ByteDecode_d. For d = 12 the values are taken modulo q, as the standard says;
-/// the encapsulation key's check (section 7.2) compares a key with its re-encoding to refuse
-/// any coefficient at or above q.
+/// keys with one at or above q are refused before this (see [`below_q`]).
 fn byte_decode(b: &[u8], d: u32) -> Poly {
     let mut f = [0u32; N];
     let mut acc: u64 = 0;
@@ -286,8 +285,9 @@ fn sample_ntt(rho: &[u8], j: u8, i: u8) -> Poly {
 }
 
 /// Algorithm 8, SamplePolyCBD_η: coefficients from the centred binomial distribution, from
-/// PRF_η(s, b) = SHAKE256(s ‖ b), 64η bytes.
-fn sample_cbd(s: &[u8], b: u8, eta: usize) -> Poly {
+/// PRF_η(s, b) = SHAKE256(s ‖ b), 64η bytes. Into `f`, as it is a secret: a copy on its way back
+/// couldn't be wiped.
+fn sample_cbd(s: &[u8], b: u8, eta: usize, f: &mut Poly) {
     let mut bytes = [0u8; 64 * 3];
     let bytes = &mut bytes[..64 * eta];
     let mut x = Shake256::new();
@@ -295,7 +295,6 @@ fn sample_cbd(s: &[u8], b: u8, eta: usize) -> Poly {
     x.update(&[b]);
     x.squeeze(bytes);
     let bit = |i: usize| u32::from((bytes[i / 8] >> (i % 8)) & 1);
-    let mut f = [0u32; N];
     for (i, c) in f.iter_mut().enumerate() {
         let (mut x, mut y) = (0, 0);
         for j in 0..eta {
@@ -305,7 +304,17 @@ fn sample_cbd(s: &[u8], b: u8, eta: usize) -> Poly {
         *c = csub(x + Q - y);
     }
     wipe(bytes);
-    f
+}
+
+/// `k` secret polynomials in the NTT domain, sampled with the numbers from 0 on. The caller wipes
+/// them.
+fn secret_vector(p: Params, seed: &[u8]) -> Vec<Poly> {
+    let mut v = vec![[0u32; N]; p.k];
+    for (n, f) in v.iter_mut().enumerate() {
+        sample_cbd(seed, n as u8, p.eta1, f);
+        ntt(f);
+    }
+    v
 }
 
 // ---- K-PKE, the encryption scheme underneath (section 5) ------------------------------------
@@ -323,27 +332,19 @@ fn matrix(p: Params, rho: &[u8], transpose: bool) -> Vec<Poly> {
     a
 }
 
-/// Algorithm 13, K-PKE.KeyGen: the encryption key and the decryption key, from seed d.
-fn pke_keygen(p: Params, d: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
+/// Algorithm 13, K-PKE.KeyGen: the encryption key, and the decryption key into `dk`, from seed d.
+fn pke_keygen(p: Params, d: &[u8; 32], dk: &mut [u8]) -> Vec<u8> {
     let mut g = Sha3_512::new();
     g.update(d);
     g.update(&[p.k as u8]);
     let mut seeds = g.finish();
     let (rho, sigma) = seeds.split_at(32);
     let a = matrix(p, rho, false);
-    let mut n = 0u8;
-    let mut s = Vec::with_capacity(p.k);
-    for _ in 0..p.k {
-        let mut f = sample_cbd(sigma, n, p.eta1);
-        ntt(&mut f);
-        s.push(f);
-        n += 1;
-    }
+    let mut s = secret_vector(p, sigma);
     let mut ek = vec![0u8; p.ek_len()];
-    let mut dk = vec![0u8; 384 * p.k];
+    let mut e = [0u32; N];
     for i in 0..p.k {
-        let mut e = sample_cbd(sigma, n, p.eta1);
-        n += 1;
+        sample_cbd(sigma, (p.k + i) as u8, p.eta1, &mut e);
         ntt(&mut e);
         let mut t = [0u32; N];
         for j in 0..p.k {
@@ -352,14 +353,13 @@ fn pke_keygen(p: Params, d: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
         add(&mut t, &e);
         byte_encode(&t, 12, &mut ek[384 * i..384 * (i + 1)]);
         byte_encode(&s[i], 12, &mut dk[384 * i..384 * (i + 1)]);
-        e.fill(0);
     }
     ek[384 * p.k..].copy_from_slice(rho);
-    for f in &mut s {
-        f.fill(0);
+    for f in s.iter_mut().chain([&mut e]) {
+        wipe_u32(f);
     }
     wipe(&mut seeds);
-    (ek, dk)
+    ek
 }
 
 /// Algorithm 14, K-PKE.Encrypt: message m under encryption key ek, with randomness r.
@@ -367,20 +367,15 @@ fn pke_encrypt(p: Params, ek: &[u8], m: &[u8; 32], r: &[u8]) -> Vec<u8> {
     let rho = &ek[384 * p.k..];
     let t: Vec<Poly> = (0..p.k).map(|i| byte_decode(&ek[384 * i..384 * (i + 1)], 12)).collect();
     let a_t = matrix(p, rho, true);
-    let mut n = 0u8;
-    let mut y = Vec::with_capacity(p.k);
-    for _ in 0..p.k {
-        let mut f = sample_cbd(r, n, p.eta1);
-        ntt(&mut f);
-        y.push(f);
-        n += 1;
-    }
+    let mut y = secret_vector(p, r);
+    let mut n = p.k as u8;
+    let (mut e1, mut e2, mut u) = ([0u32; N], [0u32; N], [0u32; N]);
     let mut c = vec![0u8; p.ct_len()];
     let du_len = 32 * p.du as usize;
     for i in 0..p.k {
-        let e1 = sample_cbd(r, n, ETA2);
+        sample_cbd(r, n, ETA2, &mut e1);
         n += 1;
-        let mut u = [0u32; N];
+        u.fill(0);
         for j in 0..p.k {
             multiply_add(&mut u, &a_t[i * p.k + j], &y[j]);
         }
@@ -391,7 +386,7 @@ fn pke_encrypt(p: Params, ek: &[u8], m: &[u8; 32], r: &[u8]) -> Vec<u8> {
         }
         byte_encode(&u, p.du, &mut c[du_len * i..du_len * (i + 1)]);
     }
-    let e2 = sample_cbd(r, n, ETA2);
+    sample_cbd(r, n, ETA2, &mut e2);
     let mut v = [0u32; N];
     for j in 0..p.k {
         multiply_add(&mut v, &t[j], &y[j]);
@@ -400,20 +395,25 @@ fn pke_encrypt(p: Params, ek: &[u8], m: &[u8; 32], r: &[u8]) -> Vec<u8> {
     add(&mut v, &e2);
     // Each secret bit of the message becomes 0 or q/2: hidden, so that this can't become a
     // branch on it (which is the one compilers have been seen to make).
-    let mu = byte_decode(m, 1).map(|b| decompress(hidden(u64::from(b)) as u32, 1));
+    let mut mu = [0u32; N];
+    for (i, x) in mu.iter_mut().enumerate() {
+        *x = decompress(hidden(u64::from(m[i / 8] >> (i % 8) & 1)) as u32, 1);
+    }
     add(&mut v, &mu);
     for x in v.iter_mut() {
         *x = compress(*x, p.dv);
     }
     byte_encode(&v, p.dv, &mut c[du_len * p.k..]);
-    for f in &mut y {
-        f.fill(0);
+    // (`u` and `v` too: when this is done again to check a ciphertext that turns out not to be
+    // ours, what it gives is a secret.)
+    for f in y.iter_mut().chain([&mut e1, &mut e2, &mut mu, &mut u, &mut v]) {
+        wipe_u32(f);
     }
     c
 }
 
-/// Algorithm 15, K-PKE.Decrypt: the message in ciphertext c, with decryption key dk.
-fn pke_decrypt(p: Params, dk: &[u8], c: &[u8]) -> [u8; 32] {
+/// Algorithm 15, K-PKE.Decrypt: the message in ciphertext c, with decryption key dk, into `m`.
+fn pke_decrypt(p: Params, dk: &[u8], c: &[u8], m: &mut [u8; 32]) {
     let du_len = 32 * p.du as usize;
     let mut w = [0u32; N];
     for i in 0..p.k {
@@ -422,15 +422,15 @@ fn pke_decrypt(p: Params, dk: &[u8], c: &[u8]) -> [u8; 32] {
         ntt(&mut u);
         let mut s = byte_decode(&dk[384 * i..384 * (i + 1)], 12);
         multiply_add(&mut w, &s, &u);
-        s.fill(0);
+        wipe_u32(&mut s);
     }
     ntt_inverse(&mut w);
     let v = byte_decode(&c[du_len * p.k..], p.dv).map(|x| decompress(x, p.dv));
-    let mut m = [0u8; 32];
-    let diff: Poly = core::array::from_fn(|i| compress(csub(v[i] + Q - w[i]), 1));
-    byte_encode(&diff, 1, &mut m);
-    w.fill(0);
-    m
+    for (w, v) in w.iter_mut().zip(&v) {
+        *w = compress(csub(v + Q - *w), 1);
+    }
+    byte_encode(&w, 1, m);
+    wipe_u32(&mut w);
 }
 
 // ---- ML-KEM (section 6 and 7) ---------------------------------------------------------------
@@ -438,44 +438,46 @@ fn pke_decrypt(p: Params, dk: &[u8], c: &[u8]) -> [u8; 32] {
 /// A decapsulation key, wiped from memory when dropped.
 pub struct DecapsulationKey {
     params: Params,
-    bytes: Vec<u8>,
-}
-
-impl Drop for DecapsulationKey {
-    fn drop(&mut self) {
-        wipe(&mut self.bytes);
-    }
+    bytes: Secret,
 }
 
 /// Algorithm 16, ML-KEM.KeyGen_internal: the encapsulation key and the decapsulation key from
 /// the two 32-byte seeds d and z, which must be random (the kernel's generator, note 0036).
 pub fn keygen(p: Params, d: &[u8; 32], z: &[u8; 32]) -> (Vec<u8>, DecapsulationKey) {
-    let (ek, dk_pke) = pke_keygen(p, d);
-    let mut dk = dk_pke;
-    dk.extend_from_slice(&ek);
-    dk.extend_from_slice(&Sha3_256::digest(&ek));
-    dk.extend_from_slice(z);
+    // The whole key's space at once: a `Vec` that grows leaves its old bytes behind, unwiped.
+    let mut dk = Secret::zeros(p.dk_len());
+    let (dk_pke, rest) = dk.split_at_mut(384 * p.k);
+    let ek = pke_keygen(p, d, dk_pke);
+    let (inside, rest) = rest.split_at_mut(ek.len());
+    inside.copy_from_slice(&ek);
+    rest[..32].copy_from_slice(&Sha3_256::digest(&ek));
+    rest[32..].copy_from_slice(z);
     (ek, DecapsulationKey { params: p, bytes: dk })
 }
 
 /// Section 7.2's check of an encapsulation key: the right length, and every coefficient below
-/// q (its re-encoding is itself).
+/// q.
 fn ek_ok(p: Params, ek: &[u8]) -> bool {
-    if ek.len() != p.ek_len() {
-        return false;
+    ek.len() == p.ek_len() && below_q(&ek[..384 * p.k])
+}
+
+/// Whether every 12-bit number in `bytes` is below q: a number's top bits are 1 after taking q
+/// away only if it was. All are looked at, whatever the first ones are.
+fn below_q(bytes: &[u8]) -> bool {
+    let mut all = 1;
+    for b in bytes.chunks_exact(3) {
+        let (x, y, z) = (u32::from(b[0]), u32::from(b[1]), u32::from(b[2]));
+        for c in [x | (y & 15) << 8, y >> 4 | z << 4] {
+            all &= c.wrapping_sub(Q) >> 31;
+        }
     }
-    let mut again = [0u8; 384];
-    (0..p.k).all(|i| {
-        let part = &ek[384 * i..384 * (i + 1)];
-        byte_encode(&byte_decode(part, 12), 12, &mut again);
-        again == *part
-    })
+    all == 1
 }
 
 /// Algorithm 17, ML-KEM.Encaps_internal: the ciphertext and the shared secret for encapsulation
 /// key `ek`, from 32 random bytes `m` (the kernel's generator). `None` if `ek` fails section
 /// 7.2's check.
-pub fn encapsulate(p: Params, ek: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, [u8; 32])> {
+pub fn encapsulate(p: Params, ek: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, Secret)> {
     if !ek_ok(p, ek) {
         return None;
     }
@@ -484,22 +486,23 @@ pub fn encapsulate(p: Params, ek: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, [u8; 
     g.update(&Sha3_256::digest(ek));
     let mut kr = g.finish();
     let c = pke_encrypt(p, ek, m, &kr[32..]);
-    let mut k = [0u8; 32];
-    k.copy_from_slice(&kr[..32]);
+    let k = Secret::copy_of(&kr[..32]);
     wipe(&mut kr);
     Some((c, k))
 }
 
 impl DecapsulationKey {
     /// A decapsulation key from its bytes, if they are the right length and the hash of the
-    /// encapsulation key inside it matches (section 7.3's check).
+    /// encapsulation key inside it matches (section 7.3's check), and every number in it is
+    /// below q (which the standard doesn't ask, but no key made as it says is otherwise).
     pub fn from_bytes(p: Params, bytes: &[u8]) -> Option<DecapsulationKey> {
         if bytes.len() != p.dk_len() {
             return None;
         }
         let ek = &bytes[384 * p.k..768 * p.k + 32];
         let h = &bytes[768 * p.k + 32..768 * p.k + 64];
-        (Sha3_256::digest(ek) == *h).then(|| DecapsulationKey { params: p, bytes: bytes.to_vec() })
+        (Sha3_256::digest(ek) == *h && below_q(&bytes[..384 * p.k]) && ek_ok(p, ek))
+            .then(|| DecapsulationKey { params: p, bytes: Secret::copy_of(bytes) })
     }
 
     /// The key's bytes (to keep it), which are secret.
@@ -511,7 +514,7 @@ impl DecapsulationKey {
     /// it is the wrong length. A ciphertext that wasn't made for this key gives a secret all the
     /// same, a pseudorandom one derived from it and the key's z ("implicit rejection"), so that
     /// a forger learns nothing from the answer; the work done is the same either way.
-    pub fn decapsulate(&self, c: &[u8]) -> Option<[u8; 32]> {
+    pub fn decapsulate(&self, c: &[u8]) -> Option<Secret> {
         let p = self.params;
         if c.len() != p.ct_len() {
             return None;
@@ -520,7 +523,8 @@ impl DecapsulationKey {
         let (dk_pke, rest) = dk.split_at(384 * p.k);
         let (ek, rest) = rest.split_at(384 * p.k + 32);
         let (h, z) = rest.split_at(32);
-        let mut m = pke_decrypt(p, dk_pke, c);
+        let mut m = [0; 32];
+        pke_decrypt(p, dk_pke, c, &mut m);
         let mut g = Sha3_512::new();
         g.update(&m);
         g.update(h);
@@ -530,14 +534,15 @@ impl DecapsulationKey {
         j.update(z);
         j.update(c);
         j.squeeze(&mut rejected);
-        let again = pke_encrypt(p, ek, &m, &kr[32..]);
+        let mut again = pke_encrypt(p, ek, &m, &kr[32..]);
         // Equal without a branch on where they differ.
         let same = crate::poly1305::equal(&again, c);
         let mask = mask(same) as u8;
-        let mut k = [0u8; 32];
+        let mut k = Secret::zeros(32);
         for i in 0..32 {
             k[i] = (kr[i] & mask) | (rejected[i] & !mask);
         }
+        wipe(&mut again);
         wipe(&mut kr);
         wipe(&mut m);
         wipe(&mut rejected);

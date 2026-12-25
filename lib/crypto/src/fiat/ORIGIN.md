@@ -15,7 +15,8 @@ that, with no branches or memory look-ups that depend on the values.
   `lib/crypto`'s MPL-2.0.
 - **Which files**: the 64-bit ones for the fields and scalar fields we use:
   - `curve25519_64.rs`: arithmetic modulo 2^255 − 19 (X25519 and Ed25519);
-  - `curve25519_scalar_64.rs`: modulo the order of Ed25519's group;
+  - `curve25519_scalar_64.rs`: modulo the order of Ed25519's group. **Not used yet**: `ed25519.rs`
+    has its own arithmetic for that (`reduce` and `mul_add`), tested but not proven;
   - `p256_64.rs`, `p256_scalar_64.rs`: P-256's field and group order (ECDH, ECDSA);
   - `p384_64.rs`, `p384_scalar_64.rs`: the same for P-384 (ECDSA in certificates).
 - **Unchanged**: `SHA256SUMS` holds each file's SHA-256, and `cargo xtask check` refuses the

@@ -24,7 +24,7 @@
 //! hashed, never branched on, so timing gives nothing away.
 
 use crate::sha3::Shake256;
-use crate::wipe::wipe;
+use crate::wipe::{Secret, wipe};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -461,13 +461,12 @@ fn h_msg(r: &[u8; N], pk_seed: &[u8; N], pk_root: &[u8; N], m: &[&[u8]]) -> [u8;
 /// A private key: SK.seed, SK.prf, PK.seed and PK.root, wiped when dropped. It can't be
 /// printed.
 pub struct SecretKey {
-    bytes: [u8; SECRET_KEY_BYTES],
+    bytes: Secret,
 }
 
-impl Drop for SecretKey {
-    fn drop(&mut self) {
-        wipe(&mut self.bytes);
-    }
+/// Part `i` of a key's bytes, where it is (not a copy, which would have to be wiped).
+fn part(bytes: &[u8], i: usize) -> &[u8; N] {
+    bytes[i * N..].first_chunk().expect("a key has four parts")
 }
 
 impl SecretKey {
@@ -477,7 +476,7 @@ impl SecretKey {
         let mut adrs = Adrs::new();
         adrs.set_layer(D as u32 - 1);
         let root = xmss_node(sk_seed, 0, HP as u32, pk_seed, &adrs);
-        let mut bytes = [0u8; SECRET_KEY_BYTES];
+        let mut bytes = Secret::zeros(SECRET_KEY_BYTES);
         bytes[..N].copy_from_slice(sk_seed);
         bytes[N..2 * N].copy_from_slice(sk_prf);
         bytes[2 * N..3 * N].copy_from_slice(pk_seed);
@@ -485,17 +484,17 @@ impl SecretKey {
         SecretKey { bytes }
     }
 
-    /// A key from its 128 stored bytes, if PK.root is right for the rest (a damaged or
-    /// mismatched key file is refused rather than signing with it).
+    /// A key from its 128 stored bytes, if PK.root is right for SK.seed and PK.seed. (Damage to
+    /// SK.prf can't be seen from this: it only chooses the signatures' random-looking part, and
+    /// any value of it makes good ones. The file a key is kept in must notice damage itself.)
     pub fn from_bytes(bytes: &[u8; SECRET_KEY_BYTES]) -> Option<SecretKey> {
-        let part = |i: usize| -> [u8; N] { bytes[i * N..(i + 1) * N].try_into().unwrap_or([0; N]) };
-        let key = SecretKey::from_seeds(&part(0), &part(1), &part(2));
+        let key = SecretKey::from_seeds(part(bytes, 0), part(bytes, 1), part(bytes, 2));
         crate::poly1305::equal(&key.bytes, bytes).then_some(key)
     }
 
     /// The 128 bytes to keep (locked, note 0042): handle with care.
     pub fn to_bytes(&self) -> &[u8; SECRET_KEY_BYTES] {
-        &self.bytes
+        self.bytes.first_chunk().expect("made this long")
     }
 
     /// The public key: PK.seed and PK.root.
@@ -510,30 +509,27 @@ impl SecretKey {
     /// same signature (algorithm 22, slh_sign, with addrnd = PK.seed). Takes seconds.
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Option<Vec<u8>> {
         let prefix = context_prefix(context)?;
-        let part =
-            |i: usize| -> [u8; N] { self.bytes[i * N..(i + 1) * N].try_into().unwrap_or([0; N]) };
-        let (mut sk_seed, mut sk_prf, pk_seed, pk_root) = (part(0), part(1), part(2), part(3));
+        let part = |i| part(&self.bytes, i);
+        let (sk_seed, sk_prf, pk_seed, pk_root) = (part(0), part(1), part(2), part(3));
         let m: [&[u8]; 3] = [&prefix[..2], context, message];
         // R = PRF_msg(SK.prf, opt_rand, M), opt_rand being PK.seed for the deterministic form.
         let mut s = Shake256::new();
-        s.update(&sk_prf);
-        s.update(&pk_seed);
+        s.update(sk_prf);
+        s.update(pk_seed);
         for p in m {
             s.update(p);
         }
         let mut r = [0u8; N];
         s.squeeze(&mut r);
-        let digest = h_msg(&r, &pk_seed, &pk_root, &m);
+        let digest = h_msg(&r, pk_seed, pk_root, &m);
         let (md, idx_tree, idx_leaf) = split_digest(&digest);
         let mut adrs = Adrs::new();
         adrs.set_tree(idx_tree);
         adrs.set_type(FORS_TREE);
         adrs.set_keypair(idx_leaf);
-        let fors = fors_sign(md, &sk_seed, &pk_seed, &adrs);
-        let pk_fors = fors_pk_from_sig(&fors, md, &pk_seed, &adrs);
-        let ht = ht_sign(&pk_fors, &sk_seed, &pk_seed, idx_tree, idx_leaf);
-        wipe(&mut sk_seed);
-        wipe(&mut sk_prf);
+        let fors = fors_sign(md, sk_seed, pk_seed, &adrs);
+        let pk_fors = fors_pk_from_sig(&fors, md, pk_seed, &adrs);
+        let ht = ht_sign(&pk_fors, sk_seed, pk_seed, idx_tree, idx_leaf);
         let mut sig = Vec::with_capacity(SIGNATURE_BYTES);
         sig.extend_from_slice(&r);
         sig.extend_from_slice(&fors);

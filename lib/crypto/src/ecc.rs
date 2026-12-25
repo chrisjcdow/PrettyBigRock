@@ -396,32 +396,35 @@ fn agree<C: Curve>(d: &[u8], theirs: &[u8], out: &mut [u8]) -> Option<()> {
     let q = decode::<C>(theirs)?;
     let (b, _) = constants::<C>();
     let mut y = [0u8; MAX];
-    q.mul(d, b).affine(out, &mut y[..C::F::LEN])
+    let answer = q.mul(d, b).affine(out, &mut y[..C::F::LEN]);
+    crate::wipe::wipe(&mut y);
+    answer
 }
 
-/// Whether `d` is a valid private scalar: LEN bytes, 1 ≤ d < n.
+/// Whether `d` (LEN bytes) is a valid private scalar, 1 ≤ d < n: by working out d − n and
+/// looking only at whether that borrows at the end, so the time says nothing about d.
 fn valid_scalar<C: Curve>(d: &[u8]) -> bool {
-    C::S::from_be(d).is_some_and(|s| !s.is_zero())
+    let (mut borrow, mut any) = (0i16, 0u8);
+    for (d, n) in d.iter().zip(C::N).rev() {
+        borrow = ((i16::from(*d) - i16::from(*n) - borrow) >> 8) & 1;
+        any |= d;
+    }
+    (borrow == 1) & (any != 0)
 }
 
 /// Defines a curve's public module: its field types, constants, ECDSA checking and ECDH.
 macro_rules! curve_module {
     ($len:expr, $marker:ident) => {
         /// A private key for ECDH: a number from 1 to n − 1, wiped from memory when dropped.
-        pub struct SecretKey([u8; $len]);
-
-        impl Drop for SecretKey {
-            fn drop(&mut self) {
-                crate::wipe::wipe(&mut self.0);
-            }
-        }
+        pub struct SecretKey(crate::wipe::Secret);
 
         impl SecretKey {
-            /// The key whose number is `bytes` (big-endian), if it is from 1 to n − 1. From
+            /// The key whose number is a copy of `bytes` (big-endian), if it is from 1 to n − 1. From
             /// random bytes (the kernel's generator, note 0036), this fails about once in 2^32
             /// tries; ask for more bytes and try again.
-            pub fn from_bytes(bytes: [u8; $len]) -> Option<SecretKey> {
-                super::valid_scalar::<$marker>(&bytes).then_some(SecretKey(bytes))
+            pub fn from_bytes(bytes: &[u8; $len]) -> Option<SecretKey> {
+                super::valid_scalar::<$marker>(bytes)
+                    .then(|| SecretKey(crate::wipe::Secret::copy_of(bytes)))
             }
 
             /// The public key to send, uncompressed (0x04, x, y).
@@ -433,8 +436,8 @@ macro_rules! curve_module {
 
             /// The shared secret (the x-coordinate) with the side whose public key is `theirs`
             /// (uncompressed), or `None` if it isn't a point on the curve.
-            pub fn agree(&self, theirs: &[u8]) -> Option<[u8; $len]> {
-                let mut out = [0u8; $len];
+            pub fn agree(&self, theirs: &[u8]) -> Option<crate::wipe::Secret> {
+                let mut out = crate::wipe::Secret::zeros($len);
                 super::agree::<$marker>(&self.0, theirs, &mut out).map(|()| out)
             }
         }

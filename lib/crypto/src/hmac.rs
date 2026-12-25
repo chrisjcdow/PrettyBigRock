@@ -33,8 +33,9 @@ pub trait Hash: Clone {
     fn new() -> Self;
     /// Takes more of the message.
     fn update(&mut self, data: &[u8]);
-    /// The fingerprint.
-    fn finish(self) -> Self::Output;
+    /// The fingerprint, worked out in place: the hash is used up, and is to be dropped where it
+    /// is, not moved, so that no copy of its state is left.
+    fn finish(&mut self) -> Self::Output;
 }
 
 impl Hash for Sha256 {
@@ -47,8 +48,8 @@ impl Hash for Sha256 {
     fn update(&mut self, data: &[u8]) {
         Sha256::update(self, data);
     }
-    fn finish(self) -> [u8; 32] {
-        Sha256::finish(self)
+    fn finish(&mut self) -> [u8; 32] {
+        self.finish_here()
     }
 }
 
@@ -62,8 +63,8 @@ impl Hash for Sha384 {
     fn update(&mut self, data: &[u8]) {
         Sha384::update(self, data);
     }
-    fn finish(self) -> [u8; 48] {
-        Sha384::finish(self)
+    fn finish(&mut self) -> [u8; 48] {
+        self.finish_here()
     }
 }
 
@@ -77,8 +78,8 @@ impl Hash for Sha512 {
     fn update(&mut self, data: &[u8]) {
         Sha512::update(self, data);
     }
-    fn finish(self) -> [u8; 64] {
-        Sha512::finish(self)
+    fn finish(&mut self) -> [u8; 64] {
+        self.finish_here()
     }
 }
 
@@ -127,19 +128,23 @@ impl<H: Hash> Hmac<H> {
     }
 
     /// The HMAC.
-    pub fn finish(self) -> H::Output {
-        let Hmac { inner, mut outer } = self;
-        let mut inner_digest = inner.finish();
-        outer.update(inner_digest.as_ref());
+    pub fn finish(mut self) -> H::Output {
+        self.finish_here()
+    }
+
+    /// [`Hmac::finish`], without moving the keyed state (see [`Hash::finish`]).
+    fn finish_here(&mut self) -> H::Output {
+        let mut inner_digest = self.inner.finish();
+        self.outer.update(inner_digest.as_ref());
         wipe(inner_digest.as_mut());
-        outer.finish()
+        self.outer.finish()
     }
 
     /// The HMAC of `data` with `key`, in one step.
     pub fn mac(key: &[u8], data: &[u8]) -> H::Output {
         let mut h = Hmac::<H>::new(key);
         h.update(data);
-        h.finish()
+        h.finish_here()
     }
 }
 
@@ -167,7 +172,7 @@ pub fn hkdf_expand<H: Hash>(prk: &[u8], info: &[u8], out: &mut [u8]) -> bool {
         }
         h.update(info);
         h.update(&[(i + 1) as u8]);
-        previous = h.finish();
+        previous = h.finish_here();
         chunk.copy_from_slice(&previous.as_ref()[..chunk.len()]);
     }
     wipe(previous.as_mut());

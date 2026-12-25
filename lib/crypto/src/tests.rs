@@ -790,15 +790,15 @@ fn ecdh_rfc5903_vectors() {
     for (i, gix, giy, r, grx, gry, shared) in RFC5903 {
         let (gi, gr) = (point(gix, giy), point(grx, gry));
         if i.len() == 64 {
-            let a = p256::SecretKey::from_bytes(unhex(i).try_into().unwrap()).unwrap();
-            let b = p256::SecretKey::from_bytes(unhex(r).try_into().unwrap()).unwrap();
+            let a = p256::SecretKey::from_bytes(&unhex(i).try_into().unwrap()).unwrap();
+            let b = p256::SecretKey::from_bytes(&unhex(r).try_into().unwrap()).unwrap();
             assert_eq!(a.public_key().to_vec(), gi);
             assert_eq!(b.public_key().to_vec(), gr);
             assert_eq!(hex(&a.agree(&gr).unwrap()), *shared);
             assert_eq!(hex(&b.agree(&gi).unwrap()), *shared);
         } else {
-            let a = p384::SecretKey::from_bytes(unhex(i).try_into().unwrap()).unwrap();
-            let b = p384::SecretKey::from_bytes(unhex(r).try_into().unwrap()).unwrap();
+            let a = p384::SecretKey::from_bytes(&unhex(i).try_into().unwrap()).unwrap();
+            let b = p384::SecretKey::from_bytes(&unhex(r).try_into().unwrap()).unwrap();
             assert_eq!(a.public_key().to_vec(), gi);
             assert_eq!(b.public_key().to_vec(), gr);
             assert_eq!(hex(&a.agree(&gr).unwrap()), *shared);
@@ -843,7 +843,7 @@ fn ecc_refuses_what_it_should() {
         "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
         "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
     );
-    let key = p256::SecretKey::from_bytes([7; 32]).unwrap();
+    let key = p256::SecretKey::from_bytes(&[7; 32]).unwrap();
     assert!(key.agree(&point(gx, gy)).is_some(), "the generator is a point");
     // Off the curve: y changed by one.
     let mut off = point(gx, gy);
@@ -859,12 +859,12 @@ fn ecc_refuses_what_it_should() {
     assert!(key.agree(&compressed).is_none());
     assert!(key.agree(&[0]).is_none());
     // Private keys: 0 and n are refused, n - 1 taken.
-    assert!(p256::SecretKey::from_bytes([0; 32]).is_none());
+    assert!(p256::SecretKey::from_bytes(&[0; 32]).is_none());
     let n = unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
-    assert!(p256::SecretKey::from_bytes(n.clone().try_into().unwrap()).is_none());
+    assert!(p256::SecretKey::from_bytes(&n.clone().try_into().unwrap()).is_none());
     let mut n1 = n.clone();
     n1[31] -= 1;
-    assert!(p256::SecretKey::from_bytes(n1.try_into().unwrap()).is_some());
+    assert!(p256::SecretKey::from_bytes(&n1.try_into().unwrap()).is_some());
     // Signatures with r or s of 0 or n.
     let public = key.public_key();
     let h = Sha256::digest(b"m");
@@ -962,10 +962,10 @@ fn ecc_against_openssl() {
             // ECDH: OpenSSL's key with ours; both get the same.
             let ours_secret = rng.bytes(len);
             let (ours_public, ours_shared) = if len == 32 {
-                let k = p256::SecretKey::from_bytes(ours_secret.try_into().unwrap()).unwrap();
+                let k = p256::SecretKey::from_bytes(&ours_secret.try_into().unwrap()).unwrap();
                 (k.public_key().to_vec(), k.agree(&public).unwrap().to_vec())
             } else {
-                let k = p384::SecretKey::from_bytes(ours_secret.try_into().unwrap()).unwrap();
+                let k = p384::SecretKey::from_bytes(&ours_secret.try_into().unwrap()).unwrap();
                 (k.public_key().to_vec(), k.agree(&public).unwrap().to_vec())
             };
             let mut peer = unhex(spki);
@@ -1228,7 +1228,7 @@ fn ml_kem_against_openssl() {
                 let theirs = std::fs::read(&ss_path).unwrap();
                 let mine = dk.decapsulate(&ciphertext).unwrap();
                 assert_eq!(hex(&mine), hex(&theirs), "{name}, tampered {tampered}");
-                assert_eq!(mine == ours_k, !tampered);
+                assert_eq!(*mine == *ours_k, !tampered);
             }
         }
     }
@@ -1241,7 +1241,7 @@ fn ml_kem_checks_its_inputs() {
     let (ek, dk) = ml_kem::keygen(p, &[1; 32], &[2; 32]);
     let m = [3u8; 32];
     let (ct, k) = ml_kem::encapsulate(p, &ek, &m).unwrap();
-    assert_eq!(dk.decapsulate(&ct), Some(k));
+    assert_eq!(dk.decapsulate(&ct).unwrap()[..], k[..]);
     // An encapsulation key with a coefficient of q or more (here 4095) is refused.
     let mut bad = ek.clone();
     bad[0] = 0xff;
@@ -1541,12 +1541,12 @@ fn x25519_rfc7748_vectors() {
 fn x25519_agreement_and_refusal() {
     // Section 6.1: Alice and Bob.
     let alice = x25519::SecretKey::from_bytes(
-        unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        &unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
             .try_into()
             .unwrap(),
     );
     let bob = x25519::SecretKey::from_bytes(
-        unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+        &unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
             .try_into()
             .unwrap(),
     );
@@ -1571,7 +1571,7 @@ fn x25519_against_openssl() {
     for round in 0..12 {
         let (ours, theirs): ([u8; 32], [u8; 32]) =
             (rng.bytes(32).try_into().unwrap(), rng.bytes(32).try_into().unwrap());
-        let their_public = x25519::SecretKey::from_bytes(theirs).public_key();
+        let their_public = x25519::SecretKey::from_bytes(&theirs).public_key();
         // OpenSSL's files: our private key wrapped in PKCS #8, their public key in
         // SubjectPublicKeyInfo, both DER, with X25519's OID 1.3.101.110.
         let mut key = unhex("302e020100300506032b656e04220420");
@@ -1592,7 +1592,7 @@ fn x25519_against_openssl() {
             return;
         };
         assert!(out.status.success(), "openssl couldn't derive");
-        let mine = x25519::SecretKey::from_bytes(ours).agree(&their_public).unwrap();
+        let mine = x25519::SecretKey::from_bytes(&ours).agree(&their_public).unwrap();
         assert_eq!(hex(&mine), hex(&out.stdout), "round {round}");
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -8,7 +8,61 @@
 //! compiler sees the memory is never read again and is allowed to leave the writes out. A
 //! *volatile* write is one the compiler must keep, so that is what is used here.
 
+use alloc::boxed::Box;
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{Ordering, compiler_fence};
+
+/// Secret bytes, wiped when dropped. It can't be copied by accident, printing it says only how
+/// long it is, and comparing two takes the same time wherever they differ.
+///
+/// They are on the heap (`Box`) because of what "moving" a value means in Rust: its bytes are
+/// copied to the new place and the old ones are forgotten, not wiped. Moving a `Secret` moves
+/// only the pointer to it, so there is ever only one copy of the bytes to wipe.
+pub struct Secret(Box<[u8]>);
+
+impl Secret {
+    /// `len` zeros, to be filled in where they are.
+    pub fn zeros(len: usize) -> Secret {
+        Secret(alloc::vec![0; len].into_boxed_slice())
+    }
+
+    /// A copy of `bytes` (which the caller must wipe, if they are its own).
+    pub fn copy_of(bytes: &[u8]) -> Secret {
+        Secret(bytes.into())
+    }
+}
+
+/// `Deref` lets a `&Secret` be used wherever a `&[u8]` is wanted.
+impl Deref for Secret {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Secret({} bytes)", self.0.len())
+    }
+}
+
+impl PartialEq for Secret {
+    fn eq(&self, other: &Secret) -> bool {
+        crate::poly1305::equal(&self.0, &other.0)
+    }
+}
+
+impl DerefMut for Secret {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
 
 /// Overwrites `bytes` with zeros, in a way the compiler can't leave out.
 pub fn wipe(bytes: &mut [u8]) {

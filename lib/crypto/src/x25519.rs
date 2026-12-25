@@ -17,7 +17,7 @@
 //! takes the same time for every key.
 
 use crate::field25519::Fe;
-use crate::wipe::wipe;
+use crate::wipe::{Secret, wipe};
 
 /// The u-coordinate of the base point (RFC 7748, section 4.1).
 const BASE: [u8; 32] = {
@@ -31,7 +31,16 @@ const BASE: [u8; 32] = {
 /// keeps it a multiple of the curve's cofactor and gives every key the same number of steps;
 /// the top bit of `u` is ignored, as the RFC says.
 pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
-    let mut k = *scalar;
+    let mut out = [0; 32];
+    ladder(scalar, u, &mut out);
+    out
+}
+
+/// [`x25519`], its answer (which may be a secret) written straight to where it is wanted. Both
+/// `scalar` and `out` are 32 bytes.
+fn ladder(scalar: &[u8], u: &[u8; 32], out: &mut [u8]) {
+    let mut k = [0; 32];
+    k.copy_from_slice(scalar);
     k[0] &= 248;
     k[31] &= 127;
     k[31] |= 64;
@@ -62,37 +71,35 @@ pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
     }
     Fe::swap(&mut x2, &mut x3, swap);
     Fe::swap(&mut z2, &mut z3, swap);
-    let out = x2.mul(z2.invert()).to_bytes();
+    let mut x = x2.mul(z2.invert()).to_bytes();
+    out.copy_from_slice(&x);
+    wipe(&mut x);
     wipe(&mut k);
-    out
 }
 
 /// A private key for X25519: 32 random bytes, wiped from memory when dropped.
-pub struct SecretKey([u8; 32]);
-
-impl Drop for SecretKey {
-    fn drop(&mut self) {
-        wipe(&mut self.0);
-    }
-}
+pub struct SecretKey(Secret);
 
 impl SecretKey {
-    /// The key made of `bytes`, which must be random (from the kernel's generator, note 0036).
-    pub fn from_bytes(bytes: [u8; 32]) -> SecretKey {
-        SecretKey(bytes)
+    /// The key made of a copy of `bytes`, which must be random (from the kernel's generator, note 0036).
+    pub fn from_bytes(bytes: &[u8; 32]) -> SecretKey {
+        SecretKey(Secret::copy_of(bytes))
     }
 
     /// The public value to send the other side.
     pub fn public_key(&self) -> [u8; 32] {
-        x25519(&self.0, &BASE)
+        let mut out = [0; 32];
+        ladder(&self.0, &BASE, &mut out);
+        out
     }
 
     /// The secret shared with the side whose public value is `theirs`, or `None` if it is
     /// all zeros: their value was one of the few points of small order, which would make the
     /// "secret" the same whatever our key, and TLS must refuse it (RFC 7748, section 6.1; RFC
     /// 8446, section 7.4.2). The check takes the same time whatever the result.
-    pub fn agree(&self, theirs: &[u8; 32]) -> Option<[u8; 32]> {
-        let shared = x25519(&self.0, theirs);
+    pub fn agree(&self, theirs: &[u8; 32]) -> Option<Secret> {
+        let mut shared = Secret::zeros(32);
+        ladder(&self.0, theirs, &mut shared);
         let zero = shared.iter().fold(0u8, |a, b| a | b) == 0;
         if zero { None } else { Some(shared) }
     }

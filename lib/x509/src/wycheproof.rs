@@ -200,10 +200,10 @@ fn ecdh(file: &str, len: usize, min: usize) {
         let (public, shared) = (c.hex(0), c.hex(2));
         let Some(d) = scalar(c.hex(1), len) else { return false };
         let got = if len == 32 {
-            p256::SecretKey::from_bytes(d.try_into().unwrap())
+            p256::SecretKey::from_bytes(&d.try_into().unwrap())
                 .and_then(|k| k.agree(&public).map(|s| s.to_vec()))
         } else {
-            p384::SecretKey::from_bytes(d.try_into().unwrap())
+            p384::SecretKey::from_bytes(&d.try_into().unwrap())
                 .and_then(|k| k.agree(&public).map(|s| s.to_vec()))
         };
         match (c.result.as_str(), got) {
@@ -346,7 +346,7 @@ fn hmac() {
 fn x25519() {
     each("x25519_test.json", &["public", "private", "shared"], 500, |c| {
         let public: [u8; 32] = c.hex(0).try_into().unwrap();
-        let k = x25519::SecretKey::from_bytes(c.hex(1).try_into().unwrap());
+        let k = x25519::SecretKey::from_bytes(&c.hex(1).try_into().unwrap());
         match (c.valid(), k.agree(&public)) {
             (_, Some(s)) => assert_eq!(s.to_vec(), c.hex(2), "case {}", c.id),
             // Refused: the result was all zeros, which must then be what was expected.
