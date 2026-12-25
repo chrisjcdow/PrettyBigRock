@@ -85,6 +85,7 @@ members = [
     "lib/seat",
     "lib/shell",
     "lib/socket",
+    "lib/slots",
     "lib/snake",
     "lib/supervise",
     "lib/terminal",

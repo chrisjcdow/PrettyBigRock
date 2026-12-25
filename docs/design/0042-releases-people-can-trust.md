@@ -352,6 +352,10 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
   - **The locked file** is a text of three lines: `pbr-locked-keys 1`; Argon2id's memory (1 GiB),
     passes (3), lanes (4) and salt; and ChaCha20-Poly1305's nonce and the sealed seed, which covers
     the lines above. The passphrase is chosen by the tool: seven words of the same list (77 bits).
+  - **`lib/slots`** holds the boot state (section 5) and decides which slot starts, tested with the
+    power cut at every write, twice over. Two things the note didn't say: an update is refused while
+    a system runs on its one try, since the slot not in use is then the one running; and when
+    the slot in use is damaged, the other becomes the one in use after its good start.
   - **The commands** are `cargo xtask keys new FILE LIST`, `keys check`, `keys check-root` and `cargo
     xtask sign MANIFEST FILE LIST`. They refuse to run unless a person is at a terminal, so that no
     secret passes through a pipe or a log (or a Claude session).

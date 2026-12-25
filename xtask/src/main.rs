@@ -315,6 +315,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-sandstone",
     "pbr-seat",
     "pbr-shell",
+    "pbr-slots",
     "pbr-terminal-app",
     "pbr-virtio",
     "pbr-window",

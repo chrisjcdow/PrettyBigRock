@@ -786,6 +786,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-slots"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+]
+
+[[package]]
 name = "pbr-snake"
 version = "0.0.0"
 
