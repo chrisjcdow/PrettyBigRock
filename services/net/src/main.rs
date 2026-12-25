@@ -53,6 +53,7 @@ use granite::{Error, Handle, thread, time};
 use pbr_interfaces::pbr_supervisor as supervisor;
 use pbr_net::dns::{QueryId, Resolver};
 use pbr_net::ntp::Ntp;
+use pbr_net::nts::Nts;
 use pbr_net::stack::{CardId, Event, LOOPBACK, Stack};
 use pbr_net::time::{Time, earliest};
 use pbr_net::{IpAddr, Mac};
@@ -77,6 +78,17 @@ const FRAMES_AT_ONCE: usize = 256;
 const NTP_LOOKUP_RETRY: pbr_net::time::Duration = pbr_net::time::Duration::secs(600);
 /// Where the time comes from when DHCP names no NTP server (note 0038, section 8).
 const NTP_POOL: &str = "pool.ntp.org";
+/// The servers whose time can be proved (NTS), asked whatever DHCP says: two, by different
+/// operators, since a large change to the clock needs both, or one and a plain server (note
+/// 0039, section 7, which also says why these).
+const NTS_SERVERS: &[&str] = &["time.cloudflare.com", "nts.netnod.se"];
+/// How long after the network comes up plain servers must wait for those before they may step
+/// the clock themselves. (Longer than a server's first try can take, addresses and all.)
+const NTS_FIRST: pbr_net::time::Duration = pbr_net::time::Duration::secs(20);
+
+// A TLS handshake's post-quantum key exchange works on arrays of tens of kilobytes, more than
+// the usual 256 KiB leaves room for beside everything else.
+granite::stack_size!(1 << 20);
 
 fn main(mut start: granite::Start) -> i32 {
     match run(&mut start) {
@@ -119,9 +131,46 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
     // (note 0036).
     let mut seed = [0u8; 32];
     granite::random::fill(&mut seed);
-    let mut service = Service::new(Stack::new(seed), endpoint, wake, shared, clock);
+    let nts = nts(start.args())?;
+    let mut service = Service::new(Stack::new(seed), endpoint, wake, shared, clock, nts);
     granite::info!("net: running.");
     service.serve()
+}
+
+/// Key establishment with the NTS servers: the usual ones, checked against Mozilla's roots, or
+/// those the root program names. It does so in the self-test, whose network isn't the internet:
+/// `nts=NAME,NAME`, and `nts-ca=` the one certificate authority to trust for them instead, its
+/// bytes in hexadecimal.
+fn nts(args: &str) -> Result<Nts, String> {
+    let arg = |name: &str| args.split_whitespace().find_map(|w| w.strip_prefix(name));
+    let names: Vec<&str> = match arg("nts=") {
+        Some(names) => names.split(',').collect(),
+        None => NTS_SERVERS.to_vec(),
+    };
+    let ca: Option<&'static [u8]> = match arg("nts-ca=") {
+        None => None,
+        Some(hex) => {
+            let byte = |at| hex.get(at..at + 2).and_then(|h| u8::from_str_radix(h, 16).ok());
+            let der: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(byte).collect();
+            // (Kept for as long as the service runs, which is what `leak` says.)
+            Some(der.ok_or("nts-ca isn't hexadecimal")?.leak())
+        }
+    };
+    if let Some(der) = ca {
+        // Checked here, once, so that a mistake is heard of.
+        pbr_x509::cert::Certificate::parse_root(der).map_err(|e| format!("nts-ca: {e:?}"))?;
+    }
+    let config = move || {
+        let roots = match ca.map(pbr_x509::cert::Certificate::parse_root) {
+            Some(Ok(ca)) => vec![pbr_x509::path::TrustAnchor::from_certificate(&ca)],
+            Some(Err(_)) => Vec::new(), // never: it was checked above
+            None => pbr_x509::roots::mozilla(),
+        };
+        let mut config = pbr_tls::stream::TlsStream::config(roots);
+        config.alpn = Some(pbr_net::wire::nts::ALPN);
+        config
+    };
+    Ok(Nts::new(&names, alloc::boxed::Box::new(config)))
 }
 
 /// One card, opened.
@@ -166,6 +215,8 @@ enum Asker {
     Connect(u64),
     /// The NTP servers' addresses.
     Ntp,
+    /// An NTS server's, by its number.
+    Nts(usize),
 }
 
 /// Something due at a time.
@@ -182,6 +233,12 @@ struct Service {
     stack: Stack,
     resolver: Resolver,
     ntp: Ntp,
+    nts: Nts,
+    /// Until when plain NTP servers wait for those that give proof; `None` until there is a
+    /// network.
+    nts_first_until: Option<Time>,
+    /// The DNS servers last seen, to notice when they change.
+    dns: Vec<IpAddr>,
     endpoint: Endpoint,
     /// Bound to the endpoint; grants' doorbells are copies of it.
     wake: Notification,
@@ -224,11 +281,15 @@ impl Service {
         wake: Notification,
         shared: Arc<Shared>,
         clock: Option<Handle>,
+        nts: Nts,
     ) -> Service {
         Service {
             stack,
             resolver: Resolver::default(),
             ntp: Ntp::default(),
+            nts,
+            nts_first_until: None,
+            dns: Vec::new(),
             endpoint,
             wake,
             shared,
@@ -303,6 +364,7 @@ impl Service {
             due = earliest(due, self.ntp.poll(&mut self.stack, wall, now));
             self.timers_due(now);
             self.ntp_lookup(now);
+            due = earliest(due, self.nts_work(now));
             let busy = self.events(now) | self.lookups_finished(now) | self.transmit(now);
             rounds += 1;
             if !busy || rounds >= 16 {
@@ -521,6 +583,7 @@ impl Service {
             any = true;
             if self.resolver.handle(&mut self.stack, &e, now)
                 || self.ntp.handle(&mut self.stack, &e, wall, now)
+                || self.nts.handle(&mut self.stack, &e, now)
             {
                 continue;
             }
@@ -546,9 +609,11 @@ impl Service {
         for a in self.stack.ipv6(card) {
             text += &format!(" {}/{}", a.addr, a.prefix_len);
         }
+        let mut changed = false;
         if let Some(c) = self.cards.iter_mut().find(|c| c.id == card)
             && c.logged != text
         {
+            changed = true;
             granite::info!(
                 "net: {} has{}.",
                 c.model,
@@ -557,6 +622,18 @@ impl Service {
             c.logged = text;
         }
         self.set_multicast(card);
+
+        // Servers that couldn't be reached may be now. (Not without a DNS server to ask, since
+        // a try that is bound to fail would only count as their first.)
+        let dns = self.stack.dns_servers();
+        changed |= dns != self.dns;
+        self.dns = dns;
+        if changed && !self.dns.is_empty() {
+            self.nts.retry(now);
+        }
+        if changed && self.nts_first_until.is_none() {
+            self.nts_first_until = Some(now + NTS_FIRST);
+        }
 
         let mut servers: Vec<IpAddr> = Vec::new();
         for id in self.card_ids.values() {
@@ -570,6 +647,33 @@ impl Service {
         } else if !self.ntp_from_dhcp && self.ntp_lookup_at.is_none() {
             self.ntp_lookup_at = Some(now);
         }
+    }
+
+    /// Moves NTS along: what is due, lookups to start, keys to pass to the NTP client and keys it
+    /// has no more use for. Answers when to come back.
+    fn nts_work(&mut self, now: Time) -> Option<Time> {
+        while let Some(host) = self.ntp.take_lost() {
+            granite::info!("net: a time server no longer accepts our NTS keys; asking for new.");
+            self.nts.renew(host, now);
+        }
+        let due = self.nts.poll(&mut self.stack, now);
+        while let Some((host, name)) = self.nts.take_lookup() {
+            if self.lookup(&name, Asker::Nts(host), now).is_err() {
+                self.nts.looked_up(&mut self.stack, host, &[], now);
+            }
+        }
+        while let Some(agreed) = self.nts.take_agreed() {
+            self.ntp.add_proved(&mut self.stack, agreed, now);
+        }
+        while let Some((name, result)) = self.nts.take_news() {
+            match result {
+                Ok(()) => granite::info!("net: NTS keys agreed with {name}: its time is proved."),
+                Err(e) => granite::info!("net: no NTS keys from {name}: {e:?}."),
+            }
+        }
+        let wait = self.nts_first_until.filter(|t| *t > now && self.nts.first_tries());
+        self.ntp.expect_proof(wait.is_some(), now);
+        earliest(due, wait)
     }
 
     /// Looks up the default NTP servers when it is time to.
@@ -606,6 +710,10 @@ impl Service {
                     Ok(_) => {}
                     Err(_) => self.ntp_lookup_at = Some(now + NTP_LOOKUP_RETRY),
                 },
+                Some(Asker::Nts(host)) => {
+                    let found = result.unwrap_or_default();
+                    self.nts.looked_up(&mut self.stack, host, &found, now);
+                }
                 None => {}
             }
         }
@@ -633,12 +741,17 @@ impl Service {
             // The sign is written separately: half a second back is -0 whole seconds, and
             // integer -0 prints as "0".
             Ok(()) => granite::info!(
-                "net: the clock was {how} by {}{}.{:03} s.",
+                "net: the clock was {how} by {}{}.{:03} s{}.",
                 if a.offset_ns < 0 { "-" } else { "+" },
                 a.offset_ns.unsigned_abs() / 1_000_000_000,
-                a.offset_ns.unsigned_abs() % 1_000_000_000 / 1_000_000
+                a.offset_ns.unsigned_abs() % 1_000_000_000 / 1_000_000,
+                if a.proved { ", proved by NTS" } else { "" }
             ),
             Err(e) => granite::warn!("net: the clock couldn't be {how}: {e}"),
+        }
+        if a.step {
+            // A certificate that looked expired, or not valid yet, may be good after all.
+            self.nts.retry(Self::now());
         }
     }
 

@@ -424,6 +424,11 @@ impl Stack {
         self.rng.u16()
     }
 
+    /// Fills `out` with random bytes from the same generator.
+    pub fn random_bytes(&mut self, out: &mut [u8]) {
+        self.rng.fill(out);
+    }
+
     /// Whether some card can reach beyond its own link over IPv6: an address that is
     /// preferred and not link-local, and a router (RFC 6724's reason to prefer IPv6).
     pub fn has_ipv6_beyond_link(&self) -> bool {

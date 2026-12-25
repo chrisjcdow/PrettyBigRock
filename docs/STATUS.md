@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 22 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
+Updated 25 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
 done (126 host tests, the `testnet.py` cross-check, fuzzed). Kernel 1.7 (the wall clock, and
 `handle_info` naming originals). **`services/net` runs**: it finds cards through the device
 manager (a thread per card wakes the one main thread), gets addresses by DHCP and SLAAC, keeps
@@ -38,9 +38,12 @@ works with OpenSSL's server in every suite and group, the post-quantum hybrid in
 **Waiting on Chris**: Roxy visit 2. Done since: `lib/crypto`, `lib/x509`, `lib/tls` and
 `lib/http` are MPL-2.0 (25 December; Chris left the choice to Claude);
 Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instructions are used on x86-64,
-and the value barrier is in (note 0039, Changes). **Next**: the kernel telling ARM64 programs which instructions they have,
-and AES with them; the timing tests; NTS; then the review that tries to
-break it all (stage 8b).
+and the value barrier is in (note 0039, Changes). 25 December: kernel interface 1.8 tells ARM64
+programs which instructions they have, and AES uses them there too; `cargo xtask timing` checks
+that timings don't depend on secrets (it found a leak in Ed25519 signing, fixed); and the clock
+is set by servers that prove their time (NTS, note 0039, section 7). **Next**: the review that tries to break it all (stage 8b). **For Chris**: the nightly
+workflows (`fuzz-nightly.yml`, `timing-nightly.yml`) have never run, because GitHub only runs
+scheduled workflows from the default branch, `main`, and they are only on `m8`.
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY

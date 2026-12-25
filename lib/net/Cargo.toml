@@ -11,6 +11,11 @@ publish.workspace = true
 
 [dependencies]
 pbr-crypto = { path = "../crypto" }
+pbr-tls = { path = "../tls" }
+
+# The test against `testnet.py` trusts the test network's own certificate authority.
+[dev-dependencies]
+pbr-x509 = { path = "../x509" }
 
 [lints]
 workspace = true

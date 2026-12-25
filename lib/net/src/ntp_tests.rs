@@ -8,6 +8,7 @@
 use super::*;
 use crate::stack::{CardId, Ipv4Config};
 use crate::wire::ntp as wire;
+use crate::wire::nts::tests as nts;
 use crate::{Ipv4Addr, Mac};
 
 const T0: Time = Time(1_000_000_000);
@@ -24,6 +25,20 @@ struct Server {
     kiss: Option<&'static [u8; 4]>,
     /// Answer with the wrong origin.
     forge: bool,
+    /// Don't answer.
+    dead: bool,
+    /// We hold keys for it, and it proves its answers.
+    proof: Option<Proved>,
+}
+
+/// What a server that should prove its answers does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proved {
+    Honestly,
+    /// Someone on the way changes the time in them.
+    Changed,
+    /// It has forgotten its keys, and says so.
+    Forgotten,
 }
 
 struct Bus {
@@ -61,6 +76,8 @@ impl Bus {
                 offset_ns: *o,
                 kiss: None,
                 forge: false,
+                dead: false,
+                proof: None,
             });
         }
         let mut b = Bus {
@@ -118,6 +135,9 @@ impl Bus {
                     if let Event::UdpReadable(sock) = e {
                         while let Some(d) = s.stack.udp_receive(sock) {
                             self.asked += 1;
+                            if s.dead {
+                                continue;
+                            }
                             let mut r = d.data.clone();
                             r[0] = 0x24;
                             r[1] = 2;
@@ -132,6 +152,9 @@ impl Bus {
                             if let Some(code) = s.kiss {
                                 r[1] = 0;
                                 r[12..16].copy_from_slice(code);
+                            }
+                            if let Some(proof) = s.proof {
+                                r = proved_answer(&d.data, &r, proof);
                             }
                             s.stack.udp_send(s.socket, d.from, d.port, &r, None, self.now).unwrap();
                         }
@@ -164,11 +187,47 @@ impl Bus {
         panic!("never quiet");
     }
 
+    /// Gives the client keys for server `host`.
+    fn join(&mut self, host: usize) {
+        let (addr, port) = (IpAddr::V4(ip(10 + host as u8)), 123);
+        let agreed = Agreed { host, addr, port, keys: nts::association(8) };
+        self.ntp.add_proved(&mut self.client, agreed, self.now);
+    }
+
     fn adjustment_within(&mut self, secs: u64) -> Option<Adjustment> {
         let until = self.now + Duration::secs(secs);
         self.run(until);
         self.ntp.take_adjustment()
     }
+}
+
+/// The header `r` as the answer to the NTS question `q`.
+fn proved_answer(q: &[u8], r: &[u8], proof: Proved) -> Vec<u8> {
+    if proof == Proved::Forgotten {
+        let mut nak = r[..48].to_vec();
+        nak[1] = 0;
+        nak[12..16].copy_from_slice(b"NTSN");
+        nak.extend_from_slice(&q[48..48 + 36]); // our number, given back
+        return nak;
+    }
+    let mut a = nts::answer(q, &[alloc::vec![3; 100]], |a| a[..48].copy_from_slice(&r[..48]));
+    if proof == Proved::Changed {
+        a[40] ^= 1;
+    }
+    a
+}
+
+/// `offsets`' servers, the first `proved` of them giving proof.
+fn with_proof(offsets: &[i128], proved: usize) -> Bus {
+    let mut b = Bus::new(offsets);
+    let plain: Vec<IpAddr> =
+        (proved..offsets.len()).map(|i| IpAddr::V4(ip(10 + i as u8))).collect();
+    b.ntp.set_servers(&mut b.client, &plain, T0);
+    for host in 0..proved {
+        b.servers[host].proof = Some(Proved::Honestly);
+        b.join(host);
+    }
+    b
 }
 
 fn near(a: i64, b: i64) -> bool {
@@ -239,4 +298,90 @@ fn a_kiss_of_death_is_obeyed() {
     b.run(T0 + Duration::secs(5000));
     assert_eq!(b.asked, asked, "and never asked again");
     assert_eq!(b.ntp.take_adjustment(), None);
+}
+
+const HOUR: i128 = 3_600_000_000_000;
+
+#[test]
+fn proved_servers_have_two_votes() {
+    // Two that agree step the clock; so do one and a plain one.
+    for proved in [2, 1] {
+        let a = with_proof(&[5_000_000_000, 5_000_000_000], proved).adjustment_within(20).unwrap();
+        assert!(a.step && near(a.offset_ns, 5_000_000_000), "{proved}: {a:?}");
+    }
+    // One alone doesn't, nor one with a plain one that disagrees; a small correction it makes.
+    assert_eq!(with_proof(&[5_000_000_000], 1).adjustment_within(3000), None);
+    assert_eq!(with_proof(&[5_000_000_000, 0], 1).adjustment_within(3000), None);
+    let a = with_proof(&[50_000_000], 1).adjustment_within(20).unwrap();
+    assert!(!a.step && near(a.offset_ns, 50_000_000), "{a:?}");
+}
+
+#[test]
+fn plain_liars_cant_outvote_proof() {
+    // Four plain servers an hour out, against one that proves the clock is right: nothing moves
+    // it more than nothing.
+    let mut b = with_proof(&[0, HOUR, HOUR, HOUR, HOUR], 1);
+    let a = b.adjustment_within(20).unwrap();
+    assert!(!a.step && near(a.offset_ns, 0), "{a:?}");
+    // And they can't by blocking it afterwards: plain servers never step the clock again.
+    b.servers[0].dead = true;
+    for _ in 0..20 {
+        if let Some(a) = b.adjustment_within(3600) {
+            assert!(!a.step && near(a.offset_ns, 0), "{a:?}");
+        }
+    }
+    assert_eq!(b.ntp.take_lost(), Some(0), "its keys are given up in the end");
+    assert_eq!(b.ntp.take_lost(), None, "once");
+    // Back, and now three hours ahead: still not enough alone, but it is once a plain one says
+    // the same (which shows when its older answers, the last eight, have been forgotten).
+    b.servers[0].dead = false;
+    b.servers[0].offset_ns = 3 * HOUR;
+    b.join(0);
+    assert_eq!(b.adjustment_within(20), None);
+    b.servers[1].offset_ns = 3 * HOUR;
+    let a = b.adjustment_within(4 * 3600).unwrap();
+    assert!(a.step && near(a.offset_ns, 3 * HOUR as i64), "{a:?}");
+}
+
+#[test]
+fn plain_servers_wait_while_proof_may_come() {
+    let mut b = Bus::new(&[HOUR, HOUR, HOUR]);
+    b.ntp.expect_proof(true, T0);
+    assert_eq!(b.adjustment_within(60), None);
+    let now = b.now;
+    b.ntp.expect_proof(false, now);
+    let a = b.ntp.take_adjustment().expect("at once, from what is already known");
+    assert!(a.step && near(a.offset_ns, HOUR as i64), "{a:?}");
+}
+
+#[test]
+fn answers_changed_on_the_way_count_for_nothing() {
+    let mut b = with_proof(&[HOUR, HOUR], 2);
+    for s in &mut b.servers {
+        s.proof = Some(Proved::Changed);
+    }
+    assert_eq!(b.adjustment_within(3000), None);
+    assert!(!b.ntp.is_proved());
+}
+
+#[test]
+fn a_server_that_forgot_its_keys_needs_new_ones() {
+    let mut b = with_proof(&[HOUR, HOUR], 2);
+    b.servers[1].proof = Some(Proved::Forgotten);
+    assert_eq!(b.adjustment_within(20), None);
+    assert_eq!(b.ntp.take_lost(), Some(1));
+    let asked = b.asked;
+    b.run(b.now + Duration::secs(60));
+    assert_eq!(b.asked, asked, "nothing is asked with keys it doesn't know");
+    b.servers[1].proof = Some(Proved::Honestly);
+    b.join(1);
+    let a = b.adjustment_within(20).unwrap();
+    assert!(a.step && near(a.offset_ns, HOUR as i64), "{a:?}");
+}
+
+#[test]
+fn a_server_that_never_answers_doesnt_hold_up_the_others() {
+    let mut b = Bus::new(&[50_000_000, 0]);
+    b.servers[1].dead = true;
+    assert!(b.adjustment_within(20).is_some());
 }

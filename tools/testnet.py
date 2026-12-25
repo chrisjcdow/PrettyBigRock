@@ -34,10 +34,12 @@ The network (fixed, so tests can name what they expect):
   DNS           test.pbr: router, www and ntp (both families), v4 (IPv4 only), v6 (IPv6
                 only), alias (a CNAME for www), many (40 addresses, too many for 512 bytes);
                 any other name in test.pbr doesn't exist; names outside it are refused
-  NTP           port 123, stratum 1, this computer's clock plus --ntp-offset. PrettyBigRock
-                steps its clock only when three servers agree (note 0038, section 8), so .2
+  NTP           port 123, stratum 1, this computer's clock plus --ntp-offset. PrettyBigRock steps its clock only when three servers agree (note 0038, section 8), so .2
                 and .3 answer NTP too (and ARP, and nothing else): three servers that are
                 really one clock, enough to show a wrong clock being stepped right
+  NTS           (RFC 8915) keys on TCP port 4460, with the same certificate as port 443, for
+                www.test.pbr (whose time is on port 123) and test.pbr (whose keys name
+                router.test.pbr, port 4123, as some real servers name another machine)
   TCP           80 (HTTP: /, /hello.txt, /1mb, /10mb), 443 (the same over TLS 1.3, with the test
                 certificate in tests/data/tls, which only the self-test trusts; left out when
                 the files aren't there), 53 (DNS over TCP), 7 (echo)
@@ -83,6 +85,8 @@ The attacks (each says what the machine must do):
 """
 
 import argparse
+import hashlib
+import hmac
 import os
 import random
 import selectors
@@ -91,6 +95,7 @@ import socket
 import ssl
 import struct
 import sys
+import tempfile
 import time
 
 # ------------------------------------------------------------------------------------------
@@ -828,11 +833,264 @@ class TlsApp:
         self.inner.eof()
 
 
+class Aes128:
+    """AES-128 encryption (FIPS 197), for NTS: Python has none of its own. It is slow, and
+    nothing here is secret."""
+
+    def __init__(self, key):
+        if not Aes128.SBOX:
+            Aes128.SBOX = Aes128.make_sbox()
+        words = [list(key[i:i + 4]) for i in range(0, 16, 4)]
+        rcon = 1
+        for i in range(4, 44):
+            t = list(words[i - 1])
+            if i % 4 == 0:
+                t = [self.SBOX[b] for b in t[1:] + t[:1]]
+                t[0] ^= rcon
+                rcon = self.double(rcon)
+            words.append([a ^ b for a, b in zip(words[i - 4], t)])
+        self.keys = [sum(words[r * 4:r * 4 + 4], []) for r in range(11)]
+
+    SBOX = []
+
+    @staticmethod
+    def double(x):
+        return (x << 1) ^ (0x11b if x & 0x80 else 0)
+
+    @staticmethod
+    def make_sbox():
+        # The inverse in GF(2^8), found through powers of 3, then the affine map (5.1.1).
+        exp, x = [], 1
+        for _ in range(255):
+            exp.append(x)
+            x ^= Aes128.double(x)
+        log = {v: i for i, v in enumerate(exp)}
+        sbox = []
+        for b in range(256):
+            inv = exp[-log[b] % 255] if b else 0
+            s = 0x63
+            for n in range(5):
+                s ^= (inv << n | inv >> (8 - n)) & 0xFF
+            sbox.append(s)
+        return sbox
+
+    def encrypt(self, block):
+        s = [a ^ b for a, b in zip(block, self.keys[0])]
+        for r in range(1, 11):
+            s = [self.SBOX[s[(i + 4 * (i % 4)) % 16]] for i in range(16)]  # and ShiftRows
+            if r < 10:
+                mixed = []
+                for c in range(0, 16, 4):
+                    a = s[c:c + 4]
+                    every = a[0] ^ a[1] ^ a[2] ^ a[3]
+                    mixed += [a[i] ^ every ^ self.double(a[i] ^ a[(i + 1) % 4]) for i in range(4)]
+                s = mixed
+            s = [a ^ b for a, b in zip(s, self.keys[r])]
+        return bytes(s)
+
+
+class AesSiv:
+    """AES-SIV-CMAC-256 (RFC 5297), which NTS uses."""
+
+    def __init__(self, key):
+        self.mac_aes, self.ctr_aes = Aes128(key[:16]), Aes128(key[16:])
+
+    @staticmethod
+    def dbl(b):
+        n = int.from_bytes(b, "big") << 1
+        return ((n ^ (0x87 if n >> 128 else 0)) & ((1 << 128) - 1)).to_bytes(16, "big")
+
+    def cmac(self, m):
+        k1 = self.dbl(self.mac_aes.encrypt(bytes(16)))
+        blocks = [m[i:i + 16] for i in range(0, len(m), 16)] or [b""]
+        if len(blocks[-1]) == 16:
+            blocks[-1] = xor(blocks[-1], k1)
+        else:
+            blocks[-1] = xor((blocks[-1] + b"\x80").ljust(16, b"\0"), self.dbl(k1))
+        x = bytes(16)
+        for b in blocks:
+            x = self.mac_aes.encrypt(xor(x, b))
+        return x
+
+    def s2v(self, ad, plain):
+        d = self.cmac(bytes(16))
+        for a in ad:
+            d = xor(self.dbl(d), self.cmac(a))
+        if len(plain) >= 16:
+            return self.cmac(plain[:-16] + xor(plain[-16:], d))
+        return self.cmac(xor(self.dbl(d), (plain + b"\x80").ljust(16, b"\0")))
+
+    def ctr(self, iv, data):
+        q = int.from_bytes(iv, "big") & ~(1 << 63 | 1 << 31)
+        out = b""
+        for i in range(0, len(data), 16):
+            key = self.ctr_aes.encrypt(((q + i // 16) % (1 << 128)).to_bytes(16, "big"))
+            out += xor(data[i:i + 16], key)
+        return out
+
+    def seal(self, ad, plain):
+        iv = self.s2v(ad, plain)
+        return iv + self.ctr(iv, plain)
+
+    def open(self, ad, sealed):
+        """The plaintext, or None if it wasn't sealed with this key and `ad`."""
+        plain = self.ctr(sealed[:16], sealed[16:])
+        return plain if self.s2v(ad, plain) == sealed[:16] else None
+
+
+def xor(a, b):
+    """The bytes of the shorter one, each XORed with the other's."""
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+def expand_label(digest, secret, label, context, length):
+    """TLS 1.3's HKDF-Expand-Label (RFC 8446, 7.1), for at most one hash's worth."""
+    label = b"tls13 " + label
+    info = struct.pack("!HB", length, len(label)) + label + bytes([len(context)]) + context
+    return hmac.new(secret, info + b"\x01", digest).digest()[:length]
+
+
+# Where the time server given to those who ask for `test.pbr`'s keys answers: a port of its own,
+# as some real ones have.
+NTS_PORT = 4123
+NTS_COOKIES = 8
+
+
+class NtsApp(TlsApp):
+    """NTS key establishment (RFC 8915, section 4), on port 4460: over TLS, the client says what
+    it can do, and gets cookies. The keys come from the TLS connection. Python's ssl module
+    can't draw them ("export keying material"), but it writes a log of a connection's secrets
+    (`keylog_filename`, meant for Wireshark), and the one everything is exported from is there.
+
+    A real server's cookies hold the keys themselves, encrypted. These are random numbers, and
+    `cookies` remembers whose they are: each is good once, so a client that used one twice (which
+    would let a watcher follow it) is found out."""
+
+    context = None  # set by enable_tls
+    keylog = None
+    cookies = {}
+
+    def __init__(self, conn):
+        super().__init__(conn)
+        self.tls = NtsApp.context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+        self.inner = NtsRecords(self)
+        self.hello = b""
+
+    def data(self, data):
+        if len(self.hello) < 43:
+            self.hello += data
+        super().data(data)
+
+    def exported(self, server_to_client):
+        random = self.hello[11:43].hex()  # after the record's, message's and version's bytes
+        NtsApp.keylog.seek(0)
+        secret = next(bytes.fromhex(line.split()[2]) for line in NtsApp.keylog.read().decode().splitlines()
+                      if line.startswith("EXPORTER_SECRET " + random))
+        digest = {32: hashlib.sha256, 48: hashlib.sha384}[len(secret)]
+        label = b"EXPORTER-network-time-security"
+        mine = expand_label(digest, secret, label, digest(b"").digest(), len(secret))
+        context = digest(struct.pack("!HHB", 0, 15, server_to_client)).digest()
+        return expand_label(digest, mine, b"exporter", context, 32)
+
+    @staticmethod
+    def new_cookie(keys):
+        cookie = os.urandom(100)
+        NtsApp.cookies[cookie] = keys
+        return cookie
+
+    @staticmethod
+    def note_name(tls, name, _context):
+        """Called with the name the client asked for (SNI)."""
+        tls.name_asked = name
+
+
+class NtsRecords:
+    """What is said inside an NtsApp's TLS."""
+
+    def __init__(self, app):
+        self.app, self.asked = app, b""
+
+    def eof(self):
+        self.app.conn.close()
+
+    def data(self, data):
+        app = self.app
+        self.asked += data
+        want = b"\x80\x01\0\x02\0\0" b"\x80\x04\0\x02\0\x0f" b"\x80\0\0\0"
+        if len(self.asked) < len(want):
+            return
+        if self.asked != want or app.tls.selected_alpn_protocol() != "ntske/1":
+            app.router.log("%s: NTS: not the question expected: %s" % (app.name, self.asked.hex()))
+            app.send(struct.pack("!HHH", 0x8002, 2, 1) + b"\x80\0\0\0")
+            return app.close()
+        keys = AesSiv(app.exported(0)), AesSiv(app.exported(1))
+        out = want[:12]
+        for _ in range(NTS_COOKIES):
+            cookie = app.new_cookie(keys)
+            out += struct.pack("!HH", 5, len(cookie)) + cookie
+        name = getattr(app.tls, "name_asked", None)
+        if name == DOMAIN:
+            server = b"router." + DOMAIN.encode()
+            out += struct.pack("!HH", 6, len(server)) + server
+            out += struct.pack("!HHH", 7, 2, NTS_PORT)
+        app.send(out + b"\x80\0\0\0")
+        app.router.log("%s: NTS keys agreed for %s" % (app.name, name))
+        app.close()
+
+
+def nts_answer(header, m, log):
+    """The answer to NTP question `m`, which has NTS's extension fields (RFC 8915, 5.7): `header`
+    is its 48 bytes. None: the question can't be believed."""
+    fields, at = [], 48
+    while at + 4 <= len(m):
+        kind, length = struct.unpack_from("!HH", m, at)
+        if length < 4 or length % 4 or at + length > len(m):
+            return log("NTS: an extension field of %d bytes" % length)
+        fields.append((kind, at, m[at + 4:at + length]))
+        at += length
+    if [f[0] for f in fields[:2]] != [0x0104, 0x0204] or fields[-1][0] != 0x0404:
+        return log("NTS: not the fields expected: %s" % [hex(f[0]) for f in fields])
+    unique, cookie, (_, sealed_at, seal) = fields[0][2], fields[1][2], fields[-1]
+    echo = struct.pack("!HH", 0x0104, 4 + len(unique)) + unique
+    keys = NtsApp.cookies.pop(cookie, None)
+    if keys is None or NtsApp.refuse:
+        log("NTS: a cookie unknown, or used before: refused")
+        return header[:1] + b"\0" + header[2:12] + b"NTSN" + header[16:] + echo
+    nonce_len, sealed_len = struct.unpack_from("!HH", seal)
+    nonce, sealed = seal[4:4 + nonce_len], seal[4 + nonce_len:4 + nonce_len + sealed_len]
+    if len(unique) < 32 or keys[0].open([m[:sealed_at], nonce], sealed) != b"":
+        return log("NTS: a question that wasn't made with the keys agreed")
+    # A new cookie for the one spent, and one for each placeholder.
+    fresh = b""
+    for _ in range(1 + sum(f[0] == 0x0304 and len(f[2]) == len(cookie) for f in fields)):
+        new = NtsApp.new_cookie(keys)
+        fresh += struct.pack("!HH", 0x0204, 4 + len(new)) + new
+    nonce = os.urandom(16)
+    sealed = keys[1].seal([header + echo, nonce], fresh)
+    body = struct.pack("!HH", 16, len(sealed)) + nonce + sealed
+    log("NTS: a proved answer, with %d cookies" % (len(fresh) // 104))
+    return header + echo + struct.pack("!HH", 0x0404, 4 + len(body)) + body
+
+
+NtsApp.refuse = False  # for tests: every cookie is refused, as after a server loses its key
+
+
 def enable_tls(cert, key, log):
-    """Serves HTTPS on port 443 with `cert` and `key`, if both exist."""
+    """Serves HTTPS on port 443 and NTS's keys on 4460 with `cert` and `key`, if both exist."""
     if not (os.path.exists(cert) and os.path.exists(key)):
-        log("no TLS certificate at %s: port 443 stays closed" % cert)
+        log("no TLS certificate at %s: ports 443 and 4460 stay closed" % cert)
         return
+    nts = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    nts.minimum_version = ssl.TLSVersion.TLSv1_3
+    nts.load_cert_chain(cert, key)
+    nts.set_alpn_protocols(["ntske/1"])
+    nts.sni_callback = NtsApp.note_name
+    # The log is a file already deleted, reached through its open handle: nothing is left behind
+    # however this program ends.
+    NtsApp.keylog = tempfile.TemporaryFile()
+    nts.keylog_filename = "/proc/self/fd/%d" % NtsApp.keylog.fileno()
+    NtsApp.context = nts
+    LISTENERS[4460] = NtsApp
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(cert, key)
@@ -1385,8 +1643,8 @@ class Router:
                 self.send_udp(family, dst, src, 53, sport, msg)
         elif dport == HOSTILE_PORT and self.hostile and dst in (ROUTER4, ROUTER6, ROUTER_LL):
             self.hostile.request(family, src, dst, sport, data.decode("ascii", "replace"))
-        elif dport == 123 and (dst in (ROUTER4, ROUTER6, ROUTER_LL) or dst in self.ntp4):
-            self.ntp(family, src, dst, sport, data)
+        elif dport in (123, NTS_PORT) and (dst in (ROUTER4, ROUTER6, ROUTER_LL) or dst in self.ntp4):
+            self.ntp(family, src, dst, sport, dport, data)
         elif dst in (ROUTER4, ROUTER6, ROUTER_LL):
             self.port_unreachable(family, src, dst, packet)
 
@@ -1403,7 +1661,7 @@ class Router:
             self.send_ip(6, dst, src, PROTO_ICMP6, struct.pack("!BBHI", 1, 4, 0, 0) + quoted,
                          checksummed=2)
 
-    def ntp(self, family, src, dst, sport, m):
+    def ntp(self, family, src, dst, sport, dport, m):
         """An NTP server's answer (RFC 5905): the request's own send time back as the
         "origin", and our clock as it received and as it answered."""
         if len(m) < 48:
@@ -1415,7 +1673,11 @@ class Router:
         reply = struct.pack("!BBBbII4s", version << 3 | 4, 1, m[2], -20, 0, 16, b"TEST")
         reply += stamp + m[40:48] + stamp + stamp
         self.log("NTP from %s" % text_ip(src))
-        self.send_udp(family, dst, src, 123, sport, reply)
+        if len(m) > 48:
+            reply = nts_answer(reply, m, self.log)
+            if reply is None:
+                return
+        self.send_udp(family, dst, src, dport, sport, reply)
 
     def ntp_time(self):
         t = self.wall() + self.ntp_offset + 2208988800  # NTP counts from 1900

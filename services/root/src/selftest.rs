@@ -162,7 +162,7 @@ fn all(
     step("network card", network.as_ref().map(|_| ()).map_err(Clone::clone))?;
     done.push("a network card");
     // The network service takes the card over now that its own test has finished with it.
-    sup.start(Kind::Network, "")?;
+    sup.start(Kind::Network, &crate::netservicetest::nts_args())?;
     let card = network.as_ref().is_ok_and(|s| s != "no network card");
     let service = crate::netservicetest::run(&sup, card);
     if let Ok(summary) = &service {
@@ -215,7 +215,7 @@ fn all(
     // The network service is running for it, so that the shell's session gives it its grant
     // of the network and the network commands typed there go through it; it is let go of
     // afterwards, as before, for the memory.
-    sup.start(Kind::Network, "")?;
+    sup.start(Kind::Network, &crate::netservicetest::nts_args())?;
     let shell = crate::shelltest::run(&sup);
     sup.retire(Kind::Network).map_err(|e| format!("stopping the network service: {e}"))?;
     if let Ok(summary) = &shell {

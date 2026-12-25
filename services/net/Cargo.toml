@@ -20,6 +20,8 @@ pbr-granite = { path = "../../lib/granite" }
 pbr-interfaces = { path = "../../lib/interfaces" }
 pbr-net = { path = "../../lib/net" }
 pbr-netdev = { path = "../../lib/netdev" }
+pbr-tls = { path = "../../lib/tls" }
+pbr-x509 = { path = "../../lib/x509" }
 
 [lints]
 workspace = true

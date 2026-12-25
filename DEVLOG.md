@@ -2197,5 +2197,21 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   compared on every vector, every pair of bits in GF(2^128), and messages of every length to 300.
 - The value barrier (`lib/crypto/src/hide.rs`) around every choice a secret makes; no measurable cost.
 - CI's BIOS desktop boot failed once on `e6578ad`: the picker's file "couldn't be given",
-  `BadCapability`. Two emulated runs on Impala, one under load, got past that step. The sandbox manager's limit for a
-  file's server to answer went from 2 s to 8, and the log now says why such a check fails.
+  `BadCapability`. Two emulated runs on Impala, one under load, got past that step. The sandbox
+  manager's limit for a file's server to answer went from 2 s to 8, and the log now says why such
+  a check fails.
+
+25 December: stage 8a's last large pieces.
+- `lib/crypto`, `lib/x509`, `lib/tls` and `lib/http` are MPL-2.0 (Chris left the choice to Claude).
+- Kernel interface 1.8: a word in the system data page says which optional instructions every
+  core has. AES on ARM64 uses `AESE`, `AESMC` and `PMULL` through it.
+- `cargo xtask timing`, in the style of dudect. It caught Ed25519 signing at once: the compiler
+  had made a branch of the one mask that had missed the value barrier, in the reduction of the
+  signature's one-time secret. t was up to 267; fixed, it is 2 after three times as long.
+- NTS (note 0039, section 7): `Client::export` in `lib/tls`; the formats in `wire/nts.rs`; key
+  establishment in `nts.rs`; and votes in `ntp.rs`, where a proved server counts twice and, once
+  one has answered, plain servers alone can't step the clock. `testnet.py` has a second
+  implementation, and the client worked with Cloudflare's and Netnod's servers first time.
+- Lost an x86-64 boot to editing `testnet.py` while it ran: the runner starts it from the source
+  tree, so leave `tools/` alone during boots.
+- Open for Chris: the nightly workflows only run once they are on `main`.

@@ -149,7 +149,11 @@ pub const TESTS: &[Config] = &[
             "its 1 MiB page fetched over IP",
             // TLS 1.3 (note 0039) through the stack, to testnet.py's HTTPS server.
             "a page over TLS 1.3 (",
+            // From servers that prove it is theirs (NTS, note 0039, section 7).
+            "net: NTS keys agreed with www.test.pbr",
+            "net: NTS keys agreed with test.pbr",
             "net: the clock was stepped by +100",
+            " s, proved by NTS.",
             // Hostile mode (note 0043, section 2): every attack, and the machine still working.
             "hostile mode over IPv4 and IPv6: checksums, fragments, a flood, forged resets",
             "Sandbox self-test passed",
@@ -255,6 +259,12 @@ pub const TESTS: &[Config] = &[
             "on the test network: www.test.pbr is fd77::1;",
             "its 1 MiB page fetched over IPv6 and checked",
             "a page over TLS 1.3 (",
+            // Nothing names a plain NTP server on this network (DHCP does that, over IPv4), so the
+            // clock is set by the two that prove their time (NTS, note 0039, section 7) alone.
+            "net: NTS keys agreed with www.test.pbr",
+            "net: NTS keys agreed with test.pbr",
+            "net: the clock was stepped by +100",
+            " s, proved by NTS.",
             "hostile mode over IPv6: checksums, fragments, a flood, forged resets",
             "Sandbox self-test passed",
             "Supervision self-test passed",

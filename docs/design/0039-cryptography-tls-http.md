@@ -182,6 +182,54 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
   way to make it accept what it should refuse, leak a secret, or crash. Each finding becomes a
   test before it is fixed. The stage isn't done until a round finds nothing new.
 
+### 7. The clock, proved (NTS, RFC 8915)
+
+Added 25 December 2026. Plan Q6 agreed NTS "once TLS works, preferred over plain NTP", and note
+0038, section 8, that the clock is then "stepped on NTS answers alone". This says how.
+
+**What it is.** A TLS connection to the time server (port 4460) proves who it is by its
+certificate and gives both ends the same two keys, with eight one-use *cookies*. NTP questions
+then carry a cookie and an authenticator (AES-SIV), and an answer that isn't proved is ignored.
+
+**Where.** In the network service, on its own stack: `lib/net`'s `wire/nts.rs` (the formats),
+`nts.rs` (agreeing on keys, with `lib/tls` and Mozilla's roots) and `ntp.rs` (asking, and
+deciding). `lib/tls` gains `Client::export` (RFC 8446, section 7.5) for the keys.
+
+**Which servers.** Two, by the two operators the plan names: Cloudflare (`time.cloudflare.com`)
+and Netnod (`nts.netnod.se`). They are asked whatever DHCP says, beside the plain servers DHCP
+names (or `pool.ntp.org`'s): DHCP can't name an NTS server, and whoever answers DHCP is exactly
+who might lie. The list is short because an operator must be willing: TimeNL's terms, for one,
+forbid building its servers into a widely distributed product. A list of our own, or an
+arrangement with an operator, is wanted before 2.0 has many users (open questions).
+
+**What moves the clock.**
+
+1. A step (128 ms or more) needs **three votes** agreeing within 100 ms. A plain server has one
+   vote and a proved one two. So two proved servers are enough, as are one and a plain one that
+   agrees with it, but one server alone never is: a proved server is honest about who it is, not
+   necessarily right.
+2. **Once any proved answer has arrived, a step needs one**: from then until the service
+   restarts, plain servers alone can never step the clock, however many agree. Someone who blocks
+   NTS later gains nothing by it.
+3. Until every NTS server has had its first try (at most 10 seconds each), plain servers can't
+   step the clock either.
+4. Small corrections follow the proved servers' middle offset while there are any, and otherwise
+   the plain ones', as before.
+
+**A clock too wrong to check a certificate** (a flat battery, years out). NTS then fails, because
+the certificate seems not yet valid or long expired, and rule 2 isn't in force yet: three plain
+servers step the clock, and NTS is tried again at once, this time with a clock that can judge the
+certificate. Whoever controls the network at that moment can still set a false time, and
+make good only a certificate that was once valid and whose key they hold.
+
+**What it doesn't do**: stop someone from blocking NTS from the first moment (the clock is then as
+good as plain NTP, and `net` in the log says so), or from delaying answers, which NTP bounds by the
+round trip.
+
+**Checked by**: the formats against a server written from the RFC in the tests, with every bit of an
+answer changed in turn; the rules above, with servers that lie; `tools/testnet.py`'s own NTS
+server, written separately in Python, in the boot tests; and the fuzzers.
+
 ## Alternatives considered
 
 - **Borrowing a library** (BoringSSL, rustls with its cryptography): far better tested than ours
@@ -198,6 +246,7 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Open questions
 
+- NTS servers of our own, or an operator's agreement, before 2.0 has many users (section 7).
 - Certificate Transparency and compact revocation lists (CRLite).
 - Encrypted Client Hello, after DNS HTTPS records.
 - ML-DSA, when post-quantum certificates arrive.
@@ -208,6 +257,15 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 25 December 2026: the **record size limit** (section 4) is offered, and a server's kept to.
+- 25 December 2026: **NTS** (section 7, new) is designed and built. Chosen while designing it, for
+  Chris to look over: the two servers, the votes, and that plain servers can never step the clock
+  again once a proved answer has arrived.
+  - Checked with the real servers by `lib/net/tests/real_nts.rs`, which is only ever run by hand:
+    both agreed on keys and proved their time. Netnod's names another address and port for it.
+  - **A server that doesn't answer no longer holds up the others**: the client used to wait for
+    every server's first four questions, so one dead server could delay the clock by minutes.
+  - On a network with IPv6 alone, where nothing names a plain NTP server, NTS sets the clock.
 - 25 December 2026: **the timing tests** (section 6) are `lib/crypto/tests/timing.rs`, run by
   `cargo xtask timing`: a few seconds a function in CI on x86-64 and ARM64, two minutes each night.
   Two controls that leak on purpose must be caught, or the run fails.

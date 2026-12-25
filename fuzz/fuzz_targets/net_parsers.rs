@@ -12,7 +12,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use pbr_net::checksum::{Sum, pseudo};
-use pbr_net::wire::{arp, dhcp, dns, ethernet, icmp, icmpv6, ipv4, ipv6, ntp, protocol, tcp, udp};
+use pbr_net::wire::{
+    arp, dhcp, dns, ethernet, icmp, icmpv6, ipv4, ipv6, ntp, nts, protocol, tcp, udp,
+};
 use pbr_net::{IpAddr, Ipv4Addr, Ipv6Addr, Mac};
 
 const A4: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 1);
@@ -38,6 +40,11 @@ fuzz_target!(|data: &[u8]| {
     let _ = dhcp::parse(data, Mac([0x52, 0x54, 0, 0x12, 0x34, 0x56]));
     let _ = dns::parse(data);
     let _ = ntp::parse(data);
+    let _ = nts::parse_agreement(data);
+    // (Opening an answer can only fail here, since nothing holds its keys.)
+    if let Some(mut a) = nts::Association::new(&[1; 32], &[2; 32], vec![vec![0; 100]]) {
+        let _ = a.open(data, &[3; 32]);
+    }
     let _ = dns::Name::parse(&String::from_utf8_lossy(data));
 
     // IPv4 with its header checksum right.

@@ -543,6 +543,8 @@ name = "pbr-net"
 version = "0.0.0"
 dependencies = [
  "pbr-crypto",
+ "pbr-tls",
+ "pbr-x509",
 ]
 
 [[package]]
@@ -560,6 +562,8 @@ dependencies = [
  "pbr-interfaces",
  "pbr-net",
  "pbr-netdev",
+ "pbr-tls",
+ "pbr-x509",
 ]
 
 [[package]]

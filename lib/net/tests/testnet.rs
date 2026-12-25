@@ -6,13 +6,15 @@
 //! Unix-socket link QEMU uses (each frame after its length in four bytes). The stack runs in
 //! real time, as it will in the service: it gets an address by DHCP and SLAAC, pings the router
 //! both ways, looks up names (one needing TCP), fetches pages over TCP checking every byte, and
-//! steps to the router's NTP clock, which three addresses answer for.
+//! steps to the router's NTP clock, which three addresses answer for; then does so again with
+//! two servers that prove their answers (NTS, note 0039 section 7).
 //!
 //! It needs `python3` (every machine that builds PrettyBigRock has it) and takes about twenty
 //! seconds, most of it DHCP's ARP probes and NTP's first burst.
 
-use pbr_net::dns::{NameError, Resolver};
+use pbr_net::dns::{NameError, QueryId, Resolver};
 use pbr_net::ntp::Ntp;
+use pbr_net::nts::Nts;
 use pbr_net::stack::{CardId, Event, SharedBuffers, Stack, TcpId};
 use pbr_net::time::{Duration, Time};
 use pbr_net::{IpAddr, Ipv4Addr, Ipv6Addr, Mac};
@@ -45,6 +47,9 @@ struct Machine {
     started: Instant,
     resolver: Resolver,
     ntp: Ntp,
+    nts: Nts,
+    /// The NTS lookups in progress, and which server each is for.
+    naming: Vec<(QueryId, usize)>,
     events: Vec<Event>,
 }
 
@@ -79,11 +84,28 @@ impl Machine {
         self.stack.poll(now);
         self.resolver.poll(&mut self.stack, now);
         self.ntp.poll(&mut self.stack, Self::wall(), now);
+        self.nts.poll(&mut self.stack, now);
+        while let Some((host, name)) = self.nts.take_lookup() {
+            let q = self.resolver.resolve(&mut self.stack, &name, now).unwrap();
+            self.naming.push((q, host));
+        }
+        while !self.naming.is_empty()
+            && let Some((q, found)) = self.resolver.finished()
+        {
+            let at = self.naming.iter().position(|n| n.0 == q).expect("only NTS is looking up");
+            let (_, host) = self.naming.remove(at);
+            self.nts.looked_up(&mut self.stack, host, &found.unwrap_or_default(), now);
+        }
+        while let Some(a) = self.nts.take_agreed() {
+            self.ntp.add_proved(&mut self.stack, a, now);
+        }
         while let Some(e) = self.stack.event() {
             if self.resolver.handle(&mut self.stack, &e, now) {
                 continue;
             }
-            if self.ntp.handle(&mut self.stack, &e, Self::wall(), now) {
+            if self.ntp.handle(&mut self.stack, &e, Self::wall(), now)
+                || self.nts.handle(&mut self.stack, &e, now)
+            {
                 continue;
             }
             self.events.push(e);
@@ -158,6 +180,25 @@ impl Machine {
     }
 }
 
+/// TLS as the service sets it up, but trusting only the test network's CA, and with "random"
+/// numbers that are only different.
+fn nts_config() -> pbr_tls::client::Config {
+    static CA: &[u8] = include_bytes!("../../../tests/data/tls/test-ca.der");
+    let ca = pbr_x509::cert::Certificate::parse_root(CA).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut rng = pbr_net::rng::Rng::new([now.subsec_nanos() as u8; 32]);
+    pbr_tls::client::Config {
+        verifier: Box::new(pbr_tls::client::WebPki {
+            roots: vec![pbr_x509::path::TrustAnchor::from_certificate(&ca)],
+            now: now.as_secs() as i64,
+            built: 0,
+        }),
+        aes_first: true,
+        alpn: Some(pbr_net::wire::nts::ALPN),
+        random: Box::new(move |out| rng.fill(out)),
+    }
+}
+
 /// testnet's page pattern: lines of 16 bytes, each its own offset in hexadecimal.
 fn big_page(size: usize) -> Vec<u8> {
     let mut v = Vec::with_capacity(size + 16);
@@ -198,6 +239,8 @@ fn lib_net_against_testnet() {
         started: Instant::now(),
         resolver: Resolver::default(),
         ntp: Ntp::default(),
+        nts: Nts::new(&["www.test.pbr", "test.pbr"], Box::new(nts_config)),
+        naming: Vec::new(),
         events: Vec::new(),
     };
     let now = m.now();
@@ -255,6 +298,24 @@ fn lib_net_against_testnet() {
         adjustment = m.ntp.take_adjustment();
         adjustment.is_some()
     });
+    let a = adjustment.unwrap();
+    assert!(a.step && (a.offset_ns - 5_000_000_000).abs() < 20_000_000, "{a:?}");
+
+    // NTS: the same clock from two servers that prove it, and no plain ones: also enough. (Our
+    // own clock hasn't been moved, so it is still 5 s behind.)
+    m.ntp = Ntp::default();
+    let now = m.now();
+    m.nts.retry(now);
+    adjustment = None;
+    m.until("two proved servers' adjustment", 20, |m| {
+        adjustment = m.ntp.take_adjustment();
+        adjustment.is_some()
+    });
+    let mut news = Vec::new();
+    while let Some(n) = m.nts.take_news() {
+        news.push(n);
+    }
+    assert!(news.len() == 2 && news.iter().all(|n| n.1.is_ok()), "{news:?}");
     let a = adjustment.unwrap();
     assert!(a.step && (a.offset_ns - 5_000_000_000).abs() < 20_000_000, "{a:?}");
 }

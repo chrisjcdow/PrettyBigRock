@@ -234,8 +234,8 @@ counted in `pbr.sysinfo`.
 - **Writing the time back to the battery clock** (so the next start begins right) is the ACPI
   service's (the RTC is described in ACPI): an open question for when it matters; the battery
   clock is usually within seconds.
-- **NTS** (RFC 8915): note 0039. Once it works, servers that offer it are preferred, and the clock
-  is stepped on NTS answers alone.
+- **NTS** (RFC 8915): note 0039, section 7. Servers that offer it are preferred, and once one has
+  answered, plain servers alone can't step the clock.
 
 ### 9. One thread, for now
 

@@ -190,6 +190,14 @@ fn router(ctl: &control::Client) -> Result<Address, String> {
 /// The test network's certificate authority, which only this test trusts.
 static TEST_CA: &[u8] = include_bytes!("../../../tests/data/tls/test-ca.der");
 
+/// What the self-test starts the network service with: the test network's two NTS servers
+/// (note 0039, section 7) in place of the internet's, and its certificate authority to trust for
+/// them. On a network without them, they are names that don't exist.
+pub fn nts_args() -> String {
+    let ca: String = TEST_CA.iter().map(|b| format!("{b:02x}")).collect();
+    format!("nts=www.test.pbr,test.pbr nts-ca={ca}")
+}
+
 /// `/hello.txt` from www.test.pbr over TLS 1.3 (`lib/tls`), through the grant `grant`, with the
 /// certificate checked against the test CA alone. Answers the suite agreed.
 fn https_page(grant: &granite::handle::Handle) -> Result<&'static str, String> {
