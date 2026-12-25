@@ -253,6 +253,11 @@ server, written separately in Python, in the boot tests; and the fuzzers.
 - Session resumption, if handshakes are measured to cost too much.
 - A shared root store for every app (a service, or a file in the system volume), instead of one
   built into each program that uses TLS, when there are more than a few.
+- Whether a site on the internet may redirect to, or an app fetch from, this machine or its
+  private network (browsers are adding a permission for it): `fetch` follows such redirects on
+  port 80 today.
+- A least speed for a body, or a way to stop a `fetch`: a server that sends a byte every 29 s can
+  hold one for as long as it likes (it uses no more memory for that).
 - Who outside the project could review `lib/crypto` before 2.0.
 
 ## Changes
@@ -286,6 +291,12 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     forgets its keys, and an error stays the answer. Asked for new keys many times, we answer
     once, before our next data. A cookie is at most 4 KiB. Smaller strictnesses are in
     `lib/tls/tests/malicious_server.rs`, whose server can send anything at all.
+  - **HTTP and `fetch`.** Section 5's rule about redirects to other ports' plain HTTP wasn't
+    kept, and now is; `mailto:` and other schemes aren't taken for pages. Trailers have the
+    head's limits, chunked coding isn't taken from HTTP/1.0, and an error is final. The head must
+    come within one 30 s wait. `fetch` reads URLs with `lib/http` alone: its own reader sent
+    `#fragments`, which may hold secrets. Only 200 and 203 are saved: 206 is part of a page, and
+    204 nothing.
   - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would

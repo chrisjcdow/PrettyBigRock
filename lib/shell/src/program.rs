@@ -31,7 +31,7 @@
 use crate::command::AppRef;
 use crate::console::{Console, Gone};
 use crate::format::{self, MAX_WRITE};
-use crate::network::{self as net, Url};
+use crate::network as net;
 use crate::{
     Command, Failure, FileShell, Fs, Item, Reason, SandboxOp, Space, Stat, UsersOp, apps, clock,
     facts, file_reason, help, network_error, network_reason, parse_line, sandbox_reason,
@@ -258,9 +258,11 @@ impl Fetching {
     }
 }
 
-/// Whether an answer is the page asked for (RFC 9110, 15.3), not a redirect or an error's page.
+/// Whether an answer is the page asked for (RFC 9110, 15.3), not a redirect or an error's page:
+/// 200, or 203 (the page, changed by something on the way that says so). The other successes
+/// aren't a whole page: 206 is a part, and 204 is nothing, which mustn't replace a file.
 fn is_page(head: &pbr_http::Head) -> bool {
-    (200..300).contains(&head.status)
+    matches!(head.status, 200 | 203)
 }
 
 /// A page being saved as it arrives (`fetch URL FILE`), through a draft of the file, so this
@@ -318,7 +320,8 @@ impl<'f> Saving<'f> {
 impl Drop for Saving<'_> {
     fn drop(&mut self) {
         self.draft = None;
-        if self.made {
+        // (Only if it is still empty: another program may have written there meanwhile.)
+        if self.made && self.files.info(&self.path).is_ok_and(|i| i.size == 0) {
             let _ = self.files.remove(&self.path);
         }
     }
@@ -720,7 +723,7 @@ impl<C: Console> Shell<C> {
     /// `fetch URL [FILE]` (note 0039, section 5): the page over HTTP or HTTPS, following
     /// redirects, shown or saved by `saving`.
     fn fetch_url(&self, typed: &str, mut saving: Option<&mut Saving>) -> Result<String, Reason> {
-        let mut url = Url::parse(typed).map_err(Reason::text)?.to_http();
+        let mut url = net::url(typed).map_err(Reason::text)?;
         let mut redirects = 0;
         loop {
             let (head, body, total, ns) = self.fetch_once(&url, saving.as_deref_mut())?;
@@ -733,7 +736,7 @@ impl<C: Console> Shell<C> {
                 let Some(next) = pbr_http::redirect(&url, location) else {
                     return Err(Reason::Text(format!(
                         "the site redirects to {location}, which isn't followed (from https to \
-                         plain http, or not a URL)"
+                         plain http, to an unusual port, or not a URL)"
                     )));
                 };
                 redirects += 1;
@@ -792,6 +795,9 @@ impl<C: Console> Shell<C> {
         };
         let started = time::now();
         let deadline = || time::after_ms(FETCH_IDLE_MS);
+        // The head has to come whole within one such wait: a byte at a time, each just in time,
+        // it could take weeks (note 0039, section 5).
+        let head_by = deadline();
         connection.write_all(pbr_http::request(url, false).as_bytes(), deadline())?;
         // The response is read as it arrives (lib/http knows where its body ends); of the
         // body, only what `fetched` may show is kept, and the rest is counted.
@@ -802,7 +808,8 @@ impl<C: Console> Shell<C> {
         let mut arrived = Vec::new();
         let mut buf = alloc::vec![0u8; 16 * 1024];
         while !response.done() {
-            let n = connection.read(&mut buf, deadline())?;
+            let by = if response.head().is_none() { head_by } else { deadline() };
+            let n = connection.read(&mut buf, by)?;
             if n == 0 {
                 response.end().map_err(http_reason)?;
                 break;

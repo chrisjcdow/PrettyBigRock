@@ -9,7 +9,7 @@
 //! - `ping HOST [COUNT]` sends echo requests through the shell's grant of the network
 //!   (`pbr.network`) and shows each answer ([`ping_line`], [`ping_summary`]).
 //! - `lookup NAME` shows a name's addresses ([`lookup`]).
-//! - `fetch URL` fetches a page over HTTP or HTTPS ([`Url`]; the requests, responses and
+//! - `fetch URL` fetches a page over HTTP or HTTPS ([`url`]; the requests, responses and
 //!   redirects are `lib/http`'s, the TLS `lib/tls`'s; note 0039) and shows it ([`fetched`]).
 //!
 //! An *address* names a machine on a network: IPv4's are four numbers (`10.0.2.15`), IPv6's
@@ -25,6 +25,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use pbr_http::Url;
 use pbr_interfaces::pbr_sysinfo::{Address, NetworkAddress, NetworkCard, Route};
 
 /// How many echo requests `ping` sends if not told.
@@ -192,89 +193,37 @@ pub fn ping_summary(sent: u32, times: &[u64]) -> String {
     out
 }
 
-/// A URL `fetch` can follow: `http://` or `https://`, then `HOST[:PORT][/PATH]`, or the same
-/// without a scheme (plain HTTP).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Url {
-    /// `https://`: over TLS (note 0039).
-    pub secure: bool,
-    /// A name or an address (an IPv6 address without its brackets).
-    pub host: String,
-    /// The TCP port (80, or 443 for https, if the URL doesn't say).
-    pub port: u16,
-    /// From the first `/`; `/` if there was none.
-    pub path: String,
-}
-
-impl Url {
-    /// Reads a URL, or says what is wrong with it.
-    pub fn parse(text: &str) -> Result<Url, &'static str> {
-        let (secure, rest) = if let Some((scheme, rest)) = text.split_once("://") {
-            match scheme.to_ascii_lowercase().as_str() {
-                "http" => (false, rest),
-                "https" => (true, rest),
-                _ => return Err("only http:// and https:// URLs can be fetched"),
-            }
-        } else {
-            (false, text)
-        };
-        let (authority, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, "/"),
-        };
-        if authority.contains('@') {
-            return Err("a URL with a user name in it isn't fetched");
-        }
-        // `[v6]:port` or `[v6]`; otherwise `host:port` or `host`.
-        let (host, port) = if let Some(inside) = authority.strip_prefix('[') {
-            let (host, after) = inside.split_once(']').ok_or("an IPv6 address's ] is missing")?;
-            let port = match after {
-                "" => None,
-                p => Some(p.strip_prefix(':').ok_or("something follows the IPv6 address")?),
-            };
-            if host.parse::<Ipv6Addr>().is_err() {
-                return Err("that isn't an IPv6 address inside the [ ]");
-            }
-            (host, port)
-        } else {
-            match authority.split_once(':') {
-                Some((h, p)) => (h, Some(p)),
-                None => (authority, None),
-            }
-        };
-        if host.is_empty() {
-            return Err("the URL has no host");
-        }
-        if host.len() > MAX_HOST {
-            return Err("the host's name is too long");
-        }
-        let port = match port {
-            None if secure => 443,
-            None => 80,
-            Some(p) => match p.parse::<u16>() {
-                Ok(n) if n != 0 && p.bytes().all(|b| b.is_ascii_digit()) => n,
-                _ => return Err("the port must be a number from 1 to 65535"),
-            },
-        };
-        // A path goes into the request line as it is: no spaces or control characters, which
-        // would break the request apart.
-        if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
-            return Err("the path has spaces or control characters in it");
-        }
-        Ok(Url { secure, host: String::from(host), port, path: String::from(path) })
+/// The URL typed to `fetch`: `http://` or `https://`, then `HOST[:PORT][/PATH]`, or the same
+/// without a scheme (plain HTTP); or what is wrong with it. `lib/http` does the reading, so that
+/// there is one idea of what a URL means; this only finds words for what it refuses.
+pub fn url(text: &str) -> Result<Url, &'static str> {
+    let whole = if text.contains("://") { String::from(text) } else { format!("http://{text}") };
+    if let Some(url) = Url::parse(&whole) {
+        return Ok(url);
     }
-}
-
-impl Url {
-    /// The same URL as `lib/http` takes it.
-    pub fn to_http(&self) -> pbr_http::Url {
-        pbr_http::Url {
-            secure: self.secure,
-            host: self.host.clone(),
-            port: self.port,
-            path: self.path.clone(),
-        }
-    }
+    let (scheme, rest) = whole.split_once("://").unwrap_or(("", &whole));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    Err(if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        "only http:// and https:// URLs can be fetched"
+    } else if authority.contains('@') {
+        "a URL with a user name in it isn't fetched"
+    } else if host.is_empty() {
+        "the URL has no host"
+    } else if host.len() > MAX_HOST {
+        "the host's name is too long"
+    } else if authority.starts_with('[') && host.parse::<Ipv6Addr>().is_err() {
+        "that isn't an IPv6 address inside the [ ]"
+    } else if rest.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        "the URL has spaces or control characters in it"
+    } else if authority.contains(':') && !authority.starts_with('[') {
+        "the port must be a number from 1 to 65535, after a host's name and a colon"
+    } else {
+        "the host isn't a name or an address"
+    })
 }
 
 /// The most of a body `fetch` shows; past that it says only how much came.
@@ -440,24 +389,24 @@ mod tests {
         );
     }
 
-    fn url(host: &str, port: u16, path: &str) -> Url {
+    fn plain(host: &str, port: u16, path: &str) -> Url {
         Url { secure: false, host: host.into(), port, path: path.into() }
     }
 
     #[test]
     fn urls() {
-        assert_eq!(Url::parse("example.com"), Ok(url("example.com", 80, "/")));
+        assert_eq!(url("example.com"), Ok(plain("example.com", 80, "/")));
         assert_eq!(
-            Url::parse("HTTP://example.com:8080/a/b?c=d"),
-            Ok(url("example.com", 8080, "/a/b?c=d"))
+            url("HTTP://example.com:8080/a/b?c=d"),
+            Ok(plain("example.com", 8080, "/a/b?c=d"))
         );
-        assert_eq!(Url::parse("http://10.0.2.2:7007"), Ok(url("10.0.2.2", 7007, "/")));
-        assert_eq!(Url::parse("http://[::1]:8000/x"), Ok(url("::1", 8000, "/x")));
-        assert_eq!(Url::parse("[fe80::1]"), Ok(url("fe80::1", 80, "/")));
-        let secure = Url { secure: true, ..url("example.com", 443, "/") };
-        assert_eq!(Url::parse("https://example.com"), Ok(secure.clone()));
-        assert_eq!(secure.to_http().authority(), "example.com");
-        assert_eq!(Url::parse("https://example.com:8443/"), Ok(Url { port: 8443, ..secure }));
+        assert_eq!(url("http://10.0.2.2:7007"), Ok(plain("10.0.2.2", 7007, "/")));
+        assert_eq!(url("http://[::1]:8000/x"), Ok(plain("::1", 8000, "/x")));
+        assert_eq!(url("[fe80::1]"), Ok(plain("fe80::1", 80, "/")));
+        let secure = Url { secure: true, ..plain("example.com", 443, "/") };
+        assert_eq!(url("https://example.com"), Ok(secure.clone()));
+        assert_eq!(secure.authority(), "example.com");
+        assert_eq!(url("https://example.com:8443/"), Ok(Url { port: 8443, ..secure }));
         for bad in [
             "ftp://example.com",
             "http://",
@@ -472,7 +421,16 @@ mod tests {
             "http://[::1]x/",
             "http://a/b c",
         ] {
-            assert!(Url::parse(bad).is_err(), "{bad}");
+            assert!(url(bad).is_err(), "{bad}");
+        }
+        for (bad, why) in [
+            ("ftp://a/", "only http"),
+            ("http://a:x", "the port"),
+            ("a b", "the URL has spaces"),
+            ("caf\u{e9}.example", "the host isn't"),
+            ("[nonsense]", "that isn't an IPv6"),
+        ] {
+            assert!(url(bad).unwrap_err().starts_with(why), "{bad}");
         }
     }
 

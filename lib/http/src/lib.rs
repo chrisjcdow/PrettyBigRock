@@ -154,13 +154,17 @@ pub fn request(url: &Url, head: bool) -> String {
 
 /// Where a redirect from `from` to `location` (a Location header's value) goes, if it may be
 /// followed: an absolute URL, or one relative to `from` (RFC 3986, 5.2: `//host/path`, `/path`,
-/// a path relative to `from`'s folder, or only a `?query`). Never from https to plain http
-/// (note 0039, section 5).
+/// a path relative to `from`'s folder, or only a `?query`). Never from https to plain http, nor
+/// to plain http on another port than web servers use or `from`'s own (note 0039, section 5):
+/// the things that listen there, on this machine or its network, trust whoever can reach them, and
+/// a site mustn't be able to make us ask them for something.
 pub fn redirect(from: &Url, location: &str) -> Option<Url> {
     let location = location.trim();
-    // Absolute if it starts with a scheme: `/login?next=https://…` holds "://" too, but later.
-    let absolute = location.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    // Absolute if it starts with a scheme (RFC 3986, 3.1): `mailto:someone` is, and isn't a page
+    // of this site; `/login?next=https://…` isn't, as its first colon comes later.
+    let absolute = location.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
     });
     let to = if absolute {
         Url::parse(location)?
@@ -182,7 +186,10 @@ pub fn redirect(from: &Url, location: &str) -> Option<Url> {
         };
         Url { path, ..from.clone() }
     };
-    if to.path.bytes().any(|b| b <= b' ' || b == 0x7f) || (from.secure && !to.secure) {
+    if to.path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return None;
+    }
+    if !to.secure && (from.secure || to.port != 80 && to.port != from.port) {
         return None;
     }
     Some(to)
@@ -253,6 +260,10 @@ pub struct Response {
     framing: Framing,
     /// Bytes of a chunk-size or trailer line not yet complete.
     line: Vec<u8>,
+    /// Trailer lines so far, and their bytes, which have the head's limits.
+    trailers: (usize, usize),
+    /// What was wrong, once something was: the answer to everything after.
+    failed: Option<Error>,
     /// Whether the request was HEAD.
     asked_head: bool,
     /// The body's bytes so far.
@@ -268,6 +279,8 @@ impl Response {
             head: None,
             framing: Framing::Done,
             line: Vec::new(),
+            trailers: (0, 0),
+            failed: None,
             asked_head: head,
             body_len: 0,
         }
@@ -283,31 +296,42 @@ impl Response {
         self.head.is_some() && self.framing == Framing::Done
     }
 
-    /// Takes bytes that arrived; the body's bytes among them go to `body`, in order.
+    /// Takes bytes that arrived; the body's bytes among them go to `body`, in order. An error is
+    /// final: what is left can't be told apart into head, body and rubbish.
     pub fn receive(&mut self, data: &[u8], body: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
+        if let Some(e) = self.failed {
+            return Err(e);
+        }
+        let answer = self.take(data, body);
+        self.failed = answer.err();
+        answer
+    }
+
+    fn take(&mut self, data: &[u8], body: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
         if self.head.is_none() {
             let before = self.head_bytes.len();
             self.head_bytes.extend_from_slice(data);
             let mut from = before;
-            let head = loop {
+            let (head, old) = loop {
                 let end = find_end(&self.head_bytes, from);
                 if self.interim + end.unwrap_or(self.head_bytes.len()) > MAX_HEAD {
                     return Err(Error::HeadTooLarge);
                 }
                 let Some(end) = end else { return Ok(()) };
                 let rest = self.head_bytes.split_off(end);
-                let head = parse_head(&core::mem::replace(&mut self.head_bytes, rest))?;
+                let bytes = core::mem::replace(&mut self.head_bytes, rest);
+                let head = parse_head(&bytes)?;
                 // An interim answer (100 Continue, 103 Early Hints) is only news: the real one
                 // follows (RFC 9110, 15.2). All of them together count towards the head's
                 // limit, so a server can't send them for ever. (101 would change protocols,
                 // which is never asked for.)
                 if head.status / 100 != 1 || head.status == 101 {
-                    break head;
+                    break (head, bytes.starts_with(b"HTTP/1.0"));
                 }
                 self.interim += end;
                 from = 0;
             };
-            self.framing = framing(&head, self.asked_head)?;
+            self.framing = framing(&head, old, self.asked_head)?;
             self.head = Some(head);
             // What came after the head is the start of the body.
             let after_head = core::mem::take(&mut self.head_bytes);
@@ -318,6 +342,9 @@ impl Response {
 
     /// The connection has ended: fine if the body was read to the end (or ends with it).
     pub fn end(&mut self) -> Result<(), Error> {
+        if let Some(e) = self.failed {
+            return Err(e);
+        }
         match (self.head.is_some(), self.framing) {
             (true, Framing::Done) => Ok(()),
             (true, Framing::UntilClose) => {
@@ -379,7 +406,14 @@ impl Response {
                         Framing::ChunkEnd if line.is_empty() => Framing::ChunkSize,
                         Framing::ChunkEnd => return Err(Error::BadFraming),
                         Framing::Trailers if line.is_empty() => Framing::Done,
-                        Framing::Trailers => Framing::Trailers,
+                        Framing::Trailers => {
+                            self.trailers.0 += 1;
+                            self.trailers.1 += line.len();
+                            if self.trailers.0 > MAX_HEADERS || self.trailers.1 > MAX_HEAD {
+                                return Err(Error::HeadTooLarge);
+                            }
+                            Framing::Trailers
+                        }
                         _ => match chunk_size(line)? {
                             0 => Framing::Trailers,
                             n => Framing::ChunkData(n),
@@ -443,8 +477,8 @@ fn parse_head(b: &[u8]) -> Result<Head, Error> {
     Ok(Head { status, reason: reason.to_string(), headers })
 }
 
-/// How the body's end will be known (RFC 9112, 6.3).
-fn framing(head: &Head, asked_head: bool) -> Result<Framing, Error> {
+/// How the body's end will be known (RFC 9112, 6.3), in an answer that is HTTP/1.0 if `old`.
+fn framing(head: &Head, old: bool, asked_head: bool) -> Result<Framing, Error> {
     if asked_head || head.status / 100 == 1 || head.status == 204 || head.status == 304 {
         return Ok(Framing::Done);
     }
@@ -460,10 +494,12 @@ fn framing(head: &Head, asked_head: bool) -> Result<Framing, Error> {
         coding.flat_map(|v| v.split(',').map(|c| c.trim().to_ascii_lowercase())).collect();
     if !codings.is_empty() {
         // Only chunked, last (anything else would need decoding this client doesn't do), and
-        // never with a Content-Length as well (a request-smuggling trick).
+        // never with a Content-Length as well (a request-smuggling trick), nor in HTTP/1.0, which
+        // doesn't have it (RFC 9112, 6.1).
         if codings.last().map(String::as_str) != Some("chunked")
             || codings.len() > 1
             || !lengths.is_empty()
+            || old
         {
             return Err(Error::BadFraming);
         }
