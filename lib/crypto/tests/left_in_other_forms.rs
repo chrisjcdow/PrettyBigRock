@@ -123,6 +123,7 @@ fn x25519_leaves_no_shared_secret_as_limbs() {
 }
 
 /// a × b modulo p, all least significant word first, a bit at a time.
+#[allow(clippy::needless_range_loop)] // two numbers of different lengths, word by word
 fn mul_mod(a: &[u64], b: &[u64], p: &[u64]) -> Vec<u64> {
     let n = p.len();
     let mut r = vec![0u64; n + 1];

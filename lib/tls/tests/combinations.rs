@@ -141,7 +141,7 @@ fn an_answer_doesnt_ask_even_when_ours_is_due() {
     let mut p = s.protection(&s.c_ap);
     // (The server has read the 2^24 records.)
     for _ in 0..1 << 24 {
-        let _ = p.seal(APPLICATION_DATA, b"", &mut Vec::new());
+        p.seal(APPLICATION_DATA, b"", &mut Vec::new());
     }
     let header: [u8; 5] = wire[..5].try_into().unwrap();
     let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
