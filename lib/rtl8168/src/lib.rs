@@ -643,11 +643,10 @@ impl<R: Registers, M: Registers> Chip<R, M> {
             self.counters.dropped += 1;
         }
         let now = host.now_ns();
-        self.finish_sends(ring.as_deref_mut())?;
-        self.finish_receives(ring.as_deref_mut(), now)?;
-        if let Some(r) = ring {
-            self.start_sends(r)?;
-            self.give_buffers(r)?;
+        // If the ring is broken the chip goes on without it, so its interrupts come back on.
+        if let Err(e) = self.move_frames(&mut ring, now) {
+            self.regs.write16(reg::IMR, INTERRUPTS);
+            return Err(e);
         }
         let mut changed = self.check_link(host);
         if !self.link.up && self.retry_at.is_some_and(|t| now >= t) {
@@ -656,6 +655,16 @@ impl<R: Registers, M: Registers> Chip<R, M> {
         }
         self.regs.write16(reg::IMR, INTERRUPTS);
         Ok(changed)
+    }
+
+    fn move_frames(&mut self, ring: &mut Option<&mut Driver>, now: u64) -> Result<(), Error> {
+        self.finish_sends(ring.as_deref_mut())?;
+        self.finish_receives(ring.as_deref_mut(), now)?;
+        if let Some(r) = ring {
+            self.start_sends(r)?;
+            self.give_buffers(r)?;
+        }
+        Ok(())
     }
 
     fn finish_sends(&mut self, mut ring: Option<&mut Driver>) -> Result<(), Error> {

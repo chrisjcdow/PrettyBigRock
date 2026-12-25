@@ -490,3 +490,22 @@ fn realteks_patch_if_present() {
     let steps = p.run(&mut phy).unwrap();
     assert!(steps as usize >= p.len() - 50 && !phy.writes.is_empty());
 }
+
+/// The review of 25 December 2026 (note 0037, Changes): `pump` masks the chip's interrupts, and used
+/// to return early for a broken ring, before unmasking them.
+#[test]
+fn interrupts_come_back_on_after_a_broken_ring() {
+    let mut r = rig();
+    r.pump().unwrap();
+    let base = r._area.base();
+    let send = layout().ring_offset(pbr_netdev::Ring::Send);
+    // SAFETY: the send ring is inside the test memory, where the layout puts it.
+    let mut p =
+        unsafe { granite::ring::Producer::new(base.add(send), layout().ring_bytes()) }.unwrap();
+    let mut e = [0u8; 16];
+    e[0..2].copy_from_slice(&u16::MAX.to_le_bytes());
+    e[2..4].copy_from_slice(&60u16.to_le_bytes());
+    p.push(&e).unwrap();
+    assert!(matches!(r.pump(), Err(Error::Ring(_))));
+    assert_ne!(r.fake.borrow().imr, 0, "every interrupt is still masked");
+}

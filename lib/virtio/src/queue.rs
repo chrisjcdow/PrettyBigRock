@@ -231,6 +231,9 @@ impl Queue {
         if used_idx.wrapping_sub(self.last_used) > self.in_flight {
             return self.lie(Error::TooManyUsed);
         }
+        // The entry was written before the index that covers it; ARM64 may still read it first
+        // unless told not to, and find what was there before.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         let slot = usize::from(self.last_used % self.layout.size);
         let entry = self.layout.used + 4 + 8 * slot;
         let (id, len) = (mem.read32(entry), mem.read32(entry + 4));
