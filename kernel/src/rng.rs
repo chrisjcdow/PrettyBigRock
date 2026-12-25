@@ -18,7 +18,10 @@
 //! - **Each core** runs its own ChaCha20 generator (note 0039's cipher, used as a stream of
 //!   bytes) keyed from the base key, so cores never wait for each other. With **fast key
 //!   erasure**, the first 32 bytes of each run of output become the core's next key, so someone
-//!   who reads the kernel's memory later can't work out anything it gave out before.
+//!   who reads the kernel's memory later can't work out anything it gave out before. The base
+//!   key is replaced the same way each time a core draws a key from it.
+//!
+//! `xtask/tests/kernel_rng.rs` runs this file on the host, with threads switched at every point.
 //!
 //! Everything is ready before the first program starts ([`start`]), so `random` (call 3)
 //! never waits and never fails.
@@ -58,12 +61,13 @@ struct Pool {
     hash: Sha256,
     /// Whether anything was added since the last reseed.
     fresh: bool,
-    /// The base key, and how many reseeds made it (0: not yet).
+    /// The base key, replaced at each draw from it, and how many reseeds there have been (0:
+    /// none yet).
     base: [u8; 32],
     generation: u64,
     last_reseed_ns: u64,
-    /// When a driver last added bytes, and how much drivers have added this second.
-    last_driver_ns: u64,
+    /// When a driver last added bytes (`None`: none ever has), and how much drivers have added this second.
+    last_driver_ns: Option<u64>,
     driver_second: u64,
     driver_bytes: u64,
 }
@@ -76,20 +80,39 @@ impl Pool {
         self.fresh = true;
     }
 
-    /// Makes a new base key from the pool, and starts the pool again from it, so what was
-    /// mixed in before is carried forward.
+    /// Makes a new base key from the pool, and starts the pool again so that what was mixed in
+    /// before is carried forward. The two are separate hashes of one secret, so the pool left in
+    /// memory doesn't give away the base key, nor anything made from it.
     fn reseed(&mut self, now_ns: u64) {
         let generation = self.generation + 1;
         let mut h = core::mem::take(&mut self.hash);
-        h.update(b"PBR base key");
+        h.update(b"PBR reseed");
         h.update(&generation.to_le_bytes());
-        self.base = h.finish();
-        self.hash = Sha256::new();
-        self.hash.update(&self.base);
+        let mut root = h.finish();
+        let derive = |label: &[u8]| {
+            let mut h = Sha256::new();
+            h.update(&root);
+            h.update(label);
+            h.finish()
+        };
+        self.base = derive(b"PBR base key");
+        let mut carried = derive(b"PBR pool");
+        self.hash.update(&carried);
+        wipe(&mut carried);
+        wipe(&mut root);
         self.generation = generation;
         self.fresh = false;
         self.last_reseed_ns = now_ns;
         GENERATION.store(generation, Ordering::Release);
+    }
+
+    /// A key for a core's generator, and the generation it belongs to. Every draw replaces the
+    /// base key, so no two are ever the same, whoever asks and however they are interrupted,
+    /// and no earlier one can be worked out from what is left.
+    fn draw(&mut self) -> ([u8; 32], u64) {
+        let mut key = [0; 32];
+        chacha20::fast_key_erasure(&mut self.base, &mut key);
+        (key, self.generation)
     }
 }
 
@@ -102,7 +125,7 @@ static POOL: SpinLock<Pool> = SpinLock::new(
         base: [0; 32],
         generation: 0,
         last_reseed_ns: 0,
-        last_driver_ns: 0,
+        last_driver_ns: None,
         driver_second: 0,
         driver_bytes: 0,
     },
@@ -254,31 +277,32 @@ fn maybe_reseed() {
 pub fn fill(out: &mut [u8]) {
     maybe_reseed();
     let Some(cores) = CORES.get() else {
-        // Before `start` (nothing uses it then): a generator keyed straight from the pool.
-        let mut key = POOL.lock().hash.clone().finish();
+        // Before `start` (nothing uses it then): a generator keyed straight from the pool, which
+        // is changed so that the next call's key is another.
+        let mut p = POOL.lock();
+        let mut key = p.hash.clone().finish();
+        p.add(Source::Machine, b"drawn from before the start");
+        drop(p);
         chacha20::fast_key_erasure(&mut key, out);
         wipe(&mut key);
         return;
     };
     let index = crate::percpu::try_this().map_or(0, |c| c.index as usize);
     let core = &cores[index % cores.len()];
-    // A new base key since this core last made one: rekey from it first. The base key is
-    // read under the pool's lock and copied, so the two locks are never held together.
-    if core.lock().generation != GENERATION.load(Ordering::Acquire) {
-        let (mut base, generation) = {
-            let p = POOL.lock();
-            (p.base, p.generation)
-        };
-        let mut nonce = [0u8; 12];
-        nonce[..8].copy_from_slice(&generation.to_le_bytes());
-        let mut block = chacha20::block(&base, index as u32, &nonce);
-        let mut g = core.lock();
-        g.key.copy_from_slice(&block[..32]);
-        g.generation = generation;
-        wipe(&mut block);
-        wipe(&mut base);
-    }
+    // A reseed since this core last took a key: draw a new one first. The two locks are never
+    // held together, so between them this thread may be interrupted, and others may use this
+    // core's generator or renew it themselves. So whether the key drawn is still news is decided
+    // under the core's lock, which is then kept until the output is made.
+    let stale = core.lock().generation != GENERATION.load(Ordering::Acquire);
+    let drawn = stale.then(|| POOL.lock().draw());
     let mut g = core.lock();
+    if let Some((mut key, generation)) = drawn {
+        if g.generation < generation {
+            g.key = key;
+            g.generation = generation;
+        }
+        wipe(&mut key);
+    }
     chacha20::fast_key_erasure(&mut g.key, out);
 }
 
@@ -310,8 +334,11 @@ pub fn add_from_driver(process: u64, bytes: &[u8]) {
     record.extend_from_slice(&process.to_le_bytes());
     record.extend_from_slice(take);
     p.add(Source::Driver, &record);
-    let quiet = now.saturating_sub(p.last_driver_ns) >= RESEED_SECONDS * 1_000_000_000;
-    p.last_driver_ns = now;
+    // The first bytes ever end a quiet spell too: they may be the only good ones there are.
+    let quiet = p
+        .last_driver_ns
+        .is_none_or(|last| now.saturating_sub(last) >= RESEED_SECONDS * 1_000_000_000);
+    p.last_driver_ns = Some(now);
     if quiet && p.generation > 0 {
         p.reseed(now);
     }

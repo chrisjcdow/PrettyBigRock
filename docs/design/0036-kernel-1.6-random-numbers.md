@@ -68,13 +68,14 @@ key). So this is decided once, in the kernel, before anything is built on it.
 - **The pool** is a SHA-256 state (note 0039 specifies SHA-256; this note only uses it). Every
   input is fed into it as a small record: a byte saying the source (section 3), the length,
   the bytes. The pool is never read directly.
-- **The base key** (32 bytes) is made from the pool at each reseed: `SHA-256(pool so far ||
-  "PBR base key" || reseed count)`, and the pool is then restarted with the new key as its first
-  input, so what was mixed in before is carried forward.
+- **The base key** (32 bytes) is made from the pool at each reseed. `SHA-256(pool so far ||
+  "PBR reseed" || reseed count)` is a secret from which two separate hashes are made, with
+  different labels: the base key, and the first input of the restarted pool, so what was mixed in
+  before is carried forward, but the pool never holds the base key.
 - **Each core** has its own ChaCha20 generator (key, and the base key's generation it was made
   from), so cores never wait for each other. A core's generator takes a fresh key from the base
-  key when the base key's generation has changed, by running ChaCha20 under the base key with
-  the core's number and a counter as the nonce.
+  key when the base key's generation has changed, by fast key erasure: each draw replaces the
+  base key, so no two draws are ever alike.
 - **Fast key erasure** (Bernstein, 2017): to produce bytes, a core runs ChaCha20 under its key
   to make up to 4 KiB; the first 32 bytes become its new key, overwriting the old one, and the
   rest are the answer. Longer requests are served in pieces of that size, each under a fresh
@@ -197,6 +198,18 @@ ARM64 EL1, so a machine with it and one without are both tested.
 
 ## Changes
 
+- 25 December 2026 (M8 stage 8b): **three faults the review found, fixed.** Tests in
+  `xtask/tests/kernel_rng.rs` run the kernel's own file on the host, switching threads at every
+  point where it lets a lock go.
+  - **Two threads could be given the same bytes.** A core's key was a fixed function of the base
+    key, the core and the generation, worked out with no lock held: a thread interrupted between
+    working it out and installing it put it back after another had used it. Now every draw from
+    the base key replaces it, and the check, the rekeying and the output are under one lock.
+  - **The base key stayed in memory** (as itself and as the pool's first input) until the next
+    reseed, so what the cores had given out since could be worked out from it, against decision
+    3. It is now replaced at each draw, and the pool restarts from a separate hash.
+  - **A driver's first bytes didn't cause a reseed** if they came in the first minute: "never"
+    was written as "at time 0".
 - 8 December 2026 (M8 stage 3, built). What building settled:
   - **Which drivers get `ENTROPY`** is decided by their class, not a separate key: a driver of
     the new `class random` (and only one) is given it, at driver role 1080. One fact instead of
