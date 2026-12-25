@@ -327,6 +327,13 @@ fn first_existing(paths: &[&str]) -> Option<PathBuf> {
 /// The FAT32 stick the storage self-test has plugged in (`services/root/src/storagetest.rs`).
 const PLUGGED: &str = "test-plugged.img";
 
+/// A log as it is so far. Its program is still writing it, a byte at a time, so it may end part way
+/// through a character (the "—" in a window's title is three bytes). `fs::read_to_string` would
+/// call the whole file bad then, and it would seem to be empty; this only spoils its last one.
+pub fn read_log(path: &Path) -> String {
+    String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned()
+}
+
 /// Writes the stick the storage self-test has plugged in: one FAT32 volume over the whole
 /// disk, labelled `PLUGGED`, with a `README.TXT`.
 fn plugged_stick(path: &Path) -> Result<(), String> {
@@ -518,7 +525,7 @@ fn start_testnet(cfg: &Config, work: &Path, clock: Option<u64>) -> Result<Option
     let end = Instant::now() + Duration::from_secs(10);
     while !sock.exists() {
         if let Ok(Some(status)) = net.child.try_wait() {
-            let said = fs::read_to_string(&log_path).unwrap_or_default();
+            let said = read_log(&log_path);
             return Err(format!("tools/testnet.py ended at once ({status}):\n{said}"));
         }
         if Instant::now() > end {
@@ -941,7 +948,7 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
     // The pictures already looked at for the display self-test: (picture, device).
     let mut looked: Vec<(u32, String)> = Vec::new();
     let result = loop {
-        let text = fs::read_to_string(&log).unwrap_or_default();
+        let text = read_log(&log);
         // The shell test: a command each time the console starts waiting for a line.
         if let Some(at) = text.find(SHELL_READY) {
             let waiting = text[at..].matches(CONSOLE_READ).count();
@@ -1148,7 +1155,7 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
         // what every core is doing, since the report may never finish.
         if text.contains("\nException on core") || text.contains("The kernel stopped because") {
             std::thread::sleep(Duration::from_secs(3));
-            let text = fs::read_to_string(&log).unwrap_or_default();
+            let text = read_log(&log);
             let regs = name_addresses(qmp.registers(cfg.cores), cfg, image);
             let _ = fs::write(log.with_extension("registers.txt"), &regs);
             break Err(format!(
@@ -1157,7 +1164,7 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
         }
         if let Ok(Some(st)) = child.try_wait() {
             // It may have stopped between the log being read and now: read it once more.
-            let text = fs::read_to_string(&log).unwrap_or_default();
+            let text = read_log(&log);
             if said_restarting(&text) {
                 break reset_by_guest(&mut qmp, text);
             }
@@ -1167,7 +1174,7 @@ pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<
         }
         if start.elapsed() > limit {
             qmp.ask_for_state(cfg);
-            let text = fs::read_to_string(&log).unwrap_or_default();
+            let text = read_log(&log);
             let regs = name_addresses(qmp.registers(cfg.cores), cfg, image);
             let _ = fs::write(log.with_extension("registers.txt"), &regs);
             break Err(format!(

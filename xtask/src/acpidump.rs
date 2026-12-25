@@ -54,7 +54,7 @@ fn boot(cfg: &qemu::Config, image: &Path, work: &Path) -> Result<String, String>
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start QEMU: {e}"))?;
     let start = Instant::now();
     let result = loop {
-        let text = fs::read_to_string(&log).unwrap_or_default();
+        let text = crate::qemu::read_log(&log);
         if text.contains("acpidump: done") {
             break Ok(text);
         }

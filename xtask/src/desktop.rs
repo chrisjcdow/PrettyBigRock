@@ -583,7 +583,7 @@ impl<'a> Run<'a> {
 
 impl Run<'_> {
     fn text(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default().replace('\r', "")
+        qemu::read_log(&self.log).replace('\r', "")
     }
 
     fn stop(&mut self) {
@@ -3661,6 +3661,16 @@ fn app_after(text: &str, prefix: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_that_ends_inside_a_character_is_still_read() {
+        let path = std::env::temp_dir().join(format!("pbr-half-log-{}", std::process::id()));
+        let whole = "[display] view 1\r\n[display] view 1 done\r\n[desktop] Test window —";
+        std::fs::write(&path, &whole.as_bytes()[..whole.len() - 1]).unwrap();
+        let text = qemu::read_log(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(last_view(&text).is_some(), "{text:?}");
+    }
 
     #[test]
     fn reading_the_desktops_icon_lines() {
