@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! Ed25519 signatures, from RFC 8032 (section 5.1).

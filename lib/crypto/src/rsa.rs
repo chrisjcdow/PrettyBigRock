@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! Checking RSA signatures (RFC 8017): PKCS #1 v1.5 (section 8.2.2) and PSS (section 8.1.2),

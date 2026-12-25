@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! Numbers modulo p = 2^255 - 19, for Ed25519 and X25519, on fiat-crypto's proven arithmetic

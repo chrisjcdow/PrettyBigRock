@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! Tests: the key schedule and records against RFC 8448's trace of a whole handshake (taken

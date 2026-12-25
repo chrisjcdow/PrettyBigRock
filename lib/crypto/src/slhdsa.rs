@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! SLH-DSA-SHAKE-256s signatures, from FIPS 205 ("Stateless Hash-Based Digital Signature

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! HMAC (RFC 2104) and HKDF (RFC 5869), over SHA-256, SHA-384 and SHA-512.

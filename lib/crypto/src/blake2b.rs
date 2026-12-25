@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! BLAKE2b, from RFC 7693: a hash as strong as SHA-3 and faster than SHA-2 on 64-bit machines,

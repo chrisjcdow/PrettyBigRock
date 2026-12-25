@@ -35,8 +35,8 @@ Since then: AES-GCM and AES-SIV; `lib/x509` (DER, certificates, path
 building, names, Mozilla's 113 roots by `cargo xtask roots`); `lib/tls`, a TLS 1.3 client that
 works with OpenSSL's server in every suite and group, the post-quantum hybrid included;
 `fetch https://` in the shell; and HTTPS in the self-test through PrettyBigRock's own stack.
-**Waiting on Chris**: the licence of `lib/crypto`, `lib/x509` and `lib/tls` (GPL now, MPL-2.0
-would suit app-facing libraries; note 0039's open questions), and Roxy visit 2. Done since:
+**Waiting on Chris**: Roxy visit 2. Done since: `lib/crypto`, `lib/x509`, `lib/tls` and
+`lib/http` are MPL-2.0 (25 December; Chris left the choice to Claude);
 Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instructions are used on x86-64,
 and the value barrier is in (note 0039, Changes). **Next**: the kernel telling ARM64 programs which instructions they have,
 and AES with them; the timing tests; NTS; then the review that tries to

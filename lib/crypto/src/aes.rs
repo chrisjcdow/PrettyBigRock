@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! AES (FIPS 197) and AES-GCM (SP 800-38D), with 128- and 256-bit keys, in constant time.

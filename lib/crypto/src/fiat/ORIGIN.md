@@ -12,7 +12,7 @@ that, with no branches or memory look-ups that depend on the values.
   crates.io publishes for it). Its source is `https://github.com/mit-plv/fiat-crypto`.
 - **Licence**: MIT OR Apache-2.0 OR BSD-1-Clause, at our choice (`COPYRIGHT`, `LICENSE-MIT`,
   `LICENSE-APACHE`, `LICENSE-BSD-1`; the authors are in `AUTHORS`). Each is compatible with
-  `lib/crypto`'s GPL-3.0-or-later.
+  `lib/crypto`'s MPL-2.0.
 - **Which files**: the 64-bit ones for the fields and scalar fields we use:
   - `curve25519_64.rs`: arithmetic modulo 2^255 − 19 (X25519 and Ed25519);
   - `curve25519_scalar_64.rs`: modulo the order of Ed25519's group;

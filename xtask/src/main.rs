@@ -1387,6 +1387,10 @@ fn licence_for(rel: &Path) -> &'static str {
         || under("lib/tz/")
         || under("lib/mime/")
         || under("lib/socket/")
+        || under("lib/crypto/")
+        || under("lib/x509/")
+        || under("lib/tls/")
+        || under("lib/http/")
         || under("targets/")
     {
         "MPL-2.0"
@@ -1472,6 +1476,7 @@ mod tests {
         assert_eq!(licence_for(Path::new("lib/window/src/lib.rs")), "MPL-2.0");
         assert_eq!(licence_for(Path::new("lib/sandstone/src/lib.rs")), "MPL-2.0");
         assert_eq!(licence_for(Path::new("lib/bmp/src/lib.rs")), "MPL-2.0");
+        assert_eq!(licence_for(Path::new("lib/tls/src/lib.rs")), "MPL-2.0");
         assert_eq!(licence_for(Path::new("lib/testpng/src/lib.rs")), "GPL-3.0-or-later");
         assert_eq!(licence_for(Path::new("interfaces/echo.pbi")), "MIT");
         assert_eq!(licence_for(Path::new("lib/interfaces/build.rs")), "MIT");

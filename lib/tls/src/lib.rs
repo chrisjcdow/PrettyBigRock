@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! A TLS 1.3 client (RFC 8446; docs/design/0039-cryptography-tls-http.md, section 4).

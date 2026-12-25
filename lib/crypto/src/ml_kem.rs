@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! ML-KEM, the post-quantum key-encapsulation mechanism of FIPS 203, at its 768 and 1024

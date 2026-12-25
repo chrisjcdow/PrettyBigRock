@@ -198,8 +198,6 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Open questions
 
-- **The licence of `lib/crypto`, `lib/x509` and `lib/tls`**: GPL now; MPL-2.0 like the other
-  app-facing libraries (D16) would let any app use TLS through `lib/socket`. Chris's to decide.
 - Certificate Transparency and compact revocation lists (CRLite).
 - Encrypted Client Hello, after DNS HTTPS records.
 - ML-DSA, when post-quantum certificates arrive.
@@ -210,6 +208,11 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 25 December 2026: **`lib/crypto`, `lib/x509`, `lib/tls` and `lib/http` are MPL-2.0**, settling
+  the open question (Chris left the choice to Claude). They end up inside apps, like `lib/socket`,
+  so D16's reason applies: under the GPL, only GPL-compatible apps could use our TLS, and the
+  others would bring a TLS of their own. `TlsStream` stays in `lib/tls` all the same, so an app
+  that only wants a socket doesn't carry TLS and the root store.
 - 22 December 2026 (stage 8a, as built): the AES instructions, Wycheproof, HTTP and `fetch URL
   FILE`.
   - **AES-NI and PCLMULQDQ on x86-64** (`lib/crypto/src/aes_x86.rs`): AES-128-GCM at 993 MB/s

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! The NIST curves P-256 and P-384 (FIPS 186-5, SP 800-186): key agreement (ECDH, SP 800-56A)
