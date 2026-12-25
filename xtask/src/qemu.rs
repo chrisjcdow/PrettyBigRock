@@ -877,6 +877,43 @@ pub fn run(cfg: &Config, image: &Path, work: &Path) -> Result<(), String> {
     if st.success() { Ok(()) } else { Err("QEMU failed".into()) }
 }
 
+/// Starts `image` and answers what is on the serial console once one of `until` is there, then
+/// stops the machine. For what happens before the kernel (`verified.rs`).
+pub fn says(
+    cfg: &Config,
+    image: &Path,
+    work: &Path,
+    until: &[&str],
+    limit: Duration,
+) -> Result<String, String> {
+    let log = work.join("serial-loader.txt");
+    let _ = fs::remove_file(&log);
+    let (mut cmd, _testnet) = command(cfg, image, work, true)?;
+    cmd.args(["-display", "none", "-monitor", "none"]);
+    cmd.arg("-serial").arg(format!("file:{}", log.display()));
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("couldn't start QEMU: {e}"))?;
+    let start = Instant::now();
+    let result = loop {
+        let text = read_log(&log);
+        // (A line being written may still be coming: wait for its end.)
+        let whole = &text[..text.rfind('\n').unwrap_or(0)];
+        if until.iter().any(|u| whole.contains(u)) {
+            break Ok(whole.to_string());
+        }
+        if start.elapsed() > limit {
+            break Err(format!("nothing after {} s but:\n{text}", limit.as_secs()));
+        }
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            break Err(format!("QEMU ended by itself, having said:\n{text}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
 /// Boots one configuration without a window, and waits for the kernel's start-up report on the
 /// serial port. Returns what the kernel printed.
 pub fn test(cfg: &Config, image: &Path, work: &Path, limit: Duration) -> Result<String, String> {

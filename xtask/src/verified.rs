@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Christopher Cameron-Dow
+
+//! Boot tests of verified boot (docs/design/0042-releases-people-can-trust.md, section 5): that the
+//! loader starts nothing that was changed, says why, and falls back on the other slot. Each takes
+//! a boot image, changes it on the disk as a failing stick or an attacker would, and watches what
+//! the loader says. The kernel is never waited for, so each takes seconds.
+
+use crate::{image, qemu};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+/// What the loader says when it starts a kernel, and when it can't.
+const STARTING: &str = "Starting PrettyBigRock";
+const REFUSED: &str = "PrettyBigRock can't start";
+
+/// A way to change an image, and what the loader must then say.
+struct Case {
+    name: &'static str,
+    change: fn(&mut [u8], &str) -> Result<(), String>,
+    says: &'static [&'static str],
+    starts: bool,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        name: "a program changed",
+        change: |disk, arch| {
+            // The last byte of this processor's start-up archive, far from anything that would
+            // be noticed otherwise.
+            let (at, len) = file(disk, &format!("PBR/A/{arch}/startup.arc"))?;
+            disk[at + len - 1] ^= 1;
+            Ok(())
+        },
+        says: &["Slot A can't be started", "startup.arc: a file isn't what the manifest says"],
+        starts: false,
+    },
+    Case {
+        name: "the kernel changed",
+        change: |disk, arch| {
+            let (at, len) = file(disk, &format!("PBR/A/{arch}/kernel.elf"))?;
+            disk[at + len / 2] ^= 0x80;
+            Ok(())
+        },
+        says: &["Slot A can't be started", "kernel.elf: a file isn't what the manifest says"],
+        starts: false,
+    },
+    Case {
+        name: "the manifest changed",
+        change: |disk, _| {
+            // A hash made to fit a changed file is the clever version of the first two: any
+            // change at all to the manifest does as well.
+            let (at, len) = file(disk, "PBR/A/manifest")?;
+            let digit = &mut disk[at + len - 100];
+            *digit = if *digit == b'0' { b'1' } else { b'0' };
+            Ok(())
+        },
+        says: &["its manifest: it has no good ed25519 signature by a trusted key"],
+        starts: false,
+    },
+    Case {
+        name: "only one kind of signature",
+        change: |disk, _| {
+            // The second line's algorithm becomes one this loader doesn't know.
+            let (at, len) = file(disk, "PBR/A/manifest.sig")?;
+            let text = &disk[at..at + len];
+            let name = b"slh-dsa-shake-256s";
+            let i = text.windows(name.len()).position(|w| w == name).ok_or("no such line")?;
+            disk[at + i] = b'x';
+            Ok(())
+        },
+        says: &["its manifest: it has no good slh-dsa-shake-256s signature by a trusted key"],
+        starts: false,
+    },
+    Case {
+        name: "slot A gone, and B good",
+        change: |disk, _| {
+            let at = entry(disk, "PBR/A")?;
+            disk[at] = b'B';
+            Ok(())
+        },
+        says: &["Slot A can't be started", "Slot B: PrettyBigRock", "signed and whole"],
+        starts: true,
+    },
+];
+
+/// Runs every case on one configuration, from `boot`, an image that starts.
+pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> {
+    let good = fs::read(boot).map_err(|e| format!("{}: {e}", boot.display()))?;
+    let path = work.join("verified.img");
+    for case in CASES {
+        let fail = |why: String| format!("verified boot, {}: {why}", case.name);
+        let mut disk = good.clone();
+        (case.change)(&mut disk, cfg.arch).map_err(fail)?;
+        image::write_sparse(&path, &disk).map_err(fail)?;
+        let said = qemu::says(cfg, &path, work, &[STARTING, REFUSED], Duration::from_secs(300));
+        let said = said.map_err(fail)?;
+        for line in case.says {
+            if !said.contains(line) {
+                return Err(fail(format!("the loader didn't say \"{line}\", but:\n{said}")));
+            }
+        }
+        if said.contains(STARTING) != case.starts {
+            let did = if case.starts { "started nothing" } else { "started it" };
+            return Err(fail(format!("the loader {did}:\n{said}")));
+        }
+    }
+    let _ = fs::remove_file(&path);
+    Ok(())
+}
+
+/// Where on the disk the directory entry of `path`, on the EFI system partition, is.
+fn entry(disk: &[u8], path: &str) -> Result<usize, String> {
+    let fat = Fat::on(disk);
+    let mut cluster = fat.root;
+    let mut at = 0;
+    for part in path.split('/') {
+        let name = image::short_name(&part.to_ascii_uppercase())?;
+        let mut c = cluster;
+        at = loop {
+            let start = fat.cluster(c);
+            let mut entries = (0..fat.cluster_bytes / 32).map(|i| start + 32 * i);
+            if let Some(e) = entries.find(|e| disk[*e..*e + 11] == name) {
+                break e;
+            }
+            c = fat.next(disk, c).ok_or_else(|| format!("{path} isn't on the image"))?;
+        };
+        cluster = first_cluster(disk, at);
+    }
+    Ok(at)
+}
+
+/// Where a file's bytes are, and how many. (The image writer keeps every file in one piece.)
+fn file(disk: &[u8], path: &str) -> Result<(usize, usize), String> {
+    let e = entry(disk, path)?;
+    let len = u32::from_le_bytes([disk[e + 28], disk[e + 29], disk[e + 30], disk[e + 31]]);
+    Ok((Fat::on(disk).cluster(first_cluster(disk, e)), len as usize))
+}
+
+fn first_cluster(disk: &[u8], e: usize) -> u32 {
+    let half = |o: usize| u32::from(u16::from_le_bytes([disk[e + o], disk[e + o + 1]]));
+    half(20) << 16 | half(26)
+}
+
+/// Just enough of the EFI system partition's FAT32 to find a file on it.
+struct Fat {
+    table: usize,
+    data: usize,
+    cluster_bytes: usize,
+    root: u32,
+}
+
+impl Fat {
+    fn on(disk: &[u8]) -> Fat {
+        let v = image::ESP_START as usize * 512;
+        let word = |o: usize| usize::from(u16::from_le_bytes([disk[v + o], disk[v + o + 1]]));
+        let long = |o: usize| word(o) + (word(o + 2) << 16);
+        let table = v + word(14) * 512;
+        Fat {
+            table,
+            data: table + usize::from(disk[v + 16]) * long(36) * 512,
+            cluster_bytes: usize::from(disk[v + 13]) * 512,
+            root: long(44) as u32,
+        }
+    }
+
+    fn cluster(&self, c: u32) -> usize {
+        self.data + (c as usize - 2) * self.cluster_bytes
+    }
+
+    fn next(&self, disk: &[u8], c: u32) -> Option<u32> {
+        let at = self.table + 4 * c as usize;
+        let n = u32::from_le_bytes([disk[at], disk[at + 1], disk[at + 2], disk[at + 3]]);
+        (n & 0x0FFF_FFFF < 0x0FFF_FFF8).then_some(n & 0x0FFF_FFFF)
+    }
+}

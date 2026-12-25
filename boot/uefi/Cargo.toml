@@ -19,6 +19,7 @@ bench = false
 pbr-boot-common = { path = "../common" }
 pbr-bootinfo = { path = "../../lib/bootinfo" }
 pbr-microcode = { path = "../../lib/microcode" }
+pbr-release = { path = "../../lib/release" }
 
 [lints]
 workspace = true

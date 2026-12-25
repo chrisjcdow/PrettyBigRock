@@ -45,9 +45,11 @@ mod pictures;
 mod qemu;
 mod repeat;
 mod roots;
+mod slot;
 mod symbols;
 mod testdisks;
 mod tzdata;
+mod verified;
 mod vnc;
 
 /// A processor family PrettyBigRock is built for.
@@ -879,17 +881,27 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         let archive = |i: usize| archives[i].for_cmdline(base.as_bytes());
         let (mbr, bios) =
             bios_loader(root, tc, release, &kernels[0], archive(0), cmdline, ucode.as_ref())?;
-        let mut files: Vec<(String, &[u8])> = Vec::new();
+        // The system, in slot A (note 0042, section 5): its files, and the signed manifest the
+        // loader checks them against.
+        let mut system: Vec<(String, &[u8])> = Vec::new();
         for (i, arch) in ARCHES.iter().enumerate() {
-            files.push((format!("EFI/BOOT/{}", arch.uefi_file), &loaders[i]));
-            files.push((format!("PBR/{}/kernel.elf", arch.name), &kernels[i]));
-            files.push((format!("PBR/{}/startup.arc", arch.name), archive(i)));
+            system.push((format!("{}/kernel.elf", arch.name), &kernels[i]));
+            system.push((format!("{}/startup.arc", arch.name), archive(i)));
         }
-        files.push(("PBR/cmdline.txt".to_string(), cmdline));
         if let Some(m) = &ucode {
-            files.extend(microcode::esp_files(m));
+            system.extend(microcode::esp_files(m));
         }
-        files.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
+        system.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
+        let (system, manifest, signatures) = slot::signed(root, &system)?;
+        let mut files: Vec<(String, &[u8])> = vec![
+            ("PBR/A/manifest".into(), manifest.as_bytes()),
+            ("PBR/A/manifest.sig".into(), signatures.as_bytes()),
+            ("PBR/cmdline.txt".into(), cmdline),
+        ];
+        files.extend(system.iter().map(|(p, d)| (format!("PBR/A/{p}"), *d)));
+        for (arch, loader) in ARCHES.iter().zip(&loaders) {
+            files.push((format!("EFI/BOOT/{}", arch.uefi_file), loader));
+        }
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), *d)).collect();
         let img = image::build(&image::Contents {
             mbr_code: &mbr,
@@ -1050,7 +1062,11 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
             .and_then(|_| qemu::check_fat(&work))
             .and_then(|_| qemu::check_shell(cfg, &work))
             .and_then(|_| after_ahci(cfg, &work))
-        {
+            // (The BIOS loader doesn't check anything yet; at EL2 it is the same loader.)
+            .and_then(|_| match cfg.bios || cfg.el2 {
+                true => Ok(()),
+                false => verified::test(cfg, &imgs.selftest, &work),
+            }) {
             Ok(_) => println!("ok"),
             Err(e) => {
                 println!("FAILED");

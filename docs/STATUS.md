@@ -50,8 +50,9 @@ tests (note 0038, Changes; the list and what is left in `~/pbr-wt/net1/ledger.md
 rounds 2 and 3 on the fixes, the last finding six small faults, also fixed. **Stage 9** (releases, note 0042) has begun: reproducible builds
 (`xtask/src/repeat.rs`, `cargo xtask compare`; the CI job that builds twice is still to come) and
 `lib/release` (signed manifests, key lists; fuzzed), `cargo xtask keys` and `sign`, `lib/slots` (which
-of two systems starts), and public test keys in `keys/test`. Next in it: the boot partition with two
-slots, and the loaders checking a slot before they start it. A
+of two systems starts), and public test keys in `keys/test`. The UEFI loader checks a
+slot's signatures and files before it starts it. Next in it: the same in the BIOS loader (the end of
+the DEVLOG has the plan), the boot state, and partitions with room for two systems. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

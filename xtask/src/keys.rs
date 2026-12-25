@@ -44,7 +44,6 @@ const LANES: u32 = 4;
 
 /// The seed of the test keys, which sign everything that isn't a release. It is no secret, so that
 /// anyone can sign a system they built themselves (note 0042, decision 11).
-#[cfg(test)]
 const TEST_SEED: &[u8; 32] = b"PrettyBigRock test keys, public!";
 
 /// Whoever is at the keyboard. A trait, so that the tests can play them.
@@ -170,6 +169,11 @@ pub fn sign(args: &[String]) -> Result {
     fs::write(&out, signatures).map_err(|e| format!("{out}: {e}"))?;
     println!("signed: {out}");
     Ok(())
+}
+
+/// Signs `text`, a manifest, with the public test keys.
+pub fn sign_with_test_keys(text: &[u8], list: &KeyList) -> Result<String> {
+    sign_text(&SigningKeys::from_seed(Trust::Release, TEST_SEED), text, list)
 }
 
 /// Signs `text`, a manifest, and checks the result as a loader will.

@@ -11,7 +11,7 @@ use pbr_crypto::{ed25519, sha2::Sha512, slhdsa};
 
 /// The longest signature file read. An SLH-DSA signature is some 40,000 characters, so this
 /// holds several: an old key's and a new one's, and those of algorithms yet to come.
-const MAX_SIGNATURES: usize = 512 << 10;
+pub const MAX_SIGNATURES: usize = 512 << 10;
 
 /// The most signatures of known algorithms one file may hold.
 const MAX_KNOWN: usize = 16;

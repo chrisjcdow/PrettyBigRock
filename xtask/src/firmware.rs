@@ -156,7 +156,7 @@ pub fn from_env(root: &Path) -> Result<Firmware, String> {
         // Files from one maker share a licence: one copy of it in each place.
         for (list, path) in [
             (&mut fw.archive, format!("firmware/{folder}/{licence_name}")),
-            (&mut fw.esp, format!("PBR/firmware/{folder}/{short}.txt")),
+            (&mut fw.esp, format!("firmware/{folder}/{short}.txt")),
         ] {
             if !list.iter().any(|(p, _)| *p == path) {
                 list.push((path, licence_text.into()));

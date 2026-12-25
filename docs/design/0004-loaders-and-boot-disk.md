@@ -157,6 +157,8 @@ appear within the time limit. GitHub Actions runs this on every change.
 - Secure Boot: the loaders aren't signed. Machines need Secure Boot turned off for now.
 
 ## Changes
+- 26 December 2026, M8 stage 9: on the EFI system partition the system's files moved from `PBR/` to
+  `PBR/A/`, beside a signed manifest the UEFI loader checks them against (note 0042, section 5).
 - 29 October 2026: first version.
 - 29 October 2026: built. The payload header gained its total length, so the second stage
   can copy it without understanding it.

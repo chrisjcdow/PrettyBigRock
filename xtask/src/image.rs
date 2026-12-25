@@ -17,7 +17,7 @@ const BIOS_START: u64 = 2048;
 // 64 MiB (8 until M5 stage 5, 16 until M6 stage 6, 32 until M7 stage 1a; notes 0004 and 0027,
 // which needs the room for Intel's microcode files).
 const BIOS_SECTORS: u64 = 64 * 2048;
-const ESP_START: u64 = BIOS_START + BIOS_SECTORS;
+pub const ESP_START: u64 = BIOS_START + BIOS_SECTORS;
 const ESP_SECTORS: u64 = 128 * 2048; // 128 MiB (64 until M6 stage 10b, 96 until M8; note 0004)
 /// Where a stick image's system volume starts, straight after the EFI system partition.
 pub const SYSTEM_START: u64 = ESP_START + ESP_SECTORS;
@@ -348,7 +348,7 @@ fn insert<'a>(dir: &mut Vec<(String, Node<'a>)>, path: &[&str], data: &'a [u8]) 
     }
 }
 
-fn short_name(name: &str) -> Result<[u8; 11], String> {
+pub fn short_name(name: &str) -> Result<[u8; 11], String> {
     let (base, ext) = name.split_once('.').unwrap_or((name, ""));
     if base.is_empty() || base.len() > 8 || ext.len() > 3 {
         return Err(format!("`{name}` doesn't fit an 8.3 name"));

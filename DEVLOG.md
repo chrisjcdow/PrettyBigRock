@@ -2299,3 +2299,14 @@ but one, each small to fix. The kernel's and the service's changes held.
   on the host, and paths that pause.
 - The fuzzer never got past the handshake of the connection it opens, once connections had to be told
   to go on; it does now.
+
+26 December, stage 9: verified boot in the UEFI loader (note 0042, Changes).
+- The network review's last code passed everything on Impala (host tests, four self-test boots, both
+  x86-64 desktop boots), and CI's `reproduce` job passed twice: two users, two days, the same bytes.
+- The loader now has a heap, from the firmware's pool, because `lib/release` needs one.
+- **The BIOS loader is next, and harder**: its second stage copies the payload to memory in 16-bit
+  code before any Rust runs, so it can't choose a slot or fall back. The plan: a way for the 64-bit
+  code to call the BIOS (back to real mode for one `int 13h`, and forward again), so that Rust reads
+  the disk, checks the slot and writes the boot state, and the assembly does less than now.
+- The boot state's two copies should be 4 KiB apart at the end of the BIOS boot partition, not in
+  neighbouring sectors: a stick may rewrite 4 KiB at a time, and lose both with one power cut.

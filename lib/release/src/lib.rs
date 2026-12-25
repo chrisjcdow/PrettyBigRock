@@ -34,7 +34,7 @@ pub mod text;
 
 pub use keys::{Key, KeyList, SigningKeys, Trust};
 pub use manifest::{FileEntry, Manifest};
-pub use signatures::{Algorithm, KeyId, Signature, Signatures};
+pub use signatures::{Algorithm, KeyId, MAX_SIGNATURES, Signature, Signatures};
 
 /// The longest manifest or key list read, in bytes.
 pub const MAX_TEXT: usize = 64 << 10;

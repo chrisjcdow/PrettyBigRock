@@ -3,14 +3,18 @@
 
 //! The PrettyBigRock UEFI loader, for x86-64 and ARM64 (docs/design/0004-loaders-and-boot-disk.md).
 //!
-//! It reads the kernel from the disk it was started from, gathers what the firmware knows about
+//! It checks the system on the disk it was started from (its signatures, then its files: note
+//! 0042, section 5), reads the kernel, gathers what the firmware knows about
 //! the machine, leaves the firmware behind (`ExitBootServices`), builds the boot information
 //! and page tables, and hands over to the kernel.
 
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod efi;
+mod slot;
 
 use core::ffi::c_void;
 use core::fmt::Write;
@@ -86,9 +90,16 @@ impl Write for Con {
     }
 }
 
-macro_rules! say {
-    ($($a:tt)*) => { let _ = writeln!(Con, $($a)*); };
+/// Writes a line on the firmware's console.
+fn print(line: core::fmt::Arguments<'_>) {
+    let _ = writeln!(Con, "{line}");
 }
+
+macro_rules! say {
+    ($($a:tt)*) => { $crate::print(format_args!($($a)*)) };
+}
+// (So that the other files can use it as `crate::say`.)
+pub(crate) use say;
 
 /// Stops with a message on the firmware console.
 fn fail(what: &str) -> ! {
@@ -209,8 +220,9 @@ impl Firmware {
         pbr_boot_common::bootpart::from_device_path(bytes).unwrap_or([0; 16])
     }
 
-    /// Reads a whole file into newly allocated pages. Returns its physical address and size.
-    fn read_file(&self, root: *mut File, path: &str) -> Option<(u64, u64)> {
+    /// Reads a whole file into newly allocated pages. Returns its physical address and size. A
+    /// file larger than `most` isn't read.
+    fn read_file(&self, root: *mut File, path: &str, most: u64) -> Option<(u64, u64)> {
         let mut name = [0u16; 64];
         let mut f = null_mut();
         // SAFETY: `root` is an open directory and `name` a zero-terminated path.
@@ -228,6 +240,11 @@ impl Firmware {
             }
             info[1]
         };
+        if size > most {
+            // SAFETY: `f` is open.
+            unsafe { ((*f).close)(f) };
+            return None;
+        }
         let buf = self.alloc_pages(size.max(1));
         let mut n = size as usize;
         // SAFETY: `buf` has room for `size` bytes.
@@ -461,18 +478,20 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     unsafe { ((*fw.bs).set_watchdog_timer)(0, 0, 0, null()) };
     say!("PrettyBigRock loader (UEFI, {})", arch::NAME);
 
-    // The kernel and command line.
+    // A system whose signatures and files are right: from slot A, or failing that slot B.
     let root = fw.boot_volume();
-    let mut path = [0u8; 40];
-    let kpath = {
-        let mut w = Buf(&mut path, 0);
-        let _ = write!(w, "\\PBR\\{}\\kernel.elf", arch::NAME);
-        let n = w.1;
-        core::str::from_utf8(&path[..n]).unwrap_or("")
-    };
-    let (kfile, ksize) =
-        fw.read_file(root, kpath).unwrap_or_else(|| fail("the kernel file is missing"));
-    // SAFETY: `read_file` filled `ksize` bytes at `kfile`.
+    let system = ["A", "B"]
+        .into_iter()
+        .find_map(|name| match slot::load(&fw, root, name) {
+            Ok(s) => Some(s),
+            Err(why) => {
+                say!("Slot {name} can't be started: {why}.");
+                None
+            }
+        })
+        .unwrap_or_else(|| fail("neither slot holds a system that is whole and signed"));
+    let (kfile, ksize) = system.kernel;
+    // SAFETY: the file just read and checked, `ksize` bytes at `kfile`.
     let kbytes = unsafe { core::slice::from_raw_parts(kfile as *const u8, ksize as usize) };
     let kernel =
         Kernel::parse(kbytes, arch::MACHINE).unwrap_or_else(|_| fail("the kernel file is damaged"));
@@ -484,16 +503,8 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     if kernel.load_into(kmem).is_err() {
         fail("the kernel file is damaged");
     }
-    let cmdline = fw.read_file(root, "\\PBR\\cmdline.txt");
-    // The start-up archive (note 0009), if there is one: the kernel reports it if not.
-    let mut apath = [0u8; 40];
-    let apath = {
-        let mut w = Buf(&mut apath, 0);
-        let _ = write!(w, "\\PBR\\{}\\startup.arc", arch::NAME);
-        let n = w.1;
-        core::str::from_utf8(&apath[..n]).unwrap_or("")
-    };
-    let startup = fw.read_file(root, apath);
+    // (Not part of the system, so not signed: it is for the machine's owner to change.)
+    let cmdline = fw.read_file(root, "\\PBR\\cmdline.txt", 64 * 1024);
 
     // What the firmware knows.
     let mut info = BootInfo::new(LoaderKind::Uefi);
@@ -518,21 +529,13 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     // the disk has Intel's file for it (note 0027, section 1e; a missing file isn't an error).
     let mut modules = [Module::default(); 2];
     let mut n = 0;
-    if let Some((base, len)) = startup {
+    if let Some((base, len)) = system.startup {
         modules[n] = Module::new("startup", PhysRange { base, len });
         n += 1;
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let name = pbr_microcode::file_name(core::arch::x86_64::__cpuid(1).eax);
-        let mut path = *b"\\PBR\\x86_64\\ucode\\00-00-00";
-        let at = path.len() - name.len();
-        path[at..].copy_from_slice(&name);
-        let path = core::str::from_utf8(&path).unwrap_or("");
-        if let Some((base, len)) = fw.read_file(root, path) {
-            modules[n] = Module::new("microcode", PhysRange { base, len });
-            n += 1;
-        }
+    if let Some((base, len)) = system.microcode {
+        modules[n] = Module::new("microcode", PhysRange { base, len });
+        n += 1;
     }
     if n > 0 {
         let list = fw.alloc_pages(PAGE);
@@ -698,18 +701,5 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
 fn halt() -> ! {
     loop {
         core::hint::spin_loop();
-    }
-}
-
-/// Formats into a byte buffer.
-struct Buf<'a>(&'a mut [u8], usize);
-
-impl Write for Buf<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let b = s.as_bytes();
-        let end = (self.1 + b.len()).min(self.0.len());
-        self.0[self.1..end].copy_from_slice(&b[..end - self.1]);
-        self.1 = end;
-        Ok(())
     }
 }

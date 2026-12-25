@@ -337,6 +337,18 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **verified boot in the UEFI loader** (section 5). Images hold their
+  system in `PBR/A`, with `manifest` and `manifest.sig`; `cmdline.txt` stays outside the slots and
+  unsigned, being the owner's to change. The loader checks both signatures, then each file it loads
+  (the kernel, the start-up archive, this processor's microcode), in memory, from where it is then
+  used. If slot A isn't right it says why and tries B, and with neither it starts nothing. What is
+  built from the repository is signed with the test keys; signatures are kept in `build/signatures`,
+  since SLH-DSA takes seconds. `xtask/src/verified.rs` changes a program, the kernel, the manifest and
+  a signature on the disk, and takes slot A away, and checks what the loader does.
+  - Still to come: the boot state (which slot, and trying an update once), the same in the BIOS
+    loader, and partitions with room for two systems. Until then a debug image's second slot has no
+    room, and the BIOS loader checks nothing.
+
 - 25 December 2026 (M8 stage 9, being built): what the first pieces settled.
   - **Builds are reproducible** (section 1): two release builds in different folders, with different
     toolchain and Cargo folders, time zone, language and umask, came out the same in every file once

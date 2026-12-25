@@ -130,12 +130,12 @@ fn read(dir: &Path) -> Result<Microcode, String> {
     Ok(Microcode { files, licence })
 }
 
-/// The files for the EFI system partition: `PBR/x86_64/ucode/<name>`, and the licence.
+/// The files for a slot: `x86_64/ucode/<name>`, and the licence.
 pub fn esp_files(m: &Microcode) -> Vec<(String, &[u8])> {
     let mut out: Vec<(String, &[u8])> =
-        m.files.iter().map(|(n, _, d)| (format!("PBR/x86_64/ucode/{n}"), &d[..])).collect();
+        m.files.iter().map(|(n, _, d)| (format!("x86_64/ucode/{n}"), &d[..])).collect();
     if let Some(l) = &m.licence {
-        out.push(("PBR/x86_64/ucode/license.txt".into(), &l[..]));
+        out.push(("x86_64/ucode/license.txt".into(), &l[..]));
     }
     out
 }

@@ -74,6 +74,7 @@ dependencies = [
  "pbr-boot-common",
  "pbr-bootinfo",
  "pbr-microcode",
+ "pbr-release",
 ]
 
 [[package]]
