@@ -359,6 +359,7 @@ fn run(args: &[String]) -> Result {
         "microcode" => microcode::fetch(&root),
         "firmware" => firmware::fetch(&root),
         "fuzz" => fuzz::run(&root),
+        "timing" => timing(&root),
         "tzdata" => tzdata::run(&root),
         "roots" => roots::run(&root),
         "acpidump" => {
@@ -438,6 +439,10 @@ PrettyBigRock build tool
   cargo xtask fuzz                       run every fuzzer in fuzz/ for a while
                                          (PBR_FUZZ_SECONDS=<s>, 30; PBR_FUZZ_ONLY=<text>;
                                          needs `cargo install cargo-fuzz --locked`)
+  cargo xtask timing                     check that how long lib/crypto takes doesn't depend on
+                                         its secrets; needs a machine doing nothing else
+                                         (PBR_TIMING_SECONDS=<s for each function>, 6;
+                                         PBR_TIMING_ONLY=<text>)
   cargo xtask interfaces                 print the code generated from interfaces/
   cargo xtask tzdata                     check data/tzdata's SHA-512s and compile it into
                                          lib/tz/src/zones.bin (note 0041), saying what changed
@@ -1183,6 +1188,23 @@ fn test(root: &Path) -> Result {
     rockfs_cross(root, None)?;
     println!("test: all passed");
     Ok(())
+}
+
+/// The timing tests (note 0039, section 6; `lib/crypto/tests/timing.rs`), built with
+/// optimisation, as releases are: what is measured is the machine code people will run.
+fn timing(root: &Path) -> Result {
+    let seconds = env::var("PBR_TIMING_SECONDS").unwrap_or_else(|_| "6".into());
+    let each: f64 =
+        seconds.parse().map_err(|_| format!("PBR_TIMING_SECONDS={seconds} isn't a number"))?;
+    // It is one long test, so the usual limits (`tools/test-runner.py`) would stop it. Up to 40
+    // functions, and as long again for making their secrets, is far more than it has.
+    let limit = (each * 80.0) as u64 + 600;
+    let mut cmd = cargo(root);
+    cmd.args(["test", "--release", "--package", "pbr-crypto", "--test", "timing"])
+        .args(["--", "--ignored", "--nocapture"])
+        .env("PBR_TEST_GRACE_S", limit.to_string())
+        .env("PBR_TEST_TIMEOUT_S", limit.to_string());
+    status(&mut cmd)
 }
 
 /// A command that runs a test program with the memory and time limits of

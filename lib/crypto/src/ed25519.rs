@@ -31,6 +31,7 @@
 //! (Wycheproof's "universal forgery" case), so no honest key is one, and none is taken.
 
 use crate::field25519::Fe;
+use crate::hide::hidden;
 use crate::sha2::Sha512;
 use crate::wipe::wipe;
 
@@ -225,7 +226,10 @@ fn reduce(x: &[u64; 8]) -> [u8; 32] {
             d[i] = v2;
             borrow = u64::from(b1 | b2);
         }
-        let keep = borrow.wrapping_sub(1); // all ones if no borrow: take d
+        // All ones if there was no borrow: take d. (Without `hidden` the compiler made this a
+        // branch, and the timing tests could see it: what is reduced here is a signature's
+        // one-time secret, a few bits of which, from many signatures, give away the key.)
+        let keep = hidden(borrow).wrapping_sub(1);
         for i in 0..8 {
             r[i] = (r[i] & !keep) | (d[i] & keep);
         }
