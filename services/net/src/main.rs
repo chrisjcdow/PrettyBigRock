@@ -352,6 +352,11 @@ impl Service {
             let busy = self.events(now) | self.lookups_finished(now) | self.transmit(now);
             rounds += 1;
             self.again |= busy && rounds >= 16;
+            // (Frames left over were looped back, a good many of them: others have their turn.)
+            if self.stack.has_frames() {
+                self.again = true;
+                break;
+            }
             if !busy || rounds >= 16 {
                 break;
             }
@@ -753,8 +758,14 @@ impl Service {
         }
         self.cancel_connects(badge);
         let now = Self::now();
+        // Those the app closed a moment ago too: they read its memory as they send it.
+        self.stack.tcp_abort_owner(badge, now);
         self.resolver.cancel_owner(&mut self.stack, badge, now);
-        self.lookups.retain(|_, a| !matches!(a, Asker::App(r) if r.badge() == badge));
+        let connects = &self.connects;
+        self.lookups.retain(|_, a| match a {
+            Asker::App(r) => r.badge() != badge,
+            Asker::Connect(n) => connects.contains_key(n),
+        });
         self.stack.ping_cancel(badge);
         self.pings.retain(|_, r| r.badge() != badge);
     }

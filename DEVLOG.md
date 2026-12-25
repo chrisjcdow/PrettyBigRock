@@ -2279,3 +2279,14 @@ sessions, on the local network, IP and names, TCP, and the service with its card
 release builds on Impala, in different folders with different toolchain and Cargo folders, time
 zone, language and umask, are the same in every file (`cargo xtask compare A B`). The data disk's
 clock and ID were the only things in the way. `lib/release` reads and checks signed manifests.
+
+25 December, the network stack's review, round 2 (two sessions, on round 1's fixes).
+- **The pattern held**: round 1's worst fault was in a fix. TCP was right by every test and up to
+  twice as slow as before on clean paths, because nothing measured time. `PBR_PATH=n PBR_TRACE=1 cargo
+  test --release -p pbr-net --lib how_long -- --ignored --nocapture` shows what one path does.
+- What the traces showed, in order: a lost retransmission found only by the one-second timer; a
+  recovery that fell silent with a whole window lost behind it; a second cut taken from the paced
+  window instead of from the target.
+- The kernel could put a service to sleep for good if a call to it couldn't be copied. It was older
+  than this review; the reviewer found it by compiling `endpoint.rs` for the host.
+- One more session looks at the reworked recovery.

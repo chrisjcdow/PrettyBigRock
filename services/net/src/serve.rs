@@ -298,10 +298,12 @@ impl Service {
         self.allowed(grant, a) && (grant.level == Level::Internet || !dns)
     }
 
-    /// How many sockets a grant has, with those being made for it.
+    /// How many sockets a grant has, with those being made for it and those finishing.
     fn socket_count(&self, grant: u64) -> usize {
         let making = self.connects.values().filter(|c| c.grant == grant).count();
-        self.grants.get(&grant).map_or(0, |g| g.sockets.len()) + making
+        let open = self.grants.get(&grant).map_or(0, |g| g.sockets.len());
+        // (And connections the app let go of that are still finishing: they are still its own.)
+        open + making + self.stack.tcp_finishing(grant)
     }
 
     /// Ends the connections being made for a grant that has gone.
@@ -504,7 +506,7 @@ impl Service {
             let _ = reply.err(SocketError::Gone);
             return;
         };
-        let _ = self.stack.tcp_attach(conn, Box::new(RingBuffers(rings.clone())), now);
+        let _ = self.stack.tcp_attach(grant, conn, Box::new(RingBuffers(rings.clone())), now);
         let kind = Kind::Tcp { id: Some(conn), rings, local, remote, closed: None };
         let Some(new) = self.add_socket(grant, kind) else {
             self.stack.tcp_abort(conn, now);
@@ -595,9 +597,9 @@ impl Service {
         if c.next_at.is_some_and(|t| t <= now) {
             match c.left.pop_front() {
                 Some(a) => {
-                    let (port, rings) = (c.port, c.rings.clone());
+                    let (grant, port, rings) = (c.grant, c.port, c.rings.clone());
                     let buffers = Box::new(RingBuffers(rings));
-                    match self.stack.tcp_connect(a, port, None, buffers, now) {
+                    match self.stack.tcp_connect_for(grant, a, port, None, buffers, now) {
                         Ok(id) => {
                             self.attempts.insert(id, n);
                             if let Some(c) = self.connects.get_mut(&n) {

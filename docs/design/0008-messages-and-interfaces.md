@@ -402,6 +402,11 @@ GPL-3.0-or-later, with a statement that its output is MIT-licensed.
 - Moving a reply capability to another process (for a service that passes work to a helper).
 
 ## Changes
+- 25 December 2026 (the same review, round 2): **a call that can't be copied** (its buffer is larger
+  than the receiver's, say) used to put the waiting receiver back to sleep without looking again, so
+  a ring, a notice, another call, or the receiver's own deadline that came during the copy was
+  lost. The receiver now starts its receive afresh. The kernel's endpoint code runs in the host
+  tests (`xtask/tests/kernel_endpoint.rs`).
 - 25 December 2026 (M8, the network stack's review): **what a receive brings takes turns.** Bits used
   to come first always. But a program that rings a service's doorbell without pause then keeps the
   service from every call, and from the gone notice that says the program has lost its right to

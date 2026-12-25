@@ -47,6 +47,11 @@ impl Seq {
         other.le(self)
     }
 
+    /// The earlier of the two.
+    pub fn min(self, other: Seq) -> Seq {
+        if self.lt(other) { self } else { other }
+    }
+
     /// The later of two.
     pub fn max(self, other: Seq) -> Seq {
         if self.lt(other) { other } else { self }

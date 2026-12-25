@@ -222,8 +222,8 @@ Both sides check the other's indexes (note 0008's rules); a broken ring closes t
 | Neighbour caches | 256 entries a card, entries only for addresses we asked about; at most 64 of them only to answer someone; never at a router's expense |
 | DNS cache | 4096 entries |
 | ICMP errors sent | 10 a second, then dropped (RFC 1812's token bucket, also for IPv6's 4443) |
-| Router advertisements | 16 prefixes, 8 routers and 4 DNS servers a card; a new one takes the place of the stalest |
-| IPv6 addresses | 64 a card, 3 temporary ones a prefix |
+| Router advertisements | 16 prefixes, 8 routers and 8 DNS servers a card; a new one takes the place of the stalest |
+| IPv6 addresses | 64 a card, 4 temporary ones a prefix |
 
 Every hash table is keyed with a secret from note 0036, made at the service's start, so nobody can
 choose packets that land in one bucket. Each limit reached is logged once, at `warning`, and
@@ -307,6 +307,9 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Open questions
 
+- **How fast loss recovery is on real paths** has only been measured in the simulation
+  (`stack/tcp/tests/speed_tests.rs`). RACK's per-segment times (RFC 8985) would find losses sooner,
+  for some tens of kilobytes a busy connection.
 - Smaller things the stack's review left ("Changes", 25 December 2026): a new connection that reuses a
   port in TIME-WAIT waits about a second (RFC 6191 would let it in); segments made small after two
   timeouts stay small for the connection's life; an app can't turn off Nagle's algorithm; a UDP
@@ -324,6 +327,30 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 - Several threads, by connection (section 9), if Roxy's measurement says so.
 
 ## Changes
+
+- 25 December 2026 (M8, the stack's own review, **round 2**, two sessions on round 1's fixes):
+  - **Round 1 had made some clean paths slower**: the tests had no path with a speed and a queue, so
+    nothing measured it. The reviewer's table of sixteen such paths is now `speed_tests.rs`. TCP's
+    loss recovery was reworked against it: RFC 6675's pipe with everything sent before what arrived
+    counted as lost, paced by what arrives (RFC 6937), the window put back when a loss was only
+    reordering (RFC 4015), a probe for a lost end after two round trips instead of a second
+    (RFC 8985's), and lost retransmissions noticed. On the paths that lose nothing themselves, 10 MB
+    over 100 Mbit and 10 ms takes 1.0 s (2.6 s before the review, 0.8 s being ideal), and 20 MB over
+    a gigabit 0.3 s (3.4 s). On long paths with random loss it is slower than before the review (2
+    MB at 300 ms with 1% loss: 23 s, not 9), because it used to send more than the rules allow.
+  - **A connection we open** doesn't finish its handshake until whoever asked has heard that it is
+    open: several tried at once (RFC 8305) share the app's rings, and two servers' first words could
+    mix in them. **Connections have owners**, so that those an app had closed a moment before its
+    network was taken away stop too, and count among its 256.
+  - **A UDP socket** goes on from the address each exchange began at. A service with a published
+    IPv6 address answered from the day's temporary one, and by the first card for a question to the
+    second.
+  - **With two IPv6 routers**, each gets what is sent from the prefix it announced (RFC 8028), and a
+    private address (`fd..`) is no longer chosen for the internet. Four temporary addresses a prefix,
+    since three was one too few now and then. The MTU in DHCP's option 26 is used.
+  - Looping frames back takes turns with everything else; router solicitations go on, ever more
+    rarely (RFC 7559); eight DNS servers from routers, not four.
+  - Weeks of ordinary networks are simulated with the tests (`stack/world_tests.rs`).
 
 - 25 December 2026 (M8, **the stack's own review**, round 1, four sessions with nothing to do but
   break it): about ninety findings, nearly all with a test that failed before. What mattered most:

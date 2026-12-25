@@ -1249,13 +1249,14 @@ fn loopback_carries_pings_datagrams_and_connections() {
     client.0.borrow_mut().write(b"ping");
     let id = s.tcp_connect(Ipv4Addr::LOCALHOST.into(), 8080, None, client.boxed(), T0).unwrap();
     drain(&mut s);
-    // (Nothing written is sent until whoever connected has heard and answers.)
+    // (The handshake isn't finished until whoever connected has heard and answers.)
     assert!(events(&mut s).contains(&Event::TcpConnected(id)));
     s.tcp_ready(id, T0);
+    drain(&mut s);
     let server_id = s.tcp_accept(l).expect("accepted over loopback");
     let server = SharedBuffers::new(4096, 4096);
     server.0.borrow_mut().write(b"pong");
-    s.tcp_attach(server_id, server.boxed(), T0).unwrap();
+    s.tcp_attach(0, server_id, server.boxed(), T0).unwrap();
     for _ in 0..5 {
         drain(&mut s);
         s.poll(T0);

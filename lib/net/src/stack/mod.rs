@@ -163,6 +163,9 @@ const MAX_ROUTERS: usize = 8;
 pub const MAX_OUTBOX: usize = 4096;
 /// The most bytes in them: frames looped back may be 64 KiB each.
 const MAX_OUTBOX_BYTES: usize = 8 * 1024 * 1024;
+/// How much one call of [`Stack::transmit`] may loop back: two busy programs talking to each other
+/// on this machine would otherwise keep it from ever returning.
+const LOOP_AT_ONCE: usize = 1024 * 1024;
 /// The most spare buffers kept for reuse, and the largest kept (a card's largest frame).
 const MAX_SPARE: usize = 256;
 const MAX_SPARE_SIZE: usize = 10_000;
@@ -561,19 +564,23 @@ impl Stack {
     }
 
     /// The next frame to send, and the card to send it on. Give the buffer back with
-    /// [`Stack::recycle`] once it is sent, so it is reused.
+    /// [`Stack::recycle`] once it is sent, so it is reused. `None` may also mean that a good deal has
+    /// been looped back and others should have a turn: [`Stack::has_frames`] tells.
     pub fn transmit(&mut self) -> Option<(CardId, Vec<u8>)> {
-        loop {
+        let mut looped = 0;
+        while looped < LOOP_AT_ONCE {
             let (card, f) = self.outbox.pop_front()?;
             self.outbox_bytes -= f.len();
             if card != LOOPBACK {
                 return Some((card, f));
             }
             // Looped back: in again at once.
+            looped += f.len();
             let now = self.clock;
             self.receive(LOOPBACK, &f, now);
             self.recycle(f);
         }
+        None
     }
 
     /// Whether frames are waiting to be taken with [`Stack::transmit`].

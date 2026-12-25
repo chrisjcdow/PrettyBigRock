@@ -219,7 +219,7 @@ fn time_wait_does_not_shut_others_out() {
         let isn = all_sent(&mut s)[0].0;
         s.receive(c, &from(me, (IP_A, 80), 2, isn + 1, ACK, 9999, &none, &[]), at);
         let id = s.tcp_accept(l).unwrap();
-        s.tcp_attach(id, Shared::new(9, 9).boxed(), at).unwrap();
+        s.tcp_attach(0, id, Shared::new(9, 9).boxed(), at).unwrap();
         s.tcp_release(id, false, at);
         s.receive(c, &from(me, (IP_A, 80), 2, isn + 2, ACK | FIN, 9999, &none, &[]), at);
         assert_eq!(s.tcp_state(id), Some(State::TimeWait));
@@ -276,7 +276,7 @@ fn a_cookies_timestamp_is_not_ahead_of_the_next() {
         let at = T0 + Duration(500_000);
         s.receive(c, &from((IP_B, p), (IP_A, 80), 2, isn.wrapping_add(1), ACK, 9999, &o, &[]), at);
         let id = s.tcp_accept(l).unwrap();
-        s.tcp_attach(id, Shared::new(9999, 9999).boxed(), at).unwrap();
+        s.tcp_attach(0, id, Shared::new(9999, 9999).boxed(), at).unwrap();
         let next = all_sent(&mut s)[0].4.unwrap().0;
         behind += u32::from((next.wrapping_sub(mine) as i32) < 0);
     }
@@ -689,7 +689,7 @@ fn a_hostile_peer_gets_nowhere() {
                 3 if r.below(20) == 0 => s.tcp_release(id, false, now),
                 4 => {
                     if let Some(x) = s.tcp_accept(l) {
-                        s.tcp_attach(x, Shared::new(99, 99).boxed(), now).unwrap();
+                        s.tcp_attach(0, x, Shared::new(99, 99).boxed(), now).unwrap();
                     }
                 }
                 _ => {}
@@ -706,3 +706,5 @@ fn a_hostile_peer_gets_nowhere() {
         }
     }
 }
+
+mod lives_tests;

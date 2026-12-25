@@ -6,6 +6,7 @@
 //! for the defences.
 
 mod service_tests;
+mod speed_tests;
 mod whole_stack_tests;
 
 use super::buffers::{Buffers, VecBuffers};
@@ -148,11 +149,19 @@ impl Wire {
         while let Some((_, f)) = self.b.transmit() {
             self.put(false, f);
         }
-        while let Some(e) = self.a.event() {
-            self.events_a.push(e);
+        let mut opened = false;
+        for (s, events) in [(&mut self.a, &mut self.events_a), (&mut self.b, &mut self.events_b)] {
+            while let Some(e) = s.event() {
+                // As the service does when it hears that a connection it asked for is open.
+                if let Event::TcpConnected(id) = e {
+                    s.tcp_ready(id, self.now);
+                    opened = true;
+                }
+                events.push(e);
+            }
         }
-        while let Some(e) = self.b.event() {
-            self.events_b.push(e);
+        if opened {
+            self.collect();
         }
     }
 
@@ -214,7 +223,7 @@ fn open(w: &mut Wire, to: IpAddr, size: usize) -> ((TcpId, Shared), (TcpId, Shar
     w.run(w.now + Duration::secs(5), |w| w.events_b.contains(&Event::TcpIncoming(l)));
     let b = w.b.tcp_accept(l).expect("a connection waiting");
     let bb = Shared::new(size, size);
-    w.b.tcp_attach(b, bb.boxed(), w.now).unwrap();
+    w.b.tcp_attach(0, b, bb.boxed(), w.now).unwrap();
     w.run(w.now + Duration::secs(5), |w| w.events_a.contains(&Event::TcpConnected(a)));
     assert_eq!(w.a.tcp_state(a), Some(State::Established));
     assert_eq!(w.b.tcp_state(b), Some(State::Established));
@@ -448,6 +457,8 @@ fn by_hand() -> (Stack, TcpId, u32, u32, u16) {
     let irs = 5000u32;
     let o = tcp::Options { mss: Some(1460), ..Default::default() };
     s.receive(c, &segment(80, port, irs, iss + 1, tcp::flag::SYN | tcp::flag::ACK, &o, &[]), T0);
+    assert!(all_sent(&mut s).is_empty(), "not before whoever asked has heard");
+    s.tcp_ready(id, T0);
     let ack = all_sent(&mut s);
     assert_eq!(ack.len(), 1);
     assert_eq!(s.tcp_state(id), Some(State::Established));
@@ -671,7 +682,7 @@ fn an_unaccepted_connection_offers_no_window_until_attached() {
     assert_eq!(ba.pending(), 5, "nothing could be sent into a closed window");
     let b = w.b.tcp_accept(l).unwrap();
     let bb = Shared::new(4096, 4096);
-    w.b.tcp_attach(b, bb.boxed(), w.now).unwrap();
+    w.b.tcp_attach(0, b, bb.boxed(), w.now).unwrap();
     w.run(w.now + Duration::secs(2), |_| bb.0.borrow().readable() == 5);
     assert_eq!(bb.read(), b"early");
 }
@@ -703,8 +714,9 @@ fn paws_drops_segments_with_old_timestamps() {
         &segment(80, port, 5000, iss + 1, tcp::flag::SYN | tcp::flag::ACK, &synack, &[]),
         T0,
     );
-    all_sent(&mut s);
     while s.event().is_some() {}
+    s.tcp_ready(id, T0);
+    all_sent(&mut s);
     // Data with a newer timestamp: taken.
     s.receive(c, &segment(80, port, 5001, iss + 1, tcp::flag::ACK, &ts_at(1001), b"new"), T0);
     assert_eq!(ba.0.borrow().readable(), 3);

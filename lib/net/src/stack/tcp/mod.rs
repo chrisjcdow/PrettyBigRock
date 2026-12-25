@@ -205,6 +205,20 @@ impl Stack {
         buffers: Box<dyn Buffers>,
         now: Time,
     ) -> Result<TcpId, Error> {
+        self.tcp_connect_for(0, to, port, only, buffers, now)
+    }
+
+    /// The same for `owner`, a number that tells one app from another (0 is the service itself).
+    /// It stays the connection's when the app lets go of it, until it ends.
+    pub fn tcp_connect_for(
+        &mut self,
+        owner: u64,
+        to: IpAddr,
+        port: u16,
+        only: Option<CardId>,
+        buffers: Box<dyn Buffers>,
+        now: Time,
+    ) -> Result<TcpId, Error> {
         if port == 0 || to.is_multicast() || to == IpAddr::V4(crate::Ipv4Addr::BROADCAST) {
             return Err(Error::BadAddress);
         }
@@ -237,7 +251,8 @@ impl Stack {
             path_mss: mss,
             ts_offset: ts,
         };
-        let conn = Conn::connect(start, buffers, now, &mut out);
+        let mut conn = Conn::connect(start, buffers, now, &mut out);
+        conn.owner = owner;
         let id = self.tcp_insert(key, conn);
         self.tcp_finish(id, out, now);
         Ok(id)
@@ -277,14 +292,17 @@ impl Stack {
     }
 
     /// Gives an accepted connection its buffers, opening its window.
+    /// The connection is `owner`'s from now on.
     pub fn tcp_attach(
         &mut self,
+        owner: u64,
         id: TcpId,
         buffers: Box<dyn Buffers>,
         now: Time,
     ) -> Result<(), Error> {
         let c = self.tcp.conns.get_mut(&id).ok_or(Error::NotFound)?;
         c.buffers = buffers;
+        c.owner = owner;
         self.tcp_ready(id, now);
         Ok(())
     }
@@ -308,6 +326,24 @@ impl Stack {
     /// Ends a connection at once with a reset.
     pub fn tcp_abort(&mut self, id: TcpId, now: Time) {
         self.tcp_with(id, now, |c, _, out| c.abort(out));
+    }
+
+    /// Ends every connection of `owner`'s at once, those its app has let go of too: they read their
+    /// data from the app's memory when they send it, whatever that is by then.
+    pub fn tcp_abort_owner(&mut self, owner: u64, now: Time) {
+        for id in self.tcp_owned(|c| c.owner == owner) {
+            self.tcp_abort(id, now);
+        }
+    }
+
+    /// How many connections of `owner`'s are still finishing after its app let go of them.
+    pub fn tcp_finishing(&self, owner: u64) -> usize {
+        let orphans = self.tcp.orphans.iter().filter_map(|(_, id)| self.tcp.conns.get(id));
+        orphans.filter(|c| c.owner == owner).count()
+    }
+
+    fn tcp_owned(&self, of: impl Fn(&Conn) -> bool) -> Vec<TcpId> {
+        self.tcp.conns.iter().filter(|(_, c)| of(c)).map(|(id, _)| *id).collect()
     }
 
     /// A connection's state.
@@ -369,7 +405,11 @@ impl Stack {
             self.tcp_send(&c, e, now);
         }
         if let Some((seq, ack, with_ack)) = out.reset {
-            self.tcp_reset_to(c.local, c.remote, c.only, seq, ack, with_ack, now);
+            // One that ends a connection of ours goes whatever a flood has used up.
+            let ends = c.state == State::Closed;
+            if ends || self.tcp.resets.take(now, 100, 100) {
+                self.tcp_reset_to(c.local, c.remote, c.only, seq, ack, with_ack, now);
+            }
         }
         let mut c = c;
         let unaccepted = self.tcp.origin.contains_key(&id);
@@ -465,7 +505,8 @@ impl Stack {
         self.recycle(data);
     }
 
-    /// Sends a reset from `local` to `remote`, at most a hundred a second.
+    /// Sends a reset from `local` to `remote`. (Those that answer strangers are limited to a hundred a
+    /// second, by the caller.)
     #[allow(clippy::too_many_arguments)]
     fn tcp_reset_to(
         &mut self,
@@ -477,9 +518,6 @@ impl Stack {
         with_ack: bool,
         now: Time,
     ) {
-        if !self.tcp.resets.take(now, 100, 100) {
-            return;
-        }
         let Ok(mut route) = self.route_from(local.0, remote.0, only) else { return };
         route.answering = true;
         let flags = tcp::flag::RST | if with_ack { tcp::flag::ACK } else { 0 };
@@ -540,7 +578,7 @@ impl Stack {
 
     /// Answers a segment for no connection with a reset.
     fn tcp_refuse(&mut self, key: Key, only: Option<CardId>, seg: &tcp::Segment<'_>, now: Time) {
-        if seg.has(tcp::flag::RST) {
+        if seg.has(tcp::flag::RST) || !self.tcp.resets.take(now, 100, 100) {
             return;
         }
         let (local, remote) = ((key.0, key.1), (key.2, key.3));

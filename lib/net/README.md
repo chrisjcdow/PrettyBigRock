@@ -41,7 +41,7 @@ don't follow, with the reason.
 | Out-of-order TCP data | 32 pieces a connection, in the app's own ring | `stack/tcp/conn.rs` |
 | DNS cache | 4096 names | `dns.rs` |
 | ICMP errors, echo replies, TCP resets; challenge ACKs | 10, 100 and 100 a second; 2 a second a connection | `stack/icmp.rs`, `stack/tcp/mod.rs` |
-| Prefixes, routers, DNS servers from routers | 16, 8 and 4 a card | `stack/slaac.rs` |
+| Prefixes, routers, DNS servers from routers | 16, 8 and 8 a card | `stack/slaac.rs` |
 | Path MTUs remembered | 256, ten minutes each | `stack/ip.rs` |
 | Frames waiting to be sent | 4096, 8 MiB | `stack/mod.rs` |
 

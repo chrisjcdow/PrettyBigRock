@@ -400,7 +400,7 @@ impl World {
                     Event::TcpIncoming(l) if l == self.listener => {
                         while let Some(id) = self.far.tcp_accept(l) {
                             let b = SharedBuffers::new(8192, 8192);
-                            let _ = self.far.tcp_attach(id, b.boxed(), self.now);
+                            let _ = self.far.tcp_attach(0, id, b.boxed(), self.now);
                             self.far_conns.push((id, b));
                         }
                     }

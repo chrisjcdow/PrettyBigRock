@@ -90,7 +90,7 @@ fn servfail_over_tcp_goes_on_to_the_next_server() {
                     Event::TcpIncoming(l) => {
                         let t = n.b.tcp_accept(l).unwrap();
                         let b = SharedBuffers::new(70_000, 4096);
-                        n.b.tcp_attach(t, b.boxed(), n.now).unwrap();
+                        n.b.tcp_attach(0, t, b.boxed(), n.now).unwrap();
                         conn = Some((t, b));
                     }
                     Event::TcpReadable(t) => {
@@ -177,7 +177,7 @@ fn a_stalled_tcp_answer_doesnt_spoil_the_next() {
                     Event::TcpIncoming(l) => {
                         let t = n.b.tcp_accept(l).unwrap();
                         let b = SharedBuffers::new(70_000, 4096);
-                        n.b.tcp_attach(t, b.boxed(), n.now).unwrap();
+                        n.b.tcp_attach(0, t, b.boxed(), n.now).unwrap();
                         conns.push((t, b));
                     }
                     Event::TcpReadable(t) => {

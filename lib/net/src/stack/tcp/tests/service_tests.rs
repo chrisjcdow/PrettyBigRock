@@ -255,7 +255,7 @@ fn hostile_rings_never_panic_the_stack() {
         bounded(&mut w, 20);
         let b = w.b.tcp_accept(l);
         if let Some(b) = b {
-            let _ = w.b.tcp_attach(b, h(), w.now);
+            let _ = w.b.tcp_attach(0, b, h(), w.now);
         }
         for step in 0..60 {
             w.a.tcp_ready(a, w.now);

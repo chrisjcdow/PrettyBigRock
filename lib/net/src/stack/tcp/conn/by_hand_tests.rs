@@ -68,6 +68,8 @@ fn open(o: tcp::Options, window: u16, recv: usize) -> (Conn, Fake) {
     let mut out = Out::default();
     c.input(&seg(IRS, ISS + 1, flag::SYN | flag::ACK, window, o, &[]), T0, &mut out);
     assert_eq!(c.state, State::Established);
+    assert!(out.emits.is_empty(), "not before whoever asked has heard");
+    assert_eq!(ready(&mut c, T0).len(), 1);
     (c, f)
 }
 
@@ -456,3 +458,5 @@ fn the_cost_of_an_ack_with_many_pieces() {
         std::eprintln!("{n} pieces: {:?} an ACK", start.elapsed() / 10);
     }
 }
+
+mod recovery_tests;

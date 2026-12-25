@@ -56,6 +56,14 @@ const MAX_SACKED: usize = 128;
 /// how long it may last in all: nobody is left to give up on it.
 const ORPHAN_STALL: Duration = Duration::secs(2 * 60);
 const ORPHAN_MOST: Duration = Duration::secs(60 * 60);
+/// How many segments must have come beyond a gap before it counts as a loss, at first (RFC 5681), and
+/// at most, on a path that is seen to deliver out of order (as RFC 4653 suggests).
+const DUP_THRESH: u32 = 3;
+const DUP_THRESH_MOST: u32 = 128;
+/// The least wait before probing for a lost end (RFC 8985, section 7.2), and what is added when one
+/// segment is on its way, whose acknowledgement the other end may be putting off.
+const TAIL_PROBE_LEAST: Duration = Duration::ms(10);
+const TAIL_PROBE_ONE: Duration = Duration::ms(200);
 /// How often, at most, a segment that isn't acceptable and carries nothing is answered: two ends
 /// that disagree about where they are would otherwise answer each other for ever.
 const UNWANTED_ACK: Duration = Duration::ms(500);
@@ -158,6 +166,8 @@ pub struct Conn {
     pub passive: bool,
     /// The app has let go: further data is answered with a reset.
     pub orphan: bool,
+    /// Whose it is.
+    pub owner: u64,
     /// Where the stack has it filed.
     pub filed: super::Filed,
     /// Counted among the stack's half-open connections (passive, handshake not finished).
@@ -221,8 +231,8 @@ pub struct Conn {
     /// For a connection let go of: when to give up on it, now and at the latest.
     give_up_at: Option<Time>,
     give_up_last: Time,
-    /// When data was last sent.
-    sent_at: Time,
+    /// When data was last sent, or acknowledged: since then the connection has been idle.
+    active_at: Time,
     /// The congestion window, not the app or the other end, held back the last sending.
     cwnd_limited: bool,
     /// When an unacceptable segment without data was last answered.
@@ -236,6 +246,32 @@ pub struct Conn {
     dupacks: u32,
     recovery: Option<Seq>,
     rexmit_next: Seq,
+    /// Everything they don't hold below here is lost, whatever they hold beyond it.
+    lost_to: Seq,
+    /// Segments beyond a gap that make it a loss.
+    dup_thresh: u32,
+    /// Our clock when the recovery's first segment was sent again, and the congestion window from
+    /// before: if what was "lost" turns out to have been only late, that is put back (RFC 4015).
+    recovery_ts: u32,
+    before: Option<Congestion>,
+    /// Pacing the recovery (RFC 6937): what was on its way when it began, and what has been
+    /// delivered and sent since.
+    prr_flight: u32,
+    prr_delivered: u32,
+    prr_out: u32,
+    /// The first gap, sent again, and how far we had sent then: if they come to hold data from
+    /// beyond that and not the gap, the second copy was lost too.
+    rexmit_mark: Option<(Seq, Seq)>,
+    /// After a timeout, how far we had sent: until that is acknowledged everything goes again in
+    /// order, and duplicate acknowledgements say nothing new (RFC 6582, section 4).
+    rto_recover: Option<Seq>,
+    /// When to probe for a lost end of what was sent, and the probe on its way: the end it covers,
+    /// and our clock when it was sent.
+    tail_at: Option<Time>,
+    tail_probe: Option<(Seq, u32)>,
+    /// The first gap when a recovery that had gone silent was last started over.
+    rescued: Option<Seq>,
+    fin_sent: bool,
     ack_now: bool,
     unacked_segments: u32,
     cc: Congestion,
@@ -256,6 +292,7 @@ impl Conn {
             passive: false,
             orphan: false,
             half_open: false,
+            owner: 0,
             filed: super::Filed::default(),
             iss,
             snd_una: iss,
@@ -296,7 +333,7 @@ impl Conn {
             probes: 0,
             give_up_at: None,
             give_up_last: now,
-            sent_at: now,
+            active_at: now,
             cwnd_limited: false,
             unwanted_at: None,
             delack_at: None,
@@ -307,6 +344,19 @@ impl Conn {
             dupacks: 0,
             recovery: None,
             rexmit_next: iss,
+            lost_to: iss,
+            dup_thresh: DUP_THRESH,
+            recovery_ts: 0,
+            before: None,
+            prr_flight: 0,
+            prr_delivered: 0,
+            prr_out: 0,
+            rexmit_mark: None,
+            rto_recover: None,
+            tail_at: None,
+            tail_probe: None,
+            rescued: None,
+            fin_sent: false,
             ack_now: false,
             unacked_segments: 0,
             cc: Congestion::new(path_mss.min(default_mss)),
@@ -519,7 +569,12 @@ impl Conn {
         let len = seg.seq_len();
         let acceptable = match (len, window) {
             (0, 0) => seq == self.rcv_nxt,
-            (0, _) => seq.within(self.rcv_nxt, self.rcv_nxt.add(window)),
+            // (Or just past it: an acknowledgement of theirs that says where their next byte goes
+            // may do so when the window is full.)
+            (0, _) => {
+                let edge = self.rcv_nxt.add(window);
+                seq.within(self.rcv_nxt, edge) || seq == edge
+            }
             (_, 0) => false,
             (_, _) => {
                 seq.within(self.rcv_nxt, self.rcv_nxt.add(window))
@@ -586,6 +641,9 @@ impl Conn {
         }
         // They are there.
         self.probes = 0;
+        if self.orphan && self.give_up_at.is_some() {
+            self.give_up_at = Some((now + ORPHAN_STALL).min(self.give_up_last));
+        }
         // Timestamps: remember theirs when this segment starts at or before what we last
         // acknowledged (RFC 7323, section 4.3).
         if let (true, Some((val, ecr))) = (self.ts_ok, seg.options.timestamps) {
@@ -600,15 +658,18 @@ impl Conn {
                 }
             }
         }
+        let held = self.held();
         let new_sack = self.take_sack(&seg.options);
-        self.process_ack(seg, ack, new_sack, now, out);
+        self.process_ack(seg, ack, new_sack, held, now, out);
         if self.state == State::Closed {
             return;
         }
         // 7. Data, and 8. FIN.
         let data_states =
             matches!(self.state, State::Established | State::FinWait1 | State::FinWait2);
-        if data_states && (!seg.payload.is_empty() || seg.has(flag::FIN)) {
+        // (Nothing is taken in, either, until whoever opened the connection has heard that it is
+        // open: it may be one of several tried at once with the same buffers.)
+        if data_states && !self.held && (!seg.payload.is_empty() || seg.has(flag::FIN)) {
             if self.orphan && !seg.payload.is_empty() {
                 // The app is gone and can never read it (RFC 9293, section 3.10.4).
                 out.reset = Some((self.snd_nxt, self.rcv_nxt.add(seg.payload.len() as u32), true));
@@ -726,44 +787,76 @@ impl Conn {
         new
     }
 
-    /// Below here, whatever they don't hold is lost: they hold three segments' worth beyond it
-    /// (RFC 6675's IsLost).
+    /// How much they say they hold beyond the first gap.
+    fn held(&self) -> u32 {
+        self.sacked.iter().map(|(s, e)| e.since(*s)).sum()
+    }
+
+    /// Below here, whatever they don't hold is lost: they hold enough beyond it (RFC 6675's
+    /// IsLost), or it was sent before something that has arrived since.
     fn lost_edge(&self) -> Seq {
         let mut above = 0;
+        let mut edge = self.snd_una;
         for (s, e) in self.sacked.iter().rev() {
             above += e.since(*s);
-            if above >= 3 * self.mss() {
-                return *s;
+            // (A little less than whole segments will do: the last may be short.)
+            if above > (self.dup_thresh - 1) * self.mss() {
+                edge = *s;
+                break;
             }
         }
-        self.snd_una
+        edge.max(self.lost_to)
     }
 
     /// How much is on its way, as far as can be told: RFC 6675's "pipe". What they hold has
     /// arrived, and what is lost isn't on its way unless it was sent again.
     fn pipe(&self) -> u32 {
-        let flight = self.snd_nxt.since(self.snd_una);
-        if self.sacked.is_empty() {
-            return flight;
-        }
-        let lost_edge = if self.recovery.is_some() { self.lost_edge() } else { self.snd_una };
-        let mut held = 0;
-        let mut lost = 0;
+        let edge = if self.recovery.is_some() { self.lost_edge() } else { self.snd_una };
+        let mut gone = 0;
         let mut at = self.snd_una;
-        for (s, e) in &self.sacked {
-            let e = if e.gt(self.snd_nxt) { self.snd_nxt } else { *e };
-            if !s.lt(e) {
-                break;
+        // Each gap in what they hold, the last being from there to the end of what was sent.
+        let end = (self.snd_nxt, self.snd_nxt);
+        for (s, e) in self.sacked.iter().copied().chain([end]) {
+            let (s, e) = (s.min(self.snd_nxt), e.min(self.snd_nxt));
+            let (from, to) = (at.max(self.rexmit_next), s.min(edge));
+            if from.lt(to) {
+                gone += to.since(from);
             }
-            // The hole from `at` to `s`: lost, if below the edge and not sent again.
-            let from = at.max(self.rexmit_next);
-            if s.le(lost_edge) && from.lt(*s) {
-                lost += s.since(from);
-            }
-            held += e.since(*s);
+            gone += e.since(s);
             at = e;
         }
-        flight.saturating_sub(held + lost)
+        self.snd_nxt.since(self.snd_una).saturating_sub(gone)
+    }
+
+    /// A loss is known: recovery begins (RFC 6675, section 5; RFC 6582 without SACK).
+    fn enter_recovery(&mut self, now: Time, out: &mut Out) {
+        let flight = self.snd_nxt.since(self.snd_una);
+        self.recovery = Some(self.snd_max);
+        self.before = Some(self.cc.clone());
+        self.recovery_ts = self.ts_now(now);
+        self.cc.on_loss(u64::from(flight));
+        (self.prr_flight, self.prr_delivered, self.prr_out) = (flight.max(1), 0, 0);
+        self.rexmit_next = self.snd_una;
+        self.tail_at = None;
+        // The first goes at once, whatever is on its way.
+        self.retransmit_hole(true, now, out);
+    }
+
+    /// How much may be on its way during a recovery, `delivered` having just arrived. Sending is
+    /// paced by what arrives (RFC 6937's proportional rate reduction): when much is lost at once
+    /// there is suddenly room for a whole window, and filling it in one burst would only overflow
+    /// the same queue again.
+    fn pace_recovery(&mut self, delivered: u32) {
+        self.prr_delivered = self.prr_delivered.saturating_add(delivered);
+        let (pipe, most) = (u64::from(self.pipe()), self.cc.ssthresh);
+        let (arrived, sent) = (u64::from(self.prr_delivered), u64::from(self.prr_out));
+        let more = if pipe > most {
+            (arrived * most).div_ceil(u64::from(self.prr_flight)).saturating_sub(sent)
+        } else {
+            let grow = arrived.saturating_sub(sent).max(u64::from(delivered));
+            (most - pipe).min(grow + u64::from(self.mss()))
+        };
+        self.cc.cwnd = pipe + more;
     }
 
     fn process_ack(
@@ -771,10 +864,15 @@ impl Conn {
         seg: &tcp::Segment<'_>,
         ack: Seq,
         new_sack: bool,
+        held: u32,
         now: Time,
         out: &mut Out,
     ) {
         let seq = Seq(seg.seq);
+        // Our clock as they last heard it, which tells the first copy of a segment from the second.
+        let echo = seg.options.timestamps.filter(|t| self.ts_ok && t.1 != 0).map(|t| t.1);
+        let after = |t: u32| echo.is_none_or(|e| e.wrapping_sub(t) as i32 >= 0);
+        let mut delivered = ack.0.wrapping_sub(self.snd_una.0) as i32;
         let wnd = u32::from(seg.window) << self.snd_wscale;
         let flight = self.snd_nxt.since(self.snd_una);
         if ack.gt(self.snd_una) {
@@ -794,6 +892,7 @@ impl Conn {
             }
             self.syn_acked = true;
             self.snd_una = ack;
+            self.active_at = now;
             if self.orphan {
                 self.give_up_at = Some((now + ORPHAN_STALL).min(self.give_up_last));
             }
@@ -819,6 +918,21 @@ impl Conn {
             self.tries = 0;
             // (Asked for again if there is still something to send, and nowhere to send it.)
             self.persist_at = None;
+            self.lost_to = self.lost_to.max(ack);
+            if self.rto_recover.is_some_and(|r| ack.ge(r)) {
+                self.rto_recover = None;
+            }
+            // What was taken for lost came after all, the first copy of it: it was only overtaken.
+            // Back to how things were, and next time wait for more before calling it a loss.
+            let only_late = echo.is_some() && !after(self.recovery_ts);
+            if let (Some(before), true) = (self.before.take(), only_late && self.recovery.is_some())
+            {
+                self.cc = before;
+                self.recovery = None;
+                self.dupacks = 0;
+                let overtaken = held / self.mss() + 1;
+                self.dup_thresh = self.dup_thresh.max(overtaken).min(DUP_THRESH_MOST);
+            }
             // Recovery (RFC 6582, with SACK telling which holes to fill).
             match self.recovery {
                 Some(recover) if ack.ge(recover) => {
@@ -826,10 +940,17 @@ impl Conn {
                     self.dupacks = 0;
                     self.cc.cwnd = self.cc.ssthresh.max(u64::from(self.mss()));
                 }
+                Some(recover) if self.sack_ok => {
+                    // What was sent again has arrived, so all that was sent before it has too, or
+                    // never will.
+                    self.lost_to = recover;
+                }
                 Some(_) => {
-                    // A partial acknowledgement: the next hole is lost too.
+                    // A partial acknowledgement: the next segment is lost too. What was let out for
+                    // each duplicate is taken back by as much as arrived (RFC 6582, 3.2, step 3).
+                    let (extra, arrived) = (self.dupacks.saturating_sub(3), acked / self.mss());
+                    self.dupacks = 3 + extra.saturating_sub(arrived) + u32::from(arrived > 0);
                     self.retransmit_hole(true, now, out);
-                    self.fill_holes(now, out);
                 }
                 None => {
                     self.dupacks = 0;
@@ -844,6 +965,18 @@ impl Conn {
                 }
             }
             self.rto_at = (self.snd_una != self.snd_max).then(|| now + self.rtt.rto());
+            self.tail_at = None;
+            if let Some((end, sent)) = self.tail_probe
+                && ack.ge(end)
+            {
+                self.tail_probe = None;
+                if echo.is_some() && after(sent) {
+                    // It was the probe that arrived, and not what it was a copy of: a loss like any
+                    // other, though already repaired (RFC 8985, section 7.4.2).
+                    self.cc.on_loss(u64::from(flight));
+                }
+            }
+            self.arm_tail_probe(now);
             // Our FIN acknowledged.
             if fin_acked {
                 match self.state {
@@ -874,19 +1007,22 @@ impl Conn {
             // With SACK, one is an acknowledgement that names something new they hold, whatever
             // else it says (RFC 6675, section 2): their window moves as their app reads.
             self.dupacks += 1;
-            if self.dupacks == 3 && self.recovery.is_none() {
-                self.recovery = Some(self.snd_max);
-                self.cc.on_loss(u64::from(flight));
-                self.rexmit_next = self.snd_una;
-                self.retransmit_hole(true, now, out);
-                self.fill_holes(now, out);
-            } else if self.recovery.is_some() && self.dupacks > 3 {
-                if self.sack_ok {
-                    self.fill_holes(now, out);
-                } else {
-                    self.retransmit_hole(true, now, out);
+            if self.sack_ok {
+                if self.dupacks >= self.dup_thresh
+                    && self.recovery.is_none()
+                    && self.rto_recover.is_none()
+                {
+                    self.enter_recovery(now, out);
                 }
+            } else if self.recovery.is_some() {
+                self.retransmit_hole(true, now, out);
+            } else if self.dupacks == DUP_THRESH && self.rto_recover.is_none() {
+                self.enter_recovery(now, out);
             }
+        }
+        if self.sack_ok {
+            delivered += self.held() as i32 - held as i32;
+            self.sack_recovery(delivered.max(0) as u32, now, out);
         }
         // The window they offer (RFC 9293, section 3.10.7.4, using SND.WL1 and SND.WL2 so that
         // an old segment can't reopen it).
@@ -901,13 +1037,133 @@ impl Conn {
         }
     }
 
-    /// With SACK, resends what is lost for as long as the congestion window has room (RFC 6675,
-    /// section 5, step C).
-    fn fill_holes(&mut self, now: Time, out: &mut Out) {
-        while self.sack_ok && u64::from(self.pipe() + self.mss()) <= self.cc.cwnd {
+    /// What an acknowledgement means for recovery, when they say what they hold (SACK): `delivered`
+    /// bytes have just arrived.
+    fn sack_recovery(&mut self, delivered: u32, now: Time, out: &mut Out) {
+        // The probe for a lost end arrived, and something sent long before it hasn't: that is lost.
+        if let Some((end, _)) = self.tail_probe
+            && self.sacked.iter().any(|(_, e)| e.ge(end))
+        {
+            self.tail_probe = None;
+            self.lost_to = self.lost_to.max(end);
+        }
+        // One acknowledgement that shows enough beyond a gap is as good as three (RFC 6675, section
+        // 5, step 2): many receivers send one for a whole train. So is what they already held when
+        // the last recovery ended.
+        let lost = self.snd_una.lt(self.lost_edge());
+        if self.recovery.is_none() {
+            if lost && self.rto_recover.is_none() {
+                self.enter_recovery(now, out);
+            }
+            return;
+        }
+        // The copy of the first gap was lost too, if they hold enough sent after it.
+        if let Some((gap, high)) = self.rexmit_mark {
+            let beyond = self.sacked.iter().filter(|(_, e)| e.gt(high));
+            let beyond: u32 = beyond.map(|(s, e)| e.since(s.max(high))).sum();
+            if gap == self.snd_una && beyond > (self.dup_thresh - 1) * self.mss() {
+                self.start_over(now, out);
+            }
+        }
+        self.pace_recovery(delivered);
+        // Resend what is lost for as long as there is room (section 5, step C); new data follows.
+        while u64::from(self.pipe() + self.mss()) <= self.cc.cwnd {
             if !self.retransmit_hole(false, now, out) {
                 break;
             }
+        }
+        self.arm_tail_probe(now);
+    }
+
+    /// In a recovery, what was sent again was lost too: it all goes once more. That is a second sign
+    /// of congestion, and the window is cut a second time (RFC 5681, section 4.3).
+    fn start_over(&mut self, now: Time, out: &mut Out) {
+        let flight = self.prr_flight.min(self.snd_nxt.since(self.snd_una));
+        // (From what the recovery was coming down to, not from the window that paces it.)
+        self.cc.cwnd = self.cc.ssthresh;
+        self.cc.on_loss(u64::from(flight));
+        (self.prr_flight, self.prr_delivered, self.prr_out) = (flight.max(1), 0, 0);
+        self.before = None;
+        self.rexmit_next = self.snd_una;
+        self.retransmit_hole(true, now, out);
+    }
+
+    /// Sets the time to probe for a lost end (RFC 8985, section 7.2). The last segments sent have
+    /// nothing after them to show that they are missing, and the retransmission timer waits a
+    /// second at least, for want of knowing better.
+    fn arm_tail_probe(&mut self, now: Time) {
+        let flight = self.snd_max.since(self.snd_una);
+        // (During a recovery too, once for each first gap: when nothing comes any more, what was sent
+        // again was lost with the rest.)
+        let quiet = self.rto_recover.is_none()
+            && match self.recovery {
+                Some(_) => self.rescued != Some(self.snd_una),
+                None => self.tail_probe.is_none(),
+            };
+        let (Some(srtt), Some(rto), true) = (self.rtt.srtt(), self.rto_at, self.sack_ok && quiet)
+        else {
+            return;
+        };
+        if flight == 0 || self.snd_wnd == 0 {
+            return;
+        }
+        let one = if flight <= self.mss() { TAIL_PROBE_ONE } else { Duration::ZERO };
+        let at = now + Duration(2 * srtt.0).max(TAIL_PROBE_LEAST) + one;
+        self.tail_at = (at < rto).then_some(at);
+    }
+
+    /// Probes for a lost end: with a segment that hasn't gone yet, or the last one again. Whatever
+    /// they answer says what is missing.
+    fn probe_tail(&mut self, now: Time, out: &mut Out) {
+        if self.recovery.is_some() {
+            self.rescued = Some(self.snd_una);
+            // Two round trips of silence: all that they don't hold is lost, what was sent since the
+            // recovery began too.
+            self.lost_to = self.snd_max;
+            self.recovery = Some(self.snd_max);
+            self.start_over(now, out);
+            return;
+        }
+        let room = self.segment_room(now);
+        let data_end = self.data_end();
+        let edge = self.snd_una.add(self.snd_wnd);
+        let new =
+            self.snd_nxt == self.snd_max && self.snd_nxt.lt(data_end) && self.snd_nxt.lt(edge);
+        let (seq, len) = if new {
+            (self.snd_nxt, data_end.min(edge).since(self.snd_nxt).min(room))
+        } else {
+            let end = self.snd_max.min(data_end);
+            if !self.snd_una.lt(end) {
+                return; // only our FIN is left, which the timer sends again
+            }
+            let len = end.since(self.snd_una).min(room);
+            (end.sub(len), len)
+        };
+        self.push_data(seq, len, now, out);
+        if new {
+            self.snd_nxt = seq.add(len);
+            self.snd_max = self.snd_nxt;
+        }
+        self.tail_probe = Some((seq.add(len), self.ts_now(now)));
+        self.rtt_sample = None;
+        self.rto_at = Some(now + self.rtt.rto());
+    }
+
+    /// Queues a segment of the app's data.
+    fn push_data(&mut self, seq: Seq, len: u32, now: Time, out: &mut Out) {
+        let e = Emit {
+            seq,
+            ack: self.rcv_nxt,
+            flags: flag::ACK,
+            window: 0,
+            options: tcp::Options::default(),
+            data_at: seq.since(self.snd_una) as usize,
+            len: len as usize,
+        };
+        self.push_emit(e, now, out);
+        self.active_at = now;
+        if self.recovery.is_some() {
+            self.prr_out = self.prr_out.saturating_add(len);
         }
     }
 
@@ -955,6 +1211,11 @@ impl Conn {
             .filter(|s| s.gt(at))
             .fold(self.snd_max, |a, b| if b.lt(a) { b } else { a });
         let data_end = self.data_end();
+        if at == data_end && self.fin_sent && !self.fin_acked {
+            self.push_fin(now, out);
+            self.rexmit_next = data_end.add(1);
+            return true;
+        }
         if !at.lt(data_end) {
             return false;
         }
@@ -962,16 +1223,10 @@ impl Conn {
         if len == 0 {
             return false;
         }
-        let emit = Emit {
-            seq: at,
-            ack: self.rcv_nxt,
-            flags: flag::ACK,
-            window: 0,
-            options: tcp::Options::default(),
-            data_at: at.since(self.snd_una) as usize,
-            len,
-        };
-        self.push_emit(emit, now, out);
+        if at == self.snd_una {
+            self.rexmit_mark = Some((at, self.snd_max));
+        }
+        self.push_data(at, len as u32, now, out);
         self.rexmit_next = at.add(len as u32);
         // A resent segment can't be timed.
         self.rtt_sample = None;
@@ -1091,7 +1346,7 @@ impl Conn {
         let written = self.written_end();
         match self.end {
             _ if self.fin_acked => true,
-            Some(end) => written.ge(end),
+            Some(end) => written.ge(end) && end.add(u32::from(self.fin_sent)).ge(self.snd_max),
             None => written.ge(self.snd_max) || !self.syn_acked,
         }
     }
@@ -1155,6 +1410,10 @@ impl Conn {
 
     /// Sends what may be sent now: new data within the windows, our FIN, and any ACK owed.
     pub fn output(&mut self, now: Time, out: &mut Out) {
+        // (Not even the acknowledgement that finishes the handshake: that promises a window.)
+        if self.held && self.state != State::SynSent {
+            return;
+        }
         let sending = matches!(
             self.state,
             State::Established
@@ -1163,7 +1422,7 @@ impl Conn {
                 | State::Closing
                 | State::LastAck
         );
-        if sending && !self.held {
+        if sending {
             if !self.ring_holds_what_it_owes() {
                 out.reset = Some((self.snd_nxt, self.rcv_nxt, true));
                 self.close(Some(Error::Reset), out);
@@ -1186,13 +1445,21 @@ impl Conn {
     }
 
     fn send_data(&mut self, now: Time, out: &mut Out) {
-        if self.snd_nxt == self.snd_una && now - self.sent_at > self.rtt.rto() {
+        if self.snd_nxt == self.snd_una && now - self.active_at > self.rtt.rto() {
             self.cc.on_idle();
         }
         self.cwnd_limited = false;
         loop {
             let mss = self.segment_room(now);
             let data_end = self.data_end();
+            // Going through it again after a timeout: not what they say they hold.
+            if self.snd_nxt.lt(self.snd_max)
+                && let Some((_, e)) =
+                    self.sacked.iter().find(|(s, e)| self.snd_nxt.within(*s, *e)).copied()
+            {
+                self.snd_nxt = e;
+            }
+            let gap_end = self.sacked.iter().map(|r| r.0).find(|s| s.gt(self.snd_nxt));
             let unsent = if self.snd_nxt.lt(data_end) { data_end.since(self.snd_nxt) } else { 0 };
             // In recovery without SACK, each duplicate ACK lets one more segment out (RFC 5681's
             // inflation). With it, `pipe` knows what has arrived.
@@ -1209,7 +1476,8 @@ impl Conn {
             if unsent == 0 {
                 break;
             }
-            let len = unsent.min(mss).min(theirs).min(ours);
+            let to_gap = gap_end.map_or(u32::MAX, |s| s.since(self.snd_nxt));
+            let len = unsent.min(mss).min(theirs).min(ours).min(to_gap);
             self.cwnd_limited = ours < unsent.min(mss).min(theirs);
             if len == 0 {
                 // A closed window with data waiting: probe it now and then (RFC 9293, 3.8.6.1).
@@ -1222,7 +1490,7 @@ impl Conn {
             // Nagle (RFC 9293, section 3.7.4) and the sender's silly window avoidance: send a
             // short segment only when it is all there is and nothing is unacknowledged, or it
             // is at least half the largest window they have offered.
-            let full = len == mss;
+            let full = len == mss || len == to_gap;
             let last = len == unsent && self.snd_nxt == self.snd_una;
             let big = len >= self.max_snd_wnd / 2 && self.max_snd_wnd > 0;
             if !(full || last || big || self.override_now) {
@@ -1251,18 +1519,25 @@ impl Conn {
             let resend = self.snd_nxt.lt(self.snd_max);
             self.snd_nxt = self.snd_nxt.add(len);
             self.snd_max = self.snd_max.max(self.snd_nxt);
-            self.sent_at = now;
+            self.active_at = now;
+            if self.recovery.is_some() {
+                self.prr_out = self.prr_out.saturating_add(len);
+            }
             if !resend && self.rtt_sample.is_none() {
                 self.rtt_sample = Some((self.snd_nxt, now));
             }
             if self.rto_at.is_none() {
                 self.rto_at = Some(now + self.rtt.rto());
             }
+            self.arm_tail_probe(now);
         }
-        // Our FIN, once everything before it is sent.
+        // Our FIN, once everything before it is sent. (Once refused by a shut window, it waits for
+        // room like any data: a receiver may take nothing but acknowledgements then.)
         let data_end = self.data_end();
+        let refused = self.fin_sent && self.snd_wnd == 0 && self.snd_nxt.lt(self.snd_max);
         if self.fin_queued
             && !self.fin_acked
+            && !refused
             && self.snd_nxt == data_end
             && matches!(
                 self.state,
@@ -1273,16 +1548,7 @@ impl Conn {
                     | State::LastAck
             )
         {
-            let e = Emit {
-                seq: data_end,
-                ack: self.rcv_nxt,
-                flags: flag::FIN | flag::ACK,
-                window: 0,
-                options: tcp::Options::default(),
-                data_at: 0,
-                len: 0,
-            };
-            self.push_emit(e, now, out);
+            self.push_fin(now, out);
             self.snd_nxt = data_end.add(1);
             self.snd_max = self.snd_max.max(self.snd_nxt);
             match self.state {
@@ -1296,6 +1562,21 @@ impl Conn {
         }
     }
 
+    fn push_fin(&mut self, now: Time, out: &mut Out) {
+        let e = Emit {
+            seq: self.data_end(),
+            ack: self.rcv_nxt,
+            flags: flag::FIN | flag::ACK,
+            window: 0,
+            options: tcp::Options::default(),
+            data_at: 0,
+            len: 0,
+        };
+        self.push_emit(e, now, out);
+        self.fin_sent = true;
+        self.active_at = now;
+    }
+
     // ---- what the app asks
 
     /// The app wrote, or read: send what may go, and open the window if it grew enough.
@@ -1305,7 +1586,8 @@ impl Conn {
         if matches!(self.state, State::SynSent | State::SynReceived | State::Closed) {
             return;
         }
-        self.held = false;
+        // (The handshake's last acknowledgement has waited for this.)
+        self.ack_now |= core::mem::take(&mut self.held);
         let current =
             if self.rcv_adv.gt(self.rcv_nxt) { self.rcv_adv.since(self.rcv_nxt) } else { 0 };
         let room = self.buffers.recv_room().min(0xffff << self.rcv_wscale) as u32;
@@ -1325,7 +1607,7 @@ impl Conn {
             State::SynSent => self.close(None, out),
             State::SynReceived | State::Established | State::CloseWait => {
                 self.fin_queued = true;
-                self.held = false;
+                self.ack_now |= core::mem::take(&mut self.held);
                 self.end = Some(self.written_end());
                 self.output(now, out);
             }
@@ -1380,6 +1662,7 @@ impl Conn {
         self.linger_at = None;
         self.override_at = None;
         self.give_up_at = None;
+        self.tail_at = None;
         out.news.push(News::Closed(error));
     }
 
@@ -1404,6 +1687,7 @@ impl Conn {
             self.linger_at,
             self.override_at,
             self.give_up_at,
+            self.tail_at,
         ];
         timers.into_iter().flatten().min()
     }
@@ -1452,6 +1736,10 @@ impl Conn {
             };
             self.push_emit(e, now, out);
         }
+        if self.tail_at.is_some_and(|t| t <= now) {
+            self.tail_at = None;
+            self.probe_tail(now, out);
+        }
         if self.rto_at.is_some_and(|t| t <= now) {
             self.retransmit_timeout(now, out);
         }
@@ -1459,9 +1747,14 @@ impl Conn {
 
     fn retransmit_timeout(&mut self, now: Time, out: &mut Out) {
         self.rto_at = None;
-        let sent_data = self.syn_acked && self.snd_una.lt(self.data_end());
-        if self.snd_wnd == 0 && sent_data {
-            // They shut the window with data on its way, and it was dropped. It can't be sent
+        self.tail_at = None;
+        self.tail_probe = None;
+        self.rescued = None;
+        self.rexmit_mark = None;
+        self.before = None;
+        self.lost_to = self.snd_una;
+        if self.snd_wnd == 0 && self.syn_acked && self.snd_una.lt(self.snd_max) {
+            // They shut the window with data (or our FIN) on its way, and it was dropped. It can't be sent
             // again until there is room, so ask for that instead: this is no try that failed.
             self.sacked.clear();
             self.recovery = None;
@@ -1506,6 +1799,7 @@ impl Conn {
                 self.cc.on_timeout(u64::from(flight));
                 self.sacked.clear();
                 self.recovery = None;
+                self.rto_recover = Some(self.snd_max);
                 self.dupacks = 0;
                 // Going back to the oldest unacknowledged byte resends a FIN already sent too,
                 // since `send_data` sends it whenever everything before it has gone.

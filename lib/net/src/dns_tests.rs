@@ -266,7 +266,7 @@ impl Net {
             Event::TcpIncoming(l) => {
                 let id = self.b.tcp_accept(*l).unwrap();
                 let buf = SharedBuffers::new(70_000, 4096);
-                self.b.tcp_attach(id, buf.boxed(), self.now).unwrap();
+                self.b.tcp_attach(0, id, buf.boxed(), self.now).unwrap();
                 self.tcp_server.push((id, buf));
             }
             Event::TcpReadable(id) => {

@@ -196,11 +196,13 @@ fn a_connection_outlives_its_temporary_address_being_replaced() {
     let buf = SharedBuffers::new(4096, 4096);
     let id = w.a.tcp_connect(G_B.into(), 80, None, buf.boxed(), w.now).unwrap();
     w.settle();
+    w.a.tcp_ready(id, w.now);
+    w.settle();
     assert_eq!(w.a.tcp_state(id), Some(TcpState::Established));
     assert_eq!(w.a.tcp_endpoints(id).unwrap().0.0, IpAddr::V6(G_TEMP));
     let t = w.b.tcp_accept(l).unwrap();
     let theirs = SharedBuffers::new(4096, 4096);
-    w.b.tcp_attach(t, theirs.boxed(), w.now).unwrap();
+    w.b.tcp_attach(0, t, theirs.boxed(), w.now).unwrap();
     w.settle();
     // A day on: the next temporary address is made and the old one deprecated (still ours).
     w.a.add_ipv6(w.ca, global(G_TEMP, true, AddressState::Deprecated));
