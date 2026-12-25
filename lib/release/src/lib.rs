@@ -30,7 +30,7 @@ extern crate alloc;
 mod keys;
 mod manifest;
 mod signatures;
-mod text;
+pub mod text;
 
 pub use keys::{Key, KeyList, SigningKeys, Trust};
 pub use manifest::{FileEntry, Manifest};

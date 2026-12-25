@@ -24,6 +24,7 @@ pbr-draw = { path = "../lib/draw" }
 pbr-fs = { path = "../lib/fs" }
 pbr-manifest = { path = "../lib/manifest" }
 pbr-microcode = { path = "../lib/microcode" }
+pbr-release = { path = "../lib/release" }
 pbr-rockfs = { path = "../lib/rockfs" }
 pbr-tz = { path = "../lib/tz" }
 

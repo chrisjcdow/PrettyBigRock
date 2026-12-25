@@ -12,6 +12,8 @@
 //! cargo xtask test                            unit tests that run on this computer
 //! cargo xtask ci                              all of the above, as GitHub Actions runs it
 //! cargo xtask compare A B                     find where two builds differ (note 0042)
+//! cargo xtask keys ...                        make and check the release keys (note 0042)
+//! cargo xtask sign MANIFEST FILE LIST         sign a release manifest
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
 //! cargo xtask roots                           Mozilla's root store into lib/x509 (note 0039)
@@ -37,6 +39,7 @@ mod elf;
 mod firmware;
 mod fuzz;
 mod image;
+mod keys;
 mod microcode;
 mod pictures;
 mod qemu;
@@ -357,8 +360,12 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result {
     let root = repo_root()?;
     let (command, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("help", &[]));
-    if command == "compare" {
-        return repeat::compare(rest);
+    // (Those with arguments of their own.)
+    match command {
+        "compare" => return repeat::compare(rest),
+        "keys" => return keys::run(rest),
+        "sign" => return keys::sign(rest),
+        _ => {}
     }
     let opts = Options::parse(rest)?;
     match command {
@@ -459,6 +466,12 @@ PrettyBigRock build tool
                                          websites into lib/x509/src/roots.bin (note 0039)
   cargo xtask compare A B                say where two builds' files, or two folders of them,
                                          first differ (note 0042: builds must be repeatable)
+  cargo xtask keys new FILE LIST         make the keys that sign releases (note 0042, section 3):
+                                         FILE keeps the release keys, locked with a passphrase;
+                                         LIST is the public list; the root keys go on paper
+  cargo xtask keys check FILE LIST       check that the passphrase opens FILE
+  cargo xtask keys check-root LIST       check the root keys' words, typed from the paper
+  cargo xtask sign MANIFEST FILE LIST    sign a release manifest, into MANIFEST.sig
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into

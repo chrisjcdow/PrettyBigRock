@@ -15,6 +15,8 @@ use crate::{Error, MAX_TEXT};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use pbr_crypto::sha3::Shake256;
+use pbr_crypto::wipe::Secret;
 use pbr_crypto::{ed25519, slhdsa};
 
 const HEADER: [&str; 2] = ["pbr-keys", "1"];
@@ -152,6 +154,28 @@ pub struct SigningKeys {
 }
 
 impl SigningKeys {
+    /// The pair of keys for `trust` that come from `seed`, 32 random bytes. So a pair is kept by
+    /// keeping its seed, which is short enough to copy onto paper by hand. Each key gets bytes of
+    /// its own out of SHAKE256, a hash function that can't be run backwards: whoever learns
+    /// one key (by breaking its algorithm, say) learns nothing about the seed or the other.
+    pub fn from_seed(trust: Trust, seed: &[u8; 32]) -> SigningKeys {
+        // On the heap, and wiped when it goes.
+        let mut out = Secret::zeros(32 + 3 * 32);
+        let mut h = Shake256::new();
+        h.update(b"PrettyBigRock signing keys 1 ");
+        h.update(trust.name().as_bytes());
+        h.update(b" ");
+        h.update(seed);
+        h.squeeze(&mut out);
+        let part = |i: usize| -> &[u8; 32] {
+            out[32 * i..].first_chunk().expect("four times 32 bytes were made")
+        };
+        SigningKeys {
+            ed25519: ed25519::SecretKey::from_seed(part(0)),
+            slhdsa: slhdsa::SecretKey::from_seeds(part(1), part(2), part(3)),
+        }
+    }
+
     /// The public halves, trusted for `trust`.
     pub fn public(&self, trust: Trust) -> [Key; 2] {
         [

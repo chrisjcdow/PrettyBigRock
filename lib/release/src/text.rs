@@ -43,7 +43,7 @@ impl<'a> Lines<'a> {
     }
 
     /// How many lines have been read.
-    pub fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.number
     }
 

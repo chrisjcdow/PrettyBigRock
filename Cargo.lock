@@ -1030,6 +1030,7 @@ dependencies = [
  "pbr-manifest",
  "pbr-microcode",
  "pbr-partition",
+ "pbr-release",
  "pbr-rockfs",
  "pbr-testpng",
  "pbr-tz",

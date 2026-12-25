@@ -273,3 +273,21 @@ fn a_key_list_holds_every_kind_of_key_once() {
     let wrong = text.replacen(id, "0011223344556677", 1);
     assert_eq!(KeyList::parse(wrong.as_bytes()), Err(Error::Line(3)));
 }
+
+/// A pair of keys is kept as its seed, so what a seed gives may never change.
+#[test]
+fn keys_from_a_seed_stay_the_same() {
+    let id =
+        |trust| SigningKeys::from_seed(trust, &[7; 32]).public(trust).map(|k| KeyId::of(&k.public));
+    let hex = |k: KeyId| {
+        let mut out = String::new();
+        text::put_hex(&mut out, &k.0);
+        out
+    };
+    let all: Vec<String> =
+        [Trust::Release, Trust::Root].into_iter().flat_map(id).map(hex).collect();
+    assert_eq!(all, KNOWN);
+}
+/// (The Ed25519 ones checked against OpenSSL, from SHAKE256 as Python has it.)
+const KNOWN: [&str; 4] =
+    ["1b1474e69c3a12ea", "933e00699e245d1b", "80bb11e0b1ca7673", "8aad2b8b97755ff8"];

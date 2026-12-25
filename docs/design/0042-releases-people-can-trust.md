@@ -337,6 +337,25 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 25 December 2026 (M8 stage 9, being built): what the first pieces settled.
+  - **Builds are reproducible** (section 1): two release builds in different folders, with different
+    toolchain and Cargo folders, time zone, language and umask, came out the same in every file once
+    the data disk took its times from the commit and its ID from the version. CI's `reproduce` job
+    builds twice, the second time as another user, a day later.
+  - **`lib/release`** holds the manifest, signature files and key lists (sections 2 and 4). Each text
+    has exactly one spelling, and signatures are checked before a manifest or key list is read. Paths
+    that differ only in capitals are one file, as they are on FAT.
+  - **A pair of keys is kept as a seed** of 32 random bytes, from which both are made (SHAKE256). So
+    the root keys are 24 words on paper, written as BIP 39 writes 256 bits (its word list is in
+    `data/words`), in four lines of six, each with a seventh word that checks it, instead of 128
+    bytes.
+  - **The locked file** is a text of three lines: `pbr-locked-keys 1`; Argon2id's memory (1 GiB),
+    passes (3), lanes (4) and salt; and ChaCha20-Poly1305's nonce and the sealed seed, which covers
+    the lines above. The passphrase is chosen by the tool: seven words of the same list (77 bits).
+  - **The commands** are `cargo xtask keys new FILE LIST`, `keys check`, `keys check-root` and `cargo
+    xtask sign MANIFEST FILE LIST`. They refuse to run unless a person is at a terminal, so that no
+    secret passes through a pipe or a log (or a Claude session).
+
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: release keys kept as a passphrase-locked file in Chris's password manager
   or cloud drive instead of on a USB stick, at his request; a hardware security key left as an

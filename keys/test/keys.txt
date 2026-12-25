@@ -1,0 +1,6 @@
+pbr-keys 1
+version 1
+release ed25519 4823c736df068959 voe8TgM08nZ8Bb9WPVtIqXA8vqJr2ktYUma1fqhI8e4=
+release slh-dsa-shake-256s 2cc3e47bce3b8bbf 2/VsfoUcdEr80KasXKGALJjlTw1alhcsoj55AMBBE+PSbASrhGDdRsdf3rwzwMr3L+loVmbA2J7F+FCdTYmv5g==
+root ed25519 37f46c84ccd69b70 oxzKQqb50gAPqjrWEfrCjl7Gi3hz3zZoWSCKJn8pmck=
+root slh-dsa-shake-256s 202c56ed33a43084 7j04AubAwl9IOXjKZzKHQIl512towTTTUWFovIggo8BwAKd6y5FyAHJR+a1B6/nGKCAtW7HyX85hk1+fXXob1w==
