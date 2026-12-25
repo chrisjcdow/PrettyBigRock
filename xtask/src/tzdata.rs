@@ -22,7 +22,7 @@
 //! taken in time order), because the source's meaning at the joins between eras is defined by
 //! what `zic` does there. `lib/tz`'s tests compare the result with `zic`'s, for every zone.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -160,7 +160,7 @@ struct Era {
 /// Everything read from the source.
 #[derive(Default, Debug)]
 struct Database {
-    rules: HashMap<String, Vec<Rule>>,
+    rules: BTreeMap<String, Vec<Rule>>,
     zones: BTreeMap<String, Vec<Era>>,
     /// Link name -> target (which may itself be a link).
     links: BTreeMap<String, String>,
@@ -550,7 +550,7 @@ struct Compiled {
     posix: String,
 }
 
-fn work_out(name: &str, eras: &[Era], rules: &HashMap<String, Vec<Rule>>) -> Result<Compiled> {
+fn work_out(name: &str, eras: &[Era], rules: &BTreeMap<String, Vec<Rule>>) -> Result<Compiled> {
     let at = |era: &Era, msg: String| format!("{}: zone {name}: {msg}", era.place);
     // The years to go through: from the earliest rule to the end of the table.
     let mut first_year = i32::MAX;
@@ -800,7 +800,7 @@ fn work_out(name: &str, eras: &[Era], rules: &HashMap<String, Vec<Rule>>) -> Res
 /// combination, which the source doesn't have.)
 fn posix_string(
     eras: &[Era],
-    rules: &HashMap<String, Vec<Rule>>,
+    rules: &BTreeMap<String, Vec<Rule>>,
 ) -> std::result::Result<String, String> {
     let Some(era) = eras.last() else { return Ok(String::new()) };
     let Rules::Named(r) = &era.rules else { return Ok(String::new()) };
@@ -914,7 +914,7 @@ fn posix_rule(rule: &Rule, stdoff: i32, save_before: i32) -> std::result::Result
 /// The names and codes `zone1970.tab` gives each zone: its countries and comment.
 fn parse_zone_tab(
     text: &str,
-    countries: &HashSet<String>,
+    countries: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, (String, String)>> {
     let mut out = BTreeMap::new();
     for (n, line) in text.lines().enumerate() {
@@ -946,7 +946,7 @@ fn parse_zone_tab(
 fn check_sums(dir: &Path) -> Result {
     let sums = fs::read_to_string(dir.join("SHA512SUMS"))
         .map_err(|e| format!("{}: {e}", dir.join("SHA512SUMS").display()))?;
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     for (n, line) in sums.lines().enumerate() {
         let Some((hash, name)) = line.split_once("  ") else {
             return Err(format!("SHA512SUMS:{}: not `HASH  NAME`", n + 1));
@@ -991,7 +991,7 @@ pub fn compile(dir: &Path) -> Result<Table> {
         let text = fs::read_to_string(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
         parse_file(&mut db, file, &text)?;
     }
-    let countries: HashSet<String> = fs::read_to_string(dir.join("iso3166.tab"))
+    let countries: BTreeSet<String> = fs::read_to_string(dir.join("iso3166.tab"))
         .map_err(|e| format!("iso3166.tab: {e}"))?
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -1116,7 +1116,7 @@ fn write_table(
         return Err(format!("the release `{release}` doesn't fit in 8 ASCII bytes"));
     }
     // Zone numbers follow the sorted names; the index of all names is sorted the same way.
-    let zone_number: HashMap<&str, usize> =
+    let zone_number: BTreeMap<&str, usize> =
         zones.keys().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
     let mut all: Vec<(&str, usize)> =
         zones.keys().map(|n| (n.as_str(), zone_number[n.as_str()])).collect();
@@ -1125,7 +1125,7 @@ fn write_table(
     }
     all.sort();
     let mut pool = Vec::new();
-    let mut pool_at: HashMap<&str, usize> = HashMap::new();
+    let mut pool_at: BTreeMap<&str, usize> = BTreeMap::new();
     for (name, _) in &all {
         if name.is_empty()
             || name.len() > 40

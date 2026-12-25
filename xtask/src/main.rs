@@ -11,6 +11,7 @@
 //! cargo xtask check                           formatting and lints, everywhere
 //! cargo xtask test                            unit tests that run on this computer
 //! cargo xtask ci                              all of the above, as GitHub Actions runs it
+//! cargo xtask compare A B                     find where two builds differ (note 0042)
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
 //! cargo xtask roots                           Mozilla's root store into lib/x509 (note 0039)
@@ -39,6 +40,7 @@ mod image;
 mod microcode;
 mod pictures;
 mod qemu;
+mod repeat;
 mod roots;
 mod symbols;
 mod testdisks;
@@ -334,6 +336,9 @@ type Result<T = ()> = std::result::Result<T, String>;
 /// Cargo arguments, and environment variables, for building programs.
 type ProgramArgs = (Vec<String>, Vec<(&'static str, &'static str)>);
 
+/// The environment variable Cargo takes the flags of [`repeat::flags`] from.
+const RUSTFLAGS: &str = "CARGO_ENCODED_RUSTFLAGS";
+
 /// Extra `cargo` arguments, and environment variables, needed for one target.
 type CargoExtras = (Vec<&'static str>, Vec<(&'static str, &'static str)>);
 
@@ -351,6 +356,9 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result {
     let root = repo_root()?;
     let (command, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("help", &[]));
+    if command == "compare" {
+        return repeat::compare(rest);
+    }
     let opts = Options::parse(rest)?;
     match command {
         "build" => {
@@ -448,6 +456,8 @@ PrettyBigRock build tool
                                          lib/tz/src/zones.bin (note 0041), saying what changed
   cargo xtask roots                      check data/roots's SHA-256 and turn Mozilla's roots for
                                          websites into lib/x509/src/roots.bin (note 0039)
+  cargo xtask compare A B                say where two builds' files, or two folders of them,
+                                         first differ (note 0042: builds must be repeatable)
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into
@@ -643,7 +653,7 @@ fn build_artifact(
     } else {
         ""
     };
-    cmd.env("RUSTFLAGS", repeatable_flags(root, pe));
+    cmd.env(RUSTFLAGS, repeat::flags(root, &tc.sysroot, pe));
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
     let built = root.join("target").join(target).join(profile).join(bin);
@@ -690,8 +700,8 @@ fn build_program(
     if release {
         cmd.arg("--release");
     }
-    cmd.env("RUSTFLAGS", repeatable_flags(root, ""));
-    cmd.env("PBR_BUILT", source_time(root));
+    cmd.env(RUSTFLAGS, repeat::flags(root, &tc.sysroot, ""));
+    cmd.env("PBR_BUILT", repeat::source_time().to_string());
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
     let built = root.join("target/programs").join(arch.program_target).join(profile).join(bin);
@@ -909,31 +919,6 @@ fn cmdline_words() -> String {
     env::var("PBR_CMDLINE").unwrap_or_default()
 }
 
-/// Compiler flags that keep the folder the repository is in out of what's built, so the same
-/// source gives the same image wherever it's built.
-/// When the source was last changed: the last commit's time, in seconds since 1970, which a
-/// program may build in as "when I was made" without the build depending on the day it runs
-/// (note 0042's reproducible builds). `lib/tls` uses it to tell an unset clock from a
-/// certificate that isn't valid yet (note 0039, section 3). "0" outside a git checkout.
-fn source_time(root: &Path) -> String {
-    Command::new("git")
-        .current_dir(root)
-        .args(["log", "-1", "--format=%ct"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| String::from("0"))
-}
-
-fn repeatable_flags(root: &Path, extra: &str) -> String {
-    let home = env::var("CARGO_HOME")
-        .or_else(|_| env::var("HOME").map(|h| format!("{h}/.cargo")))
-        .unwrap_or_default();
-    format!("--remap-path-prefix={}=/pbr --remap-path-prefix={home}=/cargo {extra}", root.display())
-}
-
 /// The BIOS loader: its first stage (for the MBR, with where to find the rest filled in) and
 /// what goes in the BIOS boot partition (the rest of the loader, then the payload).
 fn bios_loader(
@@ -963,7 +948,10 @@ fn bios_loader(
         cmd.arg("--release");
     }
     cmd.args(&extra).envs(envs.iter().copied());
-    cmd.env("RUSTFLAGS", repeatable_flags(root, "-C code-model=small -C relocation-model=static"));
+    cmd.env(
+        RUSTFLAGS,
+        repeat::flags(root, &tc.sysroot, "-C code-model=small -C relocation-model=static"),
+    );
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
     let path = root.join("target/bios").join(BIOS_TARGET).join(profile).join("pbr-boot-bios");
@@ -1118,7 +1106,9 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
         for c in PROGRAM_CRATES {
             cmd.args(["--package", c]);
         }
-        cmd.args(&args).envs(envs.iter().copied()).env("RUSTFLAGS", repeatable_flags(root, ""));
+        cmd.args(&args)
+            .envs(envs.iter().copied())
+            .env(RUSTFLAGS, repeat::flags(root, &tc.sysroot, ""));
         status(cmd.args(["--", "-D", "warnings"]))?;
     }
     let (extra, envs) = tc.target_args(BIOS_TARGET)?;
@@ -1136,8 +1126,8 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
             .args(&extra)
             .envs(envs.iter().copied())
             .env(
-                "RUSTFLAGS",
-                repeatable_flags(root, "-C code-model=small -C relocation-model=static"),
+                RUSTFLAGS,
+                repeat::flags(root, &tc.sysroot, "-C code-model=small -C relocation-model=static"),
             )
             .args(["--", "-D", "warnings"]),
     )?;
@@ -1152,9 +1142,10 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
                     .args(&extra)
                     .envs(envs.iter().copied())
                     .env(
-                        "RUSTFLAGS",
-                        repeatable_flags(
+                        RUSTFLAGS,
+                        repeat::flags(
                             root,
+                            &tc.sysroot,
                             if target.ends_with("-uefi") {
                                 "-C debuginfo=0 -C link-arg=/Brepro -C link-arg=/DEBUG:NONE"
                             } else {
@@ -1168,6 +1159,7 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
     }
     check_licence_headers(root)?;
     check_vendored(root)?;
+    repeat::check_no_hash_maps(root)?;
     println!("check: all passed");
     Ok(())
 }

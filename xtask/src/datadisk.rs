@@ -15,12 +15,12 @@
 //! The system never sets a disk up without being asked (a blank disk on a real computer may be
 //! one someone cares about): this disk comes ready-made instead.
 
+use crate::repeat;
 use pbr_fs::{BlockDevice, DeviceError, Filesystem, Kind, NodeId};
 use pbr_manifest::Place;
 use pbr_manifest::users::{self, User};
 use pbr_rockfs::RockFs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECTOR: usize = 512;
 /// The whole disk.
@@ -61,24 +61,18 @@ impl BlockDevice for MemDisk {
     }
 }
 
+/// The time written on the volume and its files: the source's, not the clock's, so that the
+/// same source always makes the same disk (note 0042, section 1).
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    repeat::source_time()
 }
 
-/// A volume ID: it only has to tell volumes apart, so it comes from the time it was made.
-fn new_uuid() -> [u8; 16] {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let mut x = (nanos as u64) ^ (u64::from(std::process::id()) << 40);
-    let mut out = [0u8; 16];
-    for chunk in out.chunks_mut(8) {
-        // splitmix64: a few multiplications and shifts that spread the bits around.
-        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = x;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        chunk.copy_from_slice(&(z ^ (z >> 31)).to_le_bytes());
-    }
-    out
+/// A volume's ID, which only has to tell volumes apart. It comes from what makes this one
+/// itself, so that it is the same each time it is built; volumes of different releases differ,
+/// as their partitions do ([`crate::image::version_guid`]).
+fn volume_id(label: &str, bytes: u64) -> [u8; 16] {
+    let version = pbr_manifest::VERSION;
+    repeat::id_from(&[b"volume", version.as_bytes(), label.as_bytes(), &bytes.to_le_bytes()])
 }
 
 /// A file or folder to make: its path, and a file's contents (`None` for a folder).
@@ -127,7 +121,8 @@ pub fn volume(bytes: u64) -> Result<Vec<u8>, String> {
 /// boot tests' stick too (`xtask/src/testdisks.rs`).
 pub fn volume_with(bytes: u64, label: &str, files: &[Entry]) -> Result<Vec<u8>, String> {
     let mut disk = MemDisk(vec![0; bytes as usize]);
-    pbr_rockfs::format(&mut disk, label, new_uuid(), now()).map_err(|e| format!("{e:?}"))?;
+    pbr_rockfs::format(&mut disk, label, volume_id(label, bytes), now())
+        .map_err(|e| format!("{e:?}"))?;
     let mut fs = RockFs::mount(disk, now, false).map_err(|e| format!("mounting: {e:?}"))?;
     for (path, data) in files {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
@@ -161,7 +156,7 @@ fn mbr() -> [u8; SECTOR] {
     entry[5..8].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
     entry[8..12].copy_from_slice(&(START as u32).to_le_bytes());
     entry[12..16].copy_from_slice(&sectors.to_le_bytes());
-    mbr[440..444].copy_from_slice(&new_uuid()[..4]);
+    mbr[440..444].copy_from_slice(&volume_id(LABEL, SIZE)[..4]);
     mbr[510] = 0x55;
     mbr[511] = 0xAA;
     mbr

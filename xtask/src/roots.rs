@@ -24,7 +24,7 @@
 //! those, and must be compared with that file whenever `certdata.txt` is refreshed. The same
 //! source gives the same bytes, so a test checks the checked-in table is current.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -54,7 +54,7 @@ fn constraints(names: &[&str]) -> Vec<u8> {
 }
 
 /// One object's attributes: name → (type, value). Octal values are decoded to bytes.
-type Object = HashMap<String, (String, Vec<u8>)>;
+type Object = BTreeMap<String, (String, Vec<u8>)>;
 
 /// The objects in `certdata.txt`.
 fn objects(text: &str) -> Result<Vec<Object>> {
@@ -134,7 +134,7 @@ pub fn table(text: &str) -> Result<(Vec<u8>, usize)> {
     let objs = objects(text)?;
     let mut distrusted = 0;
     // Trust objects for websites, by (issuer, serial).
-    let mut trusted: HashMap<(Vec<u8>, Vec<u8>), bool> = HashMap::new();
+    let mut trusted: BTreeMap<(Vec<u8>, Vec<u8>), bool> = BTreeMap::new();
     for o in objs.iter().filter(|o| class(o) == b"CKO_NSS_TRUST") {
         // Mozilla distrusts a certificate by name only when it must be refused wherever it turns
         // up, which nothing here could do: it would have to be built first.
