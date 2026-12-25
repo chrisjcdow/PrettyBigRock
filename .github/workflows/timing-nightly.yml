@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Each night, the timing tests (docs/design/0039-cryptography-tls-http.md, section 6): whether
+# how long our cryptography takes depends on the secrets it is given, on each kind of processor.
+# The longer they measure, the smaller the difference they can see, so they are too slow for
+# every push. A failure opens an issue, unless one is already open.
+#
+# GitHub runs a scheduled workflow only from the copy on `main`, while the work is on the
+# milestone's branch. So this file is on both, the same on each, and a run started from `main`
+# tests the branch named in TESTED below. Change it, on both, when a new milestone starts.
+name: Timing nightly
+
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+env:
+  TESTED: ${{ github.ref_name == 'main' && 'm8' || github.ref }}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  timing:
+    name: ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TESTED }}
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      - name: Measure each function for two minutes
+        run: cargo xtask timing
+        env:
+          PBR_TIMING_SECONDS: "120"
+      - name: Open an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Timing tests failed on ${{ matrix.machine }}"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body "A function's time seems to depend on its secret: $RUN. The log says which; run it again with \`PBR_TIMING_ONLY\` on a quiet machine, and look at its machine code for a branch (note 0039, section 6)."
+          fi
