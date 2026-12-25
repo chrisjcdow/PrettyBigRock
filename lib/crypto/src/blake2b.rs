@@ -59,6 +59,14 @@ pub struct Blake2b {
     out_len: usize,
 }
 
+/// What is hashed may be a secret (Argon2id's password), so nothing is left.
+impl Drop for Blake2b {
+    fn drop(&mut self) {
+        crate::wipe::wipe(&mut self.buffer);
+        crate::wipe::wipe_u64(&mut self.h);
+    }
+}
+
 impl Blake2b {
     /// A fresh hash giving `out_len` bytes (1 to 64).
     pub fn new(out_len: usize) -> Blake2b {
@@ -69,10 +77,10 @@ impl Blake2b {
         Blake2b { h, buffer: [0; 128], buffered: 0, t: 0, out_len }
     }
 
-    /// The compression function F (section 3.2).
-    fn compress(&mut self, block: &[u8; 128], last: bool) {
+    /// The compression function F (section 3.2), on the buffer.
+    fn compress(&mut self, last: bool) {
         let mut m = [0u64; 16];
-        for (i, w) in block.chunks_exact(8).enumerate() {
+        for (i, w) in self.buffer.chunks_exact(8).enumerate() {
             let mut b = [0u8; 8];
             b.copy_from_slice(w);
             m[i] = u64::from_le_bytes(b);
@@ -98,6 +106,8 @@ impl Blake2b {
         for i in 0..8 {
             self.h[i] ^= v[i] ^ v[i + 8];
         }
+        crate::wipe::wipe_u64(&mut m);
+        crate::wipe::wipe_u64(&mut v);
     }
 
     /// Adds `data` to what is hashed.
@@ -107,8 +117,7 @@ impl Blake2b {
             // compressed with the "last" flag, so it is kept back until `finish`.
             if self.buffered == 128 {
                 self.t += 128;
-                let block = self.buffer;
-                self.compress(&block, false);
+                self.compress(false);
                 self.buffered = 0;
             }
             let take = (128 - self.buffered).min(data.len());
@@ -120,23 +129,26 @@ impl Blake2b {
 
     /// The hash: `out_len` bytes, written to the start of `out`.
     pub fn finish_into(mut self, out: &mut [u8]) {
+        self.finish_here(out);
+    }
+
+    /// [`Blake2b::finish_into`] without moving the hash (see `Sha256`'s).
+    fn finish_here(&mut self, out: &mut [u8]) {
         self.t += self.buffered as u128;
-        let mut block = [0u8; 128];
-        block[..self.buffered].copy_from_slice(&self.buffer[..self.buffered]);
-        self.compress(&block, true);
+        self.buffer[self.buffered..].fill(0);
+        self.compress(true);
         let mut bytes = [0u8; 64];
         for (i, w) in self.h.iter().enumerate() {
             bytes[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }
         out[..self.out_len].copy_from_slice(&bytes[..self.out_len]);
         crate::wipe::wipe(&mut bytes);
-        crate::wipe::wipe(&mut self.buffer);
     }
 
     /// The `out.len()`-byte hash (1 to 64) of `data`, in one step.
     pub fn digest(data: &[u8], out: &mut [u8]) {
         let mut h = Blake2b::new(out.len());
         h.update(data);
-        h.finish_into(out);
+        h.finish_here(out);
     }
 }

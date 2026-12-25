@@ -17,6 +17,7 @@
 //! takes the same time for every key.
 
 use crate::field25519::Fe;
+use crate::hide::hidden;
 use crate::wipe::{Secret, wipe};
 
 /// The u-coordinate of the base point (RFC 7748, section 4.1).
@@ -100,7 +101,7 @@ impl SecretKey {
     pub fn agree(&self, theirs: &[u8; 32]) -> Option<Secret> {
         let mut shared = Secret::zeros(32);
         ladder(&self.0, theirs, &mut shared);
-        let zero = shared.iter().fold(0u8, |a, b| a | b) == 0;
+        let zero = hidden(u64::from(shared.iter().fold(0u8, |a, b| a | b))) == 0;
         if zero { None } else { Some(shared) }
     }
 }

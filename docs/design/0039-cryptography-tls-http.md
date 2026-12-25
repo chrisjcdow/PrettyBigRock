@@ -272,6 +272,13 @@ server, written separately in Python, in the boot tests; and the fuzzers.
   port 80 today.
 - A least speed for a body, or a way to stop a `fetch`: a server that sends a byte every 29 s can
   hold one for as long as it likes (it uses no more memory for that).
+- Asking the processor to keep its own instructions constant-time: ARM64's `DIT` bit and Intel's
+  DOITM, both the kernel's to set, on processors new enough to have them (neither Roxy nor, as
+  far as we know, the Pi 5 is).
+- Following secrets through the machine code (see Changes, 25 December 2026) in CI, beside the
+  timing tests.
+- Checking a proved time against the dates of the certificate that proved it (RFC 8915 suggests
+  it), which would close section 7's last gap a little more.
 - Who outside the project could review `lib/crypto` before 2.0.
 
 ## Changes
@@ -324,6 +331,14 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would
     match, and it is the CAs that must not issue it.
+  - **Timing, in the machine code.** Every function that touches a secret was run in an emulator
+    that follows secrets through the shipped programs, on both processors, in debug and release
+    builds. It found nothing an attacker could use, only the P-256 comparison above. With the
+    value barrier turned off it found several leaks at once, so the barrier is needed. It also
+    showed that `cargo xtask timing` can miss one: an address chosen by a secret bit.
+    Two limits: fiat-crypto's own last subtractions have no barrier (harmless in every build
+    tried), and how long a TLS record's padding is can be seen in the time taken to find its end,
+    as in most TLS libraries.
   - GCM refuses messages over 64 GiB and AES-SIV more than 126 pieces of associated data, as their
     standards say.
 - 25 December 2026: the **record size limit** (section 4) is offered, and a server's kept to.
@@ -364,7 +379,7 @@ server, written separately in Python, in the boot tests; and the fuzzers.
   - **ARM64 still uses the software**: a program there can't ask the processor what it has
     (`ID_AA64ISAR0_EL1` is the kernel's to read), so the kernel must tell it first.
   - **The value barrier** (section 2) is `lib/crypto/src/hide.rs`. Every bit that chooses
-    between two secret values goes through it: the curves' selections and swaps, ML-KEM's
+    between two secret values goes through it (but inside fiat-crypto): the curves' selections and swaps, ML-KEM's
     reductions, message bits and rejection, Poly1305's last step, software GHASH, and comparing
     tags. It costs nothing that can be measured.
   - **Wycheproof's vectors** (about 6,800 cases across 13 algorithms) are in

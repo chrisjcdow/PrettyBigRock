@@ -6,6 +6,7 @@
 //! there searched for secrets worked out beforehand and kept on the heap. Meant for `--release`:
 //! a debug build leaves many more copies.
 
+use pbr_crypto::aes::{AesGcm, AesSiv};
 use pbr_crypto::sha2::Sha512;
 use pbr_crypto::{ecc::p256, ed25519, x25519};
 use std::hint::black_box;
@@ -138,6 +139,22 @@ fn x25519_agreement_leaves_nothing() {
         black_box(&*key.agree(black_box(&theirs)).unwrap());
     });
     assert!(found.is_empty(), "left on the stack by agree: {found:?}");
+}
+
+#[test]
+fn aes_leaves_no_key() {
+    let key: Vec<u8> = (100..132).collect();
+    let halves =
+        || vec![("the first half", key[..16].to_vec()), ("the second half", key[16..].to_vec())];
+    let gcm = left(&halves(), || {
+        let aes = Box::new(AesGcm::new(black_box(&key)).unwrap());
+        black_box(aes.seal(&[1; 12], b"", &mut [0; 16]));
+    });
+    let siv = left(&halves(), || {
+        let aes = Box::new(AesSiv::new(black_box(&key)).unwrap());
+        black_box(aes.seal(&[b"nonce"], &mut [0; 16]));
+    });
+    assert!(gcm.is_empty() && siv.is_empty(), "left by GCM: {gcm:?}, by SIV: {siv:?}");
 }
 
 /// The search itself works: a secret left on purpose is found, and one wiped isn't.

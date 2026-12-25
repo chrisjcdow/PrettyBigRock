@@ -314,6 +314,27 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
         black_box(aes.seal(&[b"header"], &mut data));
     }));
 
+    // Whether a private key is below the curve's order: n - 1, which is equal to n for 31 bytes,
+    // or a random key, which differs in the first.
+    all.push(subject(
+        "P-256, checking the private key's range",
+        |rng, random| {
+            let mut key = rng.bytes(32);
+            if !random {
+                key = vec![0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
+                key.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7]);
+                key.extend_from_slice(&[0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63]);
+                key.extend_from_slice(&[0x25, 0x50]);
+            }
+            key
+        },
+        |s| {
+            for _ in 0..16 {
+                black_box(ecc::p256::SecretKey::from_bytes(&first(black_box(s))));
+            }
+        },
+    ));
+
     // Key exchange on the curves, with one other side.
     let theirs = x25519::SecretKey::from_bytes(&rng.array()).public_key();
     all.push(subject("X25519, the private key", zeros_or_random::<32>, move |s| {

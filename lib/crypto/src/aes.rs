@@ -30,6 +30,7 @@ use crate::aes_arm as hardware;
 use crate::aes_x86 as hardware;
 use crate::hide::mask;
 use crate::wipe::wipe;
+use alloc::boxed::Box;
 
 /// What stands in for the instructions on a processor (or in a kernel) that can't use them.
 /// [`available`](hardware::available) answers `false`, so the rest is never called.
@@ -131,7 +132,9 @@ fn mix_columns(x: u128) -> u128 {
 /// An AES key expanded into its round keys (10 rounds for 128 bits, 14 for 256), wiped from
 /// memory when dropped.
 pub struct Aes {
-    round_keys: [u128; 15],
+    /// On the heap, and filled in there, so that moving an `Aes` leaves no copy (see
+    /// `wipe::Secret`).
+    round_keys: Box<[u128; 15]>,
     rounds: usize,
     /// Whether to use the processor's instructions: only ever `true` if it has them.
     fast: bool,
@@ -139,7 +142,7 @@ pub struct Aes {
 
 impl Drop for Aes {
     fn drop(&mut self) {
-        wipe_blocks(&mut self.round_keys);
+        wipe_blocks(&mut *self.round_keys);
     }
 }
 
@@ -189,7 +192,7 @@ impl Aes {
             }
             w[i] = w[i - nk] ^ t;
         }
-        let mut round_keys = [0u128; 15];
+        let mut round_keys = Box::new([0u128; 15]);
         for (r, k) in round_keys.iter_mut().enumerate().take(rounds + 1) {
             *k = (0..4).fold(0u128, |acc, j| acc | u128::from(w[4 * r + j]) << (32 * j));
         }
@@ -328,8 +331,8 @@ fn ghash(h: u128, fast: bool, aad: &[u8], ct: &[u8]) -> u128 {
 /// AES-GCM with a 12-byte nonce and a 16-byte tag, as TLS uses it.
 pub struct AesGcm {
     aes: Aes,
-    /// The hash key, E(K, 0).
-    h: u128,
+    /// The hash key, E(K, 0). On the heap, as the round keys are.
+    h: Box<u128>,
 }
 
 impl AesGcm {
@@ -344,7 +347,7 @@ impl AesGcm {
     }
 
     fn with(aes: Aes) -> AesGcm {
-        let h = u128::from_be_bytes(aes.encrypt_block(&[0; 16]));
+        let h = Box::new(u128::from_be_bytes(aes.encrypt_block(&[0; 16])));
         AesGcm { aes, h }
     }
 
@@ -357,7 +360,7 @@ impl AesGcm {
     }
 
     fn tag(&self, j0: &[u8; 16], aad: &[u8], ct: &[u8]) -> [u8; 16] {
-        let s = ghash(self.h, self.aes.fast, aad, ct);
+        let s = ghash(*self.h, self.aes.fast, aad, ct);
         (u128::from_be_bytes(self.aes.encrypt_block(j0)) ^ s).to_be_bytes()
     }
 
@@ -405,7 +408,7 @@ impl Drop for AesGcm {
     fn drop(&mut self) {
         // SAFETY: a valid, aligned, exclusive reference to one `u128`; the volatile write only
         // stops the compiler leaving it out (see `wipe`).
-        unsafe { core::ptr::write_volatile(&mut self.h, 0) };
+        unsafe { core::ptr::write_volatile(&mut *self.h, 0) };
     }
 }
 
