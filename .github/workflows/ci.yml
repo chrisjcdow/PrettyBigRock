@@ -42,13 +42,11 @@ jobs:
     # release is what its source makes.
     name: Builds are reproducible
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned Rust toolchain (rust-toolchain.toml), and a clock that can be wrong
-        run: |
-          rustup toolchain install && rustup show
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update && sudo apt-get install -y faketime
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
       - name: Two copies, and another user with a toolchain of their own
         run: |
           sudo git config --system --add safe.directory '*'
@@ -64,10 +62,15 @@ jobs:
         run: cd /tmp/a && cargo xtask build --release
       - name: Build it as someone else, elsewhere, tomorrow, with other settings
         run: |
+          # (The machine's own clock: it is ours alone, and is put right afterwards whatever happens.
+          # A library that fakes the time instead, `faketime`, hung the compiler.)
+          sudo systemctl stop systemd-timesyncd chrony 2>/dev/null || true
+          trap 'sudo date --set "-1 day"' EXIT
+          sudo date --set "+1 day"
           sudo -u someone-else env -i HOME=/home/someone-else \
             PATH=/home/someone-else/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
             TZ=Pacific/Auckland LANG=C LC_ALL=C \
-            bash -c 'umask 077 && cd /tmp/b/deeper/rock && faketime -f +1d cargo xtask build --release'
+            bash -c 'umask 077 && cd /tmp/b/deeper/rock && cargo xtask build --release'
           sudo chmod -R a+rX /tmp/b
       - name: Compare every file
         run: cargo xtask compare /tmp/a/build /tmp/b/deeper/rock/build
