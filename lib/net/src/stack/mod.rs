@@ -109,7 +109,9 @@ pub enum Event {
     /// A card's addresses changed (DHCP gave or took one, SLAAC made or dropped one): the
     /// service looks again at [`Stack::ipv4`], [`Stack::ipv6`] and [`Stack::lease`].
     AddressesChanged(CardId),
-    /// A connection we opened is open.
+    /// A connection we opened is open. Nothing its app has written is sent until
+    /// [`Stack::tcp_ready`] (or a shutdown) says to go on: whoever asked for it may have lost
+    /// the right to it meanwhile.
     TcpConnected(TcpId),
     /// A listener has a connection waiting: take it with [`Stack::tcp_accept`].
     TcpIncoming(ListenerId),

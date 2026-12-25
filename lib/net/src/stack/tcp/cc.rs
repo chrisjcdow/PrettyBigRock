@@ -46,13 +46,7 @@ impl Congestion {
     /// The starting state for segments of `mss` bytes (RFC 5681, section 3.1's initial window).
     pub fn new(mss: u32) -> Congestion {
         let mss = u64::from(mss.max(1));
-        let cwnd = if mss > 2190 {
-            2 * mss
-        } else if mss > 1095 {
-            3 * mss
-        } else {
-            4 * mss
-        };
+        let cwnd = initial_window(mss);
         Congestion { cwnd, ssthresh: u64::MAX, mss, w_max: 0, epoch: None, origin: 0, w_est: cwnd }
     }
 
@@ -110,11 +104,14 @@ impl Congestion {
 
     /// A loss found by duplicate acknowledgements or SACK, with `flight` bytes outstanding:
     /// the window is cut (RFC 9438, section 4.6, with fast convergence, 4.7).
-    pub fn on_loss(&mut self, _flight: u64) {
+    ///
+    /// It is cut from what was outstanding, not from a window that was never filled: that one
+    /// says nothing about what the path carries.
+    pub fn on_loss(&mut self, flight: u64) {
         self.epoch = None;
-        self.w_max =
-            if self.cwnd < self.w_max { self.cwnd * (10 + BETA_TENTHS) / 20 } else { self.cwnd };
-        self.ssthresh = (self.cwnd * BETA_TENTHS / 10).max(2 * self.mss);
+        let used = self.cwnd.min(flight);
+        self.w_max = if used < self.w_max { used * (10 + BETA_TENTHS) / 20 } else { used };
+        self.ssthresh = (used * BETA_TENTHS / 10).max(2 * self.mss);
         self.cwnd = self.ssthresh;
         self.w_est = self.cwnd;
     }
@@ -128,10 +125,28 @@ impl Congestion {
         self.w_est = self.cwnd;
     }
 
+    /// Nothing has been sent for longer than the retransmission timeout: what was learnt of the path
+    /// is out of date, and a full window at once would be a burst (RFC 5681, section 4.1).
+    pub fn on_idle(&mut self) {
+        self.epoch = None;
+        self.cwnd = self.cwnd.min(initial_window(self.mss));
+        self.w_est = self.cwnd;
+    }
+
     /// The segment size changed (path MTU): keep the window in whole segments' terms.
     pub fn set_mss(&mut self, mss: u32) {
         self.mss = u64::from(mss.max(1));
         self.cwnd = self.cwnd.max(self.mss);
+    }
+}
+
+fn initial_window(mss: u64) -> u64 {
+    if mss > 2190 {
+        2 * mss
+    } else if mss > 1095 {
+        3 * mss
+    } else {
+        4 * mss
     }
 }
 

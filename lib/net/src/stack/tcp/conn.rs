@@ -15,7 +15,7 @@
 //! - What arrived out of order waits in the app's receive ring itself (in its free room), in at
 //!   most [`MAX_RANGES`] pieces, so a hostile sender can't make the stack hold memory.
 
-use super::buffers::Buffers;
+use super::buffers::{Buffers, NoBuffers};
 use super::cc::Congestion;
 use super::rtt::Rtt;
 use super::seq::Seq;
@@ -49,6 +49,16 @@ const DEFAULT_MSS_V4: u32 = 536;
 const DEFAULT_MSS_V6: u32 = 1220;
 /// How old a timestamp may be before PAWS stops trusting it (RFC 7323, section 5.5).
 const PAWS_IDLE: Duration = Duration::secs(24 * 24 * 3600);
+/// The most pieces of our data the other end can say it holds (SACK) that are remembered. An honest
+/// path loses far fewer stretches at once; a hostile end could name every other byte.
+const MAX_SACKED: usize = 128;
+/// How long a connection the app has let go of may go without the other end taking anything, and
+/// how long it may last in all: nobody is left to give up on it.
+const ORPHAN_STALL: Duration = Duration::secs(2 * 60);
+const ORPHAN_MOST: Duration = Duration::secs(60 * 60);
+/// How often, at most, a segment that isn't acceptable and carries nothing is answered: two ends
+/// that disagree about where they are would otherwise answer each other for ever.
+const UNWANTED_ACK: Duration = Duration::ms(500);
 
 /// A connection's state (RFC 9293, section 3.3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +116,6 @@ pub enum News {
 pub struct Out {
     pub emits: Vec<Emit>,
     pub news: Vec<News>,
-    /// A challenge ACK is owed (sent if the stack's rate allows, RFC 5961 section 7).
-    pub challenge: bool,
     /// A reset to send in answer to this segment, when it isn't acceptable at all:
     /// (seq, ack, with ACK flag).
     pub reset: Option<(Seq, Seq, bool)>,
@@ -150,6 +158,8 @@ pub struct Conn {
     pub passive: bool,
     /// The app has let go: further data is answered with a reset.
     pub orphan: bool,
+    /// Where the stack has it filed.
+    pub filed: super::Filed,
     /// Counted among the stack's half-open connections (passive, handshake not finished).
     pub half_open: bool,
 
@@ -167,6 +177,15 @@ pub struct Conn {
     fin_queued: bool,
     /// Our FIN has been acknowledged.
     fin_acked: bool,
+    /// Our SYN has been acknowledged. (It can't be told from `snd_una` alone: after exactly
+    /// 4 GiB that has come round to our first sequence number again.)
+    syn_acked: bool,
+    /// Where our data ends, once the app has finished. Fixed then: the ring is still in the
+    /// app's memory, and what it writes there afterwards isn't part of the connection.
+    end: Option<Seq>,
+    /// The service hasn't heard yet that the connection it opened is open; nothing of the app's
+    /// is sent until it has (the app may have lost the right to the network meanwhile).
+    held: bool,
     // Receiving.
     irs: Seq,
     rcv_nxt: Seq,
@@ -197,6 +216,17 @@ pub struct Conn {
     rto_at: Option<Time>,
     persist_at: Option<Time>,
     persist_backoff: Duration,
+    /// Window probes sent since we last heard anything.
+    probes: u32,
+    /// For a connection let go of: when to give up on it, now and at the latest.
+    give_up_at: Option<Time>,
+    give_up_last: Time,
+    /// When data was last sent.
+    sent_at: Time,
+    /// The congestion window, not the app or the other end, held back the last sending.
+    cwnd_limited: bool,
+    /// When an unacceptable segment without data was last answered.
+    unwanted_at: Option<Time>,
     delack_at: Option<Time>,
     linger_at: Option<Time>,
     /// The override timeout, and whether it has fired (so the next segment may be short).
@@ -226,6 +256,7 @@ impl Conn {
             passive: false,
             orphan: false,
             half_open: false,
+            filed: super::Filed::default(),
             iss,
             snd_una: iss,
             snd_nxt: iss,
@@ -236,6 +267,9 @@ impl Conn {
             max_snd_wnd: 0,
             fin_queued: false,
             fin_acked: false,
+            syn_acked: false,
+            end: None,
+            held: false,
             irs: Seq(0),
             rcv_nxt: Seq(0),
             rcv_adv: Seq(0),
@@ -259,6 +293,12 @@ impl Conn {
             rto_at: None,
             persist_at: None,
             persist_backoff: Duration::ZERO,
+            probes: 0,
+            give_up_at: None,
+            give_up_last: now,
+            sent_at: now,
+            cwnd_limited: false,
+            unwanted_at: None,
             delack_at: None,
             linger_at: None,
             override_at: None,
@@ -286,6 +326,7 @@ impl Conn {
         let mut c = Conn::blank(start, buffers, now);
         c.rcv_wscale = Conn::our_wscale(c.buffers.as_ref());
         c.state = State::SynSent;
+        c.held = true;
         c.send_syn(now, out);
         c
     }
@@ -333,6 +374,7 @@ impl Conn {
             c.ts_ok = true;
             c.ts_recent = val;
         }
+        c.syn_acked = true;
         c.snd_una = iss.add(1);
         c.snd_nxt = c.snd_una;
         c.snd_max = c.snd_una;
@@ -385,6 +427,13 @@ impl Conn {
             self.path_mss = mss;
             self.cc.set_mss(self.mss());
         }
+    }
+
+    /// How much data the next segment has room for: less every option it will carry, SACK blocks
+    /// too, or the packet would outgrow the path (RFC 6691).
+    fn segment_room(&self, now: Time) -> u32 {
+        let base = self.mss_peer.min(self.path_mss);
+        base.saturating_sub(self.options(now).len() as u32).max(64)
     }
 
     fn ts_now(&self, now: Time) -> u32 {
@@ -458,8 +507,7 @@ impl Conn {
                 Some((val, _)) => {
                     let old = (val.wrapping_sub(self.ts_recent) as i32) < 0;
                     if old && now - self.ts_recent_at < PAWS_IDLE {
-                        self.ack_now = true;
-                        self.output(now, out);
+                        self.answer_unwanted(seg, now, out);
                         return;
                     }
                 }
@@ -487,8 +535,7 @@ impl Conn {
                 if self.state == State::TimeWait && seg.has(flag::FIN) {
                     self.linger_at = Some(now + TIME_WAIT);
                 }
-                self.ack_now = true;
-                self.output(now, out);
+                self.answer_unwanted(seg, now, out);
             }
             return;
         }
@@ -503,13 +550,13 @@ impl Conn {
                 };
                 self.close(error, out);
             } else {
-                out.challenge = true;
+                self.challenge(now, out);
             }
             return;
         }
         // 4. A SYN in a synchronised state (RFC 5961, section 4): challenged, never believed.
         if seg.has(flag::SYN) {
-            out.challenge = true;
+            self.challenge(now, out);
             return;
         }
         // 5. Without ACK, nothing more is done.
@@ -533,16 +580,12 @@ impl Conn {
         // RFC 5961, section 5.2: an ACK is believed only within what we have sent, give or
         // take the largest window they ever offered.
         let oldest = self.snd_una.sub(self.max_snd_wnd);
-        if ack.gt(self.snd_max) {
-            self.ack_now = true;
-            self.output(now, out);
+        if ack.gt(self.snd_max) || ack.lt(oldest) {
+            self.answer_unwanted(seg, now, out);
             return;
         }
-        if ack.lt(oldest) {
-            self.ack_now = true;
-            self.output(now, out);
-            return;
-        }
+        // They are there.
+        self.probes = 0;
         // Timestamps: remember theirs when this segment starts at or before what we last
         // acknowledged (RFC 7323, section 4.3).
         if let (true, Some((val, ecr))) = (self.ts_ok, seg.options.timestamps) {
@@ -557,8 +600,8 @@ impl Conn {
                 }
             }
         }
-        self.take_sack(&seg.options);
-        self.process_ack(seg, ack, now, out);
+        let new_sack = self.take_sack(&seg.options);
+        self.process_ack(seg, ack, new_sack, now, out);
         if self.state == State::Closed {
             return;
         }
@@ -575,6 +618,30 @@ impl Conn {
             self.take_data(seq, seg.payload, seg.has(flag::FIN), now, out);
         }
         self.output(now, out);
+    }
+
+    /// Answers a segment that isn't acceptable with where we are, at most every so often if it
+    /// carries nothing: it may itself be such an answer.
+    fn answer_unwanted(&mut self, seg: &tcp::Segment<'_>, now: Time, out: &mut Out) {
+        if seg.seq_len() == 0 {
+            if self.unwanted_at.is_some_and(|t| now - t < UNWANTED_ACK) {
+                return;
+            }
+            self.unwanted_at = Some(now);
+        }
+        self.ack_now = true;
+        self.output(now, out);
+    }
+
+    /// Answers what may be a forged reset or SYN with a challenge ACK (RFC 5961). The limit on
+    /// these is each connection's own: with one for the whole machine, a stranger can see on a
+    /// connection of their own whether they have found somebody else's (CVE-2016-5696).
+    fn challenge(&mut self, now: Time, out: &mut Out) {
+        if self.unwanted_at.is_none_or(|t| now - t >= UNWANTED_ACK) {
+            self.unwanted_at = Some(now);
+            self.ack_now = true;
+            self.output(now, out);
+        }
     }
 
     fn input_syn_sent(&mut self, seg: &tcp::Segment<'_>, now: Time, out: &mut Out) {
@@ -599,9 +666,11 @@ impl Conn {
         // Their SYN, and its options (we offered them all).
         self.take_syn(seg, now);
         if ack_ok {
+            self.syn_acked = true;
             self.snd_una = ack;
             self.rexmit_next = ack;
-            self.snd_wnd = u32::from(seg.window) << self.snd_wscale;
+            // (A window in a SYN is never scaled, RFC 7323, section 2.2.)
+            self.snd_wnd = u32::from(seg.window);
             self.max_snd_wnd = self.snd_wnd;
             self.snd_wl1 = Seq(seg.seq);
             self.snd_wl2 = ack;
@@ -632,33 +701,86 @@ impl Conn {
     }
 
     /// Takes in their SACK blocks: only those within what we have sent and not yet had
-    /// acknowledged (RFC 2018 lets them be wrong; we only use them as hints).
-    fn take_sack(&mut self, o: &tcp::Options) {
+    /// acknowledged (RFC 2018 lets them be wrong; we only use them as hints). Answers whether
+    /// they say anything new.
+    fn take_sack(&mut self, o: &tcp::Options) -> bool {
         if !self.sack_ok {
-            return;
+            return false;
         }
+        let mut new = false;
         for &(s, e) in o.sack_blocks() {
             let (s, e) = (Seq(s), Seq(e));
             if !(self.snd_una.lt(s) && s.lt(e) && e.le(self.snd_max)) {
                 continue;
             }
+            if self.sacked.iter().any(|(a, b)| a.le(s) && e.le(*b)) {
+                continue;
+            }
+            new = true;
             add_range(&mut self.sacked, s, e);
+            if self.sacked.len() > MAX_SACKED {
+                // Forgetting one only means sending it again for nothing.
+                self.sacked.remove(0);
+            }
         }
+        new
     }
 
-    /// Bytes they have told us they hold beyond snd_una.
-    fn sacked_bytes(&self) -> u32 {
-        self.sacked.iter().map(|(s, e)| e.since(*s)).sum()
+    /// Below here, whatever they don't hold is lost: they hold three segments' worth beyond it
+    /// (RFC 6675's IsLost).
+    fn lost_edge(&self) -> Seq {
+        let mut above = 0;
+        for (s, e) in self.sacked.iter().rev() {
+            above += e.since(*s);
+            if above >= 3 * self.mss() {
+                return *s;
+            }
+        }
+        self.snd_una
     }
 
-    fn process_ack(&mut self, seg: &tcp::Segment<'_>, ack: Seq, now: Time, out: &mut Out) {
+    /// How much is on its way, as far as can be told: RFC 6675's "pipe". What they hold has
+    /// arrived, and what is lost isn't on its way unless it was sent again.
+    fn pipe(&self) -> u32 {
+        let flight = self.snd_nxt.since(self.snd_una);
+        if self.sacked.is_empty() {
+            return flight;
+        }
+        let lost_edge = if self.recovery.is_some() { self.lost_edge() } else { self.snd_una };
+        let mut held = 0;
+        let mut lost = 0;
+        let mut at = self.snd_una;
+        for (s, e) in &self.sacked {
+            let e = if e.gt(self.snd_nxt) { self.snd_nxt } else { *e };
+            if !s.lt(e) {
+                break;
+            }
+            // The hole from `at` to `s`: lost, if below the edge and not sent again.
+            let from = at.max(self.rexmit_next);
+            if s.le(lost_edge) && from.lt(*s) {
+                lost += s.since(from);
+            }
+            held += e.since(*s);
+            at = e;
+        }
+        flight.saturating_sub(held + lost)
+    }
+
+    fn process_ack(
+        &mut self,
+        seg: &tcp::Segment<'_>,
+        ack: Seq,
+        new_sack: bool,
+        now: Time,
+        out: &mut Out,
+    ) {
         let seq = Seq(seg.seq);
         let wnd = u32::from(seg.window) << self.snd_wscale;
         let flight = self.snd_nxt.since(self.snd_una);
         if ack.gt(self.snd_una) {
             let acked = ack.since(self.snd_una);
             // How much of it is data (not our SYN or FIN).
-            let syn = u32::from(self.snd_una == self.iss);
+            let syn = u32::from(!self.syn_acked);
             let data_end = self.data_end();
             let fin_acked = self.fin_queued && !self.fin_acked && ack.gt(data_end);
             if fin_acked {
@@ -670,7 +792,11 @@ impl Conn {
                 self.told_writable = true;
                 out.news.push(News::Writable);
             }
+            self.syn_acked = true;
             self.snd_una = ack;
+            if self.orphan {
+                self.give_up_at = Some((now + ORPHAN_STALL).min(self.give_up_last));
+            }
             if self.snd_nxt.lt(ack) {
                 self.snd_nxt = ack;
             }
@@ -691,7 +817,8 @@ impl Conn {
                 self.rtt_sample = None;
             }
             self.tries = 0;
-            self.persist_backoff = Duration::ZERO;
+            // (Asked for again if there is still something to send, and nowhere to send it.)
+            self.persist_at = None;
             // Recovery (RFC 6582, with SACK telling which holes to fill).
             match self.recovery {
                 Some(recover) if ack.ge(recover) => {
@@ -701,12 +828,19 @@ impl Conn {
                 }
                 Some(_) => {
                     // A partial acknowledgement: the next hole is lost too.
-                    self.retransmit_hole(now, out);
+                    self.retransmit_hole(true, now, out);
+                    self.fill_holes(now, out);
                 }
                 None => {
                     self.dupacks = 0;
-                    let srtt = self.rtt.srtt().unwrap_or(Duration::ms(100));
-                    self.cc.on_ack(u64::from(data_acked), now, srtt);
+                    // The window grows only while it is what holds us back; one never filled says
+                    // nothing about the path (RFC 9438, section 5.8). In slow start, half full is
+                    // near enough, as it doubles each round trip.
+                    let half_full = self.cc.slow_start() && 2 * u64::from(flight) > self.cc.cwnd;
+                    if self.cwnd_limited || half_full {
+                        let srtt = self.rtt.srtt().unwrap_or(Duration::ms(100));
+                        self.cc.on_ack(u64::from(data_acked), now, srtt);
+                    }
                 }
             }
             self.rto_at = (self.snd_una != self.snd_max).then(|| now + self.rtt.rto());
@@ -719,10 +853,7 @@ impl Conn {
                             self.linger_at = Some(now + ORPHAN_FIN_WAIT);
                         }
                     }
-                    State::Closing => {
-                        self.state = State::TimeWait;
-                        self.linger_at = Some(now + TIME_WAIT);
-                    }
+                    State::Closing => self.time_wait(now),
                     State::LastAck => {
                         self.close(None, out);
                         return;
@@ -731,21 +862,30 @@ impl Conn {
                 }
             }
         } else if ack == self.snd_una
-            && seg.payload.is_empty()
-            && !seg.has(flag::FIN)
-            && wnd == self.snd_wnd
             && flight > 0
+            && (new_sack
+                || !self.sack_ok
+                    && seg.payload.is_empty()
+                    && !seg.has(flag::FIN)
+                    && wnd == self.snd_wnd)
         {
             // A duplicate acknowledgement: three in a row mean a segment was lost (RFC 5681,
             // section 3.2), unless we're already recovering below this point (RFC 6582, 4.1).
+            // With SACK, one is an acknowledgement that names something new they hold, whatever
+            // else it says (RFC 6675, section 2): their window moves as their app reads.
             self.dupacks += 1;
             if self.dupacks == 3 && self.recovery.is_none() {
                 self.recovery = Some(self.snd_max);
                 self.cc.on_loss(u64::from(flight));
                 self.rexmit_next = self.snd_una;
-                self.retransmit_hole(now, out);
+                self.retransmit_hole(true, now, out);
+                self.fill_holes(now, out);
             } else if self.recovery.is_some() && self.dupacks > 3 {
-                self.retransmit_hole(now, out);
+                if self.sack_ok {
+                    self.fill_holes(now, out);
+                } else {
+                    self.retransmit_hole(true, now, out);
+                }
             }
         }
         // The window they offer (RFC 9293, section 3.10.7.4, using SND.WL1 and SND.WL2 so that
@@ -761,10 +901,29 @@ impl Conn {
         }
     }
 
-    /// Resends the first stretch not yet acknowledged or SACKed, from `rexmit_next`, if the
-    /// window of what's in flight allows.
-    fn retransmit_hole(&mut self, now: Time, out: &mut Out) {
-        let mss = self.mss();
+    /// With SACK, resends what is lost for as long as the congestion window has room (RFC 6675,
+    /// section 5, step C).
+    fn fill_holes(&mut self, now: Time, out: &mut Out) {
+        while self.sack_ok && u64::from(self.pipe() + self.mss()) <= self.cc.cwnd {
+            if !self.retransmit_hole(false, now, out) {
+                break;
+            }
+        }
+    }
+
+    /// The connection is over; its last acknowledgement may have been lost, so it lingers to
+    /// send it again. It carries nothing more, so the app's memory is let go of.
+    fn time_wait(&mut self, now: Time) {
+        self.state = State::TimeWait;
+        self.linger_at = Some(now + TIME_WAIT);
+        self.give_up_at = None;
+        self.buffers = Box::new(NoBuffers);
+    }
+
+    /// Resends the first stretch not yet acknowledged or SACKed, from `rexmit_next`: one that is
+    /// surely lost, or, if `any`, one below something they hold. Answers whether there was one.
+    fn retransmit_hole(&mut self, any: bool, now: Time, out: &mut Out) -> bool {
+        let mss = self.segment_room(now);
         let mut at = self.rexmit_next.max(self.snd_una);
         // Skip what they hold.
         loop {
@@ -781,9 +940,13 @@ impl Conn {
         }
         // Holes only below the highest data they've told us about (or our first unacked byte
         // when they haven't).
-        let highest = self.sacked.iter().map(|(_, e)| *e).fold(self.snd_una.add(1), Seq::max);
+        let highest = if any {
+            self.sacked.iter().map(|(_, e)| *e).fold(self.snd_una.add(1), Seq::max)
+        } else {
+            self.lost_edge()
+        };
         if !at.lt(highest) || !at.lt(self.snd_max) {
-            return;
+            return false;
         }
         let next_sacked = self
             .sacked
@@ -792,9 +955,12 @@ impl Conn {
             .filter(|s| s.gt(at))
             .fold(self.snd_max, |a, b| if b.lt(a) { b } else { a });
         let data_end = self.data_end();
+        if !at.lt(data_end) {
+            return false;
+        }
         let len = next_sacked.since(at).min(mss).min(data_end.since(at)) as usize;
         if len == 0 {
-            return;
+            return false;
         }
         let emit = Emit {
             seq: at,
@@ -812,6 +978,7 @@ impl Conn {
         if self.rto_at.is_none() {
             self.rto_at = Some(now + self.rtt.rto());
         }
+        true
     }
 
     /// Places data (and perhaps a FIN) that arrived at `seq` (RFC 9293, section 3.10.7.4,
@@ -843,9 +1010,14 @@ impl Conn {
             let mut ranges = self.ooo.clone();
             add_range(&mut ranges, seq, end);
             if ranges.len() > MAX_RANGES {
-                // Too many pieces: this one is dropped, and will be sent again.
+                // Too many pieces: this one is dropped, and will be sent again. But never what comes
+                // next in order, without which nothing would ever move again: then it is the
+                // furthest that goes (RFC 2018, section 8, lets a receiver do so).
                 self.ack_now = true;
-                return;
+                if offset > 0 {
+                    return;
+                }
+                ranges.pop();
             }
             self.ooo = ranges;
             self.buffers.recv_write(offset as usize, data);
@@ -866,22 +1038,23 @@ impl Conn {
             self.rcv_nxt = e;
             self.ooo.remove(0);
         }
+        let mut finished = false;
         if self.fin_at == Some(self.rcv_nxt) && !self.fin_received {
+            finished = true;
             self.fin_received = true;
             self.rcv_nxt = self.rcv_nxt.add(1);
             self.ack_now = true;
             match self.state {
                 State::Established => self.state = State::CloseWait,
                 State::FinWait1 => self.state = State::Closing,
-                State::FinWait2 => {
-                    self.state = State::TimeWait;
-                    self.linger_at = Some(now + TIME_WAIT);
-                }
+                State::FinWait2 => self.time_wait(now),
                 _ => {}
             }
             committed += 1;
         }
-        if committed > 0 && !self.told_readable {
+        // (The end is always told: an app that has read everything so far waits for it, and nothing
+        // else will come to wake it.)
+        if committed > 0 && !self.told_readable || finished {
             self.told_readable = true;
             out.news.push(News::Readable);
         }
@@ -903,7 +1076,24 @@ impl Conn {
 
     /// Where the app's data ends in sequence space (our FIN, if any, comes after).
     fn data_end(&self) -> Seq {
-        self.snd_una.add(self.buffers.send_len() as u32).add(u32::from(self.snd_una == self.iss))
+        self.end.unwrap_or_else(|| self.written_end())
+    }
+
+    /// Where what the app has written ends now.
+    fn written_end(&self) -> Seq {
+        self.snd_una.add(self.buffers.send_len() as u32).add(u32::from(!self.syn_acked))
+    }
+
+    /// Whether the app's ring still holds everything it owes: what is sent and not acknowledged,
+    /// and, once it has finished, everything up to the end. An app that takes back what it wrote
+    /// (the ring is its own memory) has broken its connection.
+    fn ring_holds_what_it_owes(&self) -> bool {
+        let written = self.written_end();
+        match self.end {
+            _ if self.fin_acked => true,
+            Some(end) => written.ge(end),
+            None => written.ge(self.snd_max) || !self.syn_acked,
+        }
     }
 
     /// The window to advertise, never shrinking it and not opening it by small amounts (the
@@ -973,7 +1163,12 @@ impl Conn {
                 | State::Closing
                 | State::LastAck
         );
-        if sending {
+        if sending && !self.held {
+            if !self.ring_holds_what_it_owes() {
+                out.reset = Some((self.snd_nxt, self.rcv_nxt, true));
+                self.close(Some(Error::Reset), out);
+                return;
+            }
             self.send_data(now, out);
         }
         if self.ack_now && !matches!(self.state, State::SynSent | State::Closed) {
@@ -991,24 +1186,31 @@ impl Conn {
     }
 
     fn send_data(&mut self, now: Time, out: &mut Out) {
-        let mss = self.mss();
+        if self.snd_nxt == self.snd_una && now - self.sent_at > self.rtt.rto() {
+            self.cc.on_idle();
+        }
+        self.cwnd_limited = false;
         loop {
+            let mss = self.segment_room(now);
             let data_end = self.data_end();
             let unsent = if self.snd_nxt.lt(data_end) { data_end.since(self.snd_nxt) } else { 0 };
-            let flight = self.snd_nxt.since(self.snd_una).saturating_sub(self.sacked_bytes());
-            // In recovery each duplicate ACK lets one more segment out (RFC 5681's inflation).
-            let inflate = if self.recovery.is_some() {
+            // In recovery without SACK, each duplicate ACK lets one more segment out (RFC 5681's
+            // inflation). With it, `pipe` knows what has arrived.
+            let inflate = if self.recovery.is_some() && !self.sack_ok {
                 u64::from(self.dupacks.saturating_sub(3)) * u64::from(mss)
             } else {
                 0
             };
             let cwnd = (self.cc.cwnd + inflate).min(u64::from(u32::MAX)) as u32;
-            let limit = self.snd_wnd.min(cwnd);
-            let usable = limit.saturating_sub(flight);
+            // Their window is a place in the stream, which nothing may be sent beyond, whatever
+            // they hold already; ours limits what is on its way.
+            let theirs = self.snd_wnd.saturating_sub(self.snd_nxt.since(self.snd_una));
+            let ours = cwnd.saturating_sub(self.pipe());
             if unsent == 0 {
                 break;
             }
-            let len = unsent.min(mss).min(usable);
+            let len = unsent.min(mss).min(theirs).min(ours);
+            self.cwnd_limited = ours < unsent.min(mss).min(theirs);
             if len == 0 {
                 // A closed window with data waiting: probe it now and then (RFC 9293, 3.8.6.1).
                 if self.snd_wnd == 0 && self.rto_at.is_none() && self.persist_at.is_none() {
@@ -1049,6 +1251,7 @@ impl Conn {
             let resend = self.snd_nxt.lt(self.snd_max);
             self.snd_nxt = self.snd_nxt.add(len);
             self.snd_max = self.snd_max.max(self.snd_nxt);
+            self.sent_at = now;
             if !resend && self.rtt_sample.is_none() {
                 self.rtt_sample = Some((self.snd_nxt, now));
             }
@@ -1102,6 +1305,7 @@ impl Conn {
         if matches!(self.state, State::SynSent | State::SynReceived | State::Closed) {
             return;
         }
+        self.held = false;
         let current =
             if self.rcv_adv.gt(self.rcv_nxt) { self.rcv_adv.since(self.rcv_nxt) } else { 0 };
         let room = self.buffers.recv_room().min(0xffff << self.rcv_wscale) as u32;
@@ -1121,6 +1325,8 @@ impl Conn {
             State::SynSent => self.close(None, out),
             State::SynReceived | State::Established | State::CloseWait => {
                 self.fin_queued = true;
+                self.held = false;
+                self.end = Some(self.written_end());
                 self.output(now, out);
             }
             _ => {}
@@ -1135,7 +1341,12 @@ impl Conn {
             self.abort(out);
             return;
         }
+        self.give_up_last = now + ORPHAN_MOST;
+        self.give_up_at = Some(now + ORPHAN_STALL);
         self.shutdown(now, out);
+        if self.state == State::TimeWait {
+            self.give_up_at = None;
+        }
         if self.state == State::FinWait2 {
             self.linger_at = Some(now + ORPHAN_FIN_WAIT);
         }
@@ -1167,23 +1378,44 @@ impl Conn {
         self.persist_at = None;
         self.delack_at = None;
         self.linger_at = None;
+        self.override_at = None;
+        self.give_up_at = None;
         out.news.push(News::Closed(error));
+    }
+
+    /// Ends a connection in TIME-WAIT early, to make room.
+    pub fn cut_time_wait(&mut self, out: &mut Out) {
+        self.close(None, out);
+    }
+
+    /// The sequence and acknowledgement numbers of a reset the other end will believe.
+    pub fn reset_numbers(&self) -> (Seq, Seq) {
+        (self.snd_nxt, self.rcv_nxt)
     }
 
     // ---- timers
 
     /// When this connection's next timer is due.
     pub fn deadline(&self) -> Option<Time> {
-        [self.rto_at, self.persist_at, self.delack_at, self.linger_at, self.override_at]
-            .into_iter()
-            .flatten()
-            .min()
+        let timers = [
+            self.rto_at,
+            self.persist_at,
+            self.delack_at,
+            self.linger_at,
+            self.override_at,
+            self.give_up_at,
+        ];
+        timers.into_iter().flatten().min()
     }
 
     /// Runs the timers due by `now`.
     pub fn timers(&mut self, now: Time, out: &mut Out) {
         if self.linger_at.is_some_and(|t| t <= now) {
             self.close(None, out);
+            return;
+        }
+        if self.give_up_at.is_some_and(|t| t <= now) {
+            self.abort(out);
             return;
         }
         if self.override_at.is_some_and(|t| t <= now) {
@@ -1198,6 +1430,13 @@ impl Conn {
             self.output(now, out);
         }
         if self.persist_at.is_some_and(|t| t <= now) {
+            if self.probes >= DATA_TRIES {
+                // Nobody is there.
+                out.reset = Some((self.snd_nxt, self.rcv_nxt, true));
+                self.close(Some(Error::TimedOut), out);
+                return;
+            }
+            self.probes += 1;
             // A window probe: an ACK just behind what they have acknowledged, which they must
             // answer with their window.
             self.persist_backoff = self.persist_backoff.doubled(super::rtt::MAX);
@@ -1220,6 +1459,20 @@ impl Conn {
 
     fn retransmit_timeout(&mut self, now: Time, out: &mut Out) {
         self.rto_at = None;
+        let sent_data = self.syn_acked && self.snd_una.lt(self.data_end());
+        if self.snd_wnd == 0 && sent_data {
+            // They shut the window with data on its way, and it was dropped. It can't be sent
+            // again until there is room, so ask for that instead: this is no try that failed.
+            self.sacked.clear();
+            self.recovery = None;
+            self.dupacks = 0;
+            self.rtt_sample = None;
+            self.snd_nxt = self.snd_una;
+            self.rexmit_next = self.snd_una;
+            self.persist_backoff = self.rtt.rto();
+            self.persist_at = Some(now + self.persist_backoff);
+            return;
+        }
         self.tries += 1;
         self.rtt.back_off();
         self.rtt_sample = None;
@@ -1269,12 +1522,6 @@ impl Conn {
 
     // ---- for the stack
 
-    /// Sends an ACK now (a challenge ACK, RFC 5961, once the stack's rate allows it).
-    pub fn send_ack(&mut self, now: Time, out: &mut Out) {
-        self.ack_now = true;
-        self.output(now, out);
-    }
-
     /// Whether the other end has finished sending.
     pub fn peer_finished(&self) -> bool {
         self.fin_received
@@ -1300,6 +1547,9 @@ fn add_range(ranges: &mut Vec<(Seq, Seq)>, s: Seq, e: Seq) {
     let at = ranges.partition_point(|(a, _)| a.lt(s));
     ranges.insert(at, (s, e));
 }
+
+#[cfg(test)]
+mod by_hand_tests;
 
 #[cfg(test)]
 mod tests {

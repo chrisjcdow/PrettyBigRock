@@ -31,13 +31,13 @@ mod tests;
 use super::icmp::Bucket;
 use super::{CardId, Error, Event, Limit, Stack};
 use crate::checksum::pseudo;
-use crate::time::{Time, earliest};
+use crate::time::{Duration, Time};
 use crate::wire::{ipv4, ipv6, protocol, tcp};
 use crate::{Discard, IpAddr};
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
-use buffers::Buffers;
+use buffers::{Buffers, EXPECTED_RING, NoBuffers};
 use conn::{Conn, Cookie, Emit, News, Out, Start, State};
 use pbr_crypto::sha2::Sha256;
 use seq::Seq;
@@ -58,31 +58,6 @@ pub const MAX_CONNECTIONS: usize = 16384;
 pub const MAX_HALF_OPEN: usize = 1024;
 /// The most connections waiting for the app to accept them, per listener.
 pub const BACKLOG: usize = 64;
-/// The receive buffer an accepted connection is expected to get (for choosing its window scale
-/// in the SYN-ACK): note 0038's largest ring, half of 4 MiB.
-const EXPECTED_RING: usize = 2 * 1024 * 1024;
-
-/// Buffers with no room, for connections not yet accepted.
-struct Empty;
-
-impl Buffers for Empty {
-    fn send_len(&self) -> usize {
-        0
-    }
-    fn send_read(&self, _: usize, _: &mut [u8]) -> usize {
-        0
-    }
-    fn send_release(&mut self, _: usize) {}
-    fn recv_room(&self) -> usize {
-        0
-    }
-    fn recv_capacity(&self) -> usize {
-        EXPECTED_RING
-    }
-    fn recv_write(&mut self, _: usize, _: &[u8]) {}
-    fn recv_commit(&mut self, _: usize) {}
-}
-
 type Key = (IpAddr, u16, IpAddr, u16);
 
 struct Listener {
@@ -100,10 +75,26 @@ pub(super) struct Tcp {
     /// Which listener each unaccepted connection came from.
     origin: BTreeMap<TcpId, ListenerId>,
     half_open: usize,
+    /// When each connection's next timer is due, the soonest first, so that finding those due
+    /// doesn't mean looking at every connection there is.
+    deadlines: BTreeSet<(Time, TcpId)>,
+    /// The connections in TIME-WAIT, and those their apps have let go of, the longest there
+    /// first: when the table is full they make room.
+    time_wait: BTreeSet<(Time, TcpId)>,
+    orphans: BTreeSet<(Time, TcpId)>,
+    /// Until when a SYN cookie we gave out may come back.
+    cookies_until: Option<Time>,
     next: u32,
     secret: [u8; 32],
-    challenges: Bucket,
     resets: Bucket,
+}
+
+/// Under what a connection is filed in [`Tcp`]'s ordered sets.
+#[derive(Clone, Copy, Default)]
+pub struct Filed {
+    deadline: Option<Time>,
+    time_wait: Option<Time>,
+    orphan: Option<Time>,
 }
 
 impl Tcp {
@@ -115,15 +106,54 @@ impl Tcp {
             ports: BTreeMap::new(),
             origin: BTreeMap::new(),
             half_open: 0,
+            deadlines: BTreeSet::new(),
+            time_wait: BTreeSet::new(),
+            orphans: BTreeSet::new(),
+            cookies_until: None,
             next: 0,
             secret,
-            challenges: Bucket::default(),
             resets: Bucket::default(),
         }
     }
 
     pub fn next_deadline(&self) -> Option<Time> {
-        self.conns.values().map(Conn::deadline).fold(None, earliest)
+        self.deadlines.first().map(|(t, _)| *t)
+    }
+
+    /// A number no connection or listener has. (They come round after 4,294,967,295.)
+    fn fresh(&mut self) -> u32 {
+        loop {
+            self.next = self.next.wrapping_add(1);
+            let n = self.next;
+            if !self.conns.contains_key(&TcpId(n)) && !self.listeners.contains_key(&ListenerId(n)) {
+                return n;
+            }
+        }
+    }
+
+    /// Files connection `id` by its state and its next timer.
+    fn file(&mut self, id: TcpId, c: &mut Conn, now: Time) {
+        let state = |filed: Option<Time>, is: bool| is.then(|| filed.unwrap_or(now));
+        let new = Filed {
+            deadline: c.deadline(),
+            time_wait: state(c.filed.time_wait, c.state == State::TimeWait),
+            orphan: state(c.filed.orphan, c.orphan && c.state != State::TimeWait),
+        };
+        self.refile(id, c.filed, new);
+        c.filed = new;
+    }
+
+    fn refile(&mut self, id: TcpId, old: Filed, new: Filed) {
+        for (set, old, new) in [
+            (&mut self.deadlines, old.deadline, new.deadline),
+            (&mut self.time_wait, old.time_wait, new.time_wait),
+            (&mut self.orphans, old.orphan, new.orphan),
+        ] {
+            if old != new {
+                old.map(|t| set.remove(&(t, id)));
+                new.map(|t| set.insert((t, id)));
+            }
+        }
     }
 
     fn hash(&self, key: &Key, extra: &[u8]) -> [u8; 32] {
@@ -156,6 +186,9 @@ impl Tcp {
     }
 }
 
+/// How long after a SYN cookie was given out one may come back: the two time slots it is good for.
+const COOKIE_FOR: Duration = Duration::secs(2 * 64);
+
 /// The segment sizes a SYN cookie can say, in three bits.
 const COOKIE_MSS: [u16; 8] = [536, 1200, 1220, 1360, 1400, 1440, 1460, 8960];
 
@@ -175,8 +208,7 @@ impl Stack {
         if port == 0 || to.is_multicast() || to == IpAddr::V4(crate::Ipv4Addr::BROADCAST) {
             return Err(Error::BadAddress);
         }
-        if self.tcp.conns.len() >= MAX_CONNECTIONS {
-            self.limit(Limit::Sockets);
+        if !self.tcp_room(now) {
             return Err(Error::TooMany);
         }
         let route = self.route(to, only)?;
@@ -188,6 +220,8 @@ impl Stack {
             .find(|p| {
                 !self.tcp.by_key.contains_key(&(route.src, *p, to, port))
                     && !self.tcp.ports.contains_key(p)
+                    // (Not itself, which would answer: RFC 9293's simultaneous open.)
+                    && !(route.src == to && *p == port)
             })
             .ok_or(Error::TooMany)?;
         let key = (route.src, local_port, to, port);
@@ -217,8 +251,7 @@ impl Stack {
         if self.tcp.ports.contains_key(&port) {
             return Err(Error::PortInUse);
         }
-        self.tcp.next = self.tcp.next.wrapping_add(1);
-        let id = ListenerId(self.tcp.next);
+        let id = ListenerId(self.tcp.fresh());
         self.tcp.ports.insert(port, id);
         self.tcp.listeners.insert(id, Listener { port, queue: VecDeque::new() });
         Ok(id)
@@ -299,9 +332,23 @@ impl Stack {
 
     // ---- inside the stack
 
+    /// Whether there is room for another connection. When the table is full, one whose work is
+    /// done makes room: the longest in TIME-WAIT, or else the longest without its app.
+    fn tcp_room(&mut self, now: Time) -> bool {
+        if self.tcp.conns.len() < MAX_CONNECTIONS {
+            return true;
+        }
+        self.limit(Limit::Sockets);
+        if let Some((_, id)) = self.tcp.time_wait.first().copied() {
+            self.tcp_with(id, now, |c, _, out| c.cut_time_wait(out));
+        } else if let Some((_, id)) = self.tcp.orphans.first().copied() {
+            self.tcp_abort(id, now);
+        }
+        self.tcp.conns.len() < MAX_CONNECTIONS
+    }
+
     fn tcp_insert(&mut self, key: Key, conn: Conn) -> TcpId {
-        self.tcp.next = self.tcp.next.wrapping_add(1);
-        let id = TcpId(self.tcp.next);
+        let id = TcpId(self.tcp.fresh());
         self.tcp.by_key.insert(key, id);
         self.tcp.conns.insert(id, conn);
         id
@@ -316,13 +363,7 @@ impl Stack {
     }
 
     /// Sends what a connection produced, passes on its news, and removes it if it closed.
-    fn tcp_finish(&mut self, id: TcpId, mut out: Out, now: Time) {
-        if out.challenge
-            && self.tcp.challenges.take(now, 100, 100)
-            && let Some(c) = self.tcp.conns.get_mut(&id)
-        {
-            c.send_ack(now, &mut out);
-        }
+    fn tcp_finish(&mut self, id: TcpId, out: Out, now: Time) {
         let Some(c) = self.tcp.conns.remove(&id) else { return };
         for e in &out.emits {
             self.tcp_send(&c, e, now);
@@ -346,8 +387,8 @@ impl Stack {
                         _ => {
                             // No room to wait: refused with a reset.
                             self.limit(Limit::Sockets);
-                            let (seq, ack) = (Seq(0), Seq(0));
-                            self.tcp_reset_to(c.local, c.remote, c.only, seq, ack, false, now);
+                            let (seq, ack) = c.reset_numbers();
+                            self.tcp_reset_to(c.local, c.remote, c.only, seq, ack, true, now);
                             gone = true;
                         }
                     }
@@ -377,8 +418,10 @@ impl Stack {
                 listener.queue.retain(|x| *x != id);
             }
             self.tcp.by_key.remove(&(c.local.0, c.local.1, c.remote.0, c.remote.1));
+            self.tcp.refile(id, c.filed, Filed::default());
             return;
         }
+        self.tcp.file(id, &mut c, now);
         self.tcp.conns.insert(id, c);
     }
 
@@ -522,9 +565,9 @@ impl Stack {
             return Ok(());
         }
         let only = scope(&key, card);
-        if seg.has(tcp::flag::ACK) && !seg.has(tcp::flag::SYN) {
+        if seg.has(tcp::flag::ACK) {
             // Perhaps the end of a handshake we answered with a cookie.
-            if self.tcp_cookie(l, key, only, seg, now).is_some() {
+            if !seg.has(tcp::flag::SYN) && self.tcp_cookie(l, key, only, seg, now).is_some() {
                 return Ok(());
             }
             self.tcp_refuse(key, only, seg, now);
@@ -534,8 +577,10 @@ impl Stack {
             return Err(Discard::Malformed);
         }
         let backlog_full = self.tcp.listeners.get(&l).is_some_and(|x| x.queue.len() >= BACKLOG);
-        if backlog_full || self.tcp.conns.len() >= MAX_CONNECTIONS {
+        if backlog_full {
             self.limit(Limit::Sockets);
+        }
+        if backlog_full || !self.tcp_room(now) {
             return Err(Discard::Limit);
         }
         let Ok(route) = self.route_from(key.0, key.2, only) else {
@@ -557,7 +602,7 @@ impl Stack {
             path_mss: mss,
             ts_offset: ts,
         };
-        let mut conn = Conn::accept(start, Box::new(Empty), seg, now, &mut out);
+        let mut conn = Conn::accept(start, Box::new(NoBuffers), seg, now, &mut out);
         conn.half_open = true;
         self.tcp.half_open += 1;
         let id = self.tcp_insert(key, conn);
@@ -600,6 +645,9 @@ impl Stack {
             let ws = seg.options.window_scale.map_or(15, u32::from);
             let ts = ((now.0 / 1_000_000) as u32).wrapping_add(self.tcp.ts_offset(&key));
             let mine = (ts & !0x1f) | ws | (u32::from(seg.options.sack_permitted) << 4);
+            // Never ahead of the clock, or what we send next would look older than this.
+            let ahead = (mine.wrapping_sub(ts) as i32) > 0;
+            let mine = if ahead { mine.wrapping_sub(0x20) } else { mine };
             o.timestamps = Some((mine, val));
             if seg.options.window_scale.is_some() {
                 o.window_scale =
@@ -607,6 +655,7 @@ impl Stack {
             }
             o.sack_permitted = seg.options.sack_permitted;
         }
+        self.tcp.cookies_until = Some(now + COOKIE_FOR);
         let h = tcp::Header {
             src_port: key.1,
             dst_port: key.3,
@@ -639,6 +688,11 @@ impl Stack {
         seg: &tcp::Segment<'_>,
         now: Time,
     ) -> Option<TcpId> {
+        // Only while some may still come back: at any other time an ACK that looks like one is a
+        // guess.
+        if self.tcp.cookies_until.is_none_or(|t| t < now) {
+            return None;
+        }
         let cookie = seg.ack.wrapping_sub(1);
         let slot = cookie >> 27;
         let index = (cookie >> 24) & 7;
@@ -650,10 +704,11 @@ impl Stack {
         if cookie & 0x00ff_ffff != self.cookie_hash(&key, irs, slot, index) {
             return None;
         }
-        if self.tcp.conns.len() >= MAX_CONNECTIONS
-            || self.tcp.listeners.get(&l).is_none_or(|x| x.queue.len() >= BACKLOG)
-        {
+        if self.tcp.listeners.get(&l).is_none_or(|x| x.queue.len() >= BACKLOG) {
             self.limit(Limit::Sockets);
+            return None;
+        }
+        if !self.tcp_room(now) {
             return None;
         }
         let (wscale, sack) = match seg.options.timestamps {
@@ -676,7 +731,7 @@ impl Stack {
             ts_offset: ts,
         };
         let kept = Cookie { irs, mss: peer_mss, wscale, sack };
-        let conn = Conn::from_cookie(start, kept, Box::new(Empty), seg, now);
+        let conn = Conn::from_cookie(start, kept, Box::new(NoBuffers), seg, now);
         let id = self.tcp_insert(key, conn);
         self.tcp.origin.insert(id, l);
         let mut out = Out::default();
@@ -688,13 +743,8 @@ impl Stack {
 
     /// Runs the connections' timers due by `now`.
     pub(super) fn poll_tcp(&mut self, now: Time) {
-        let due: Vec<TcpId> = self
-            .tcp
-            .conns
-            .iter()
-            .filter(|(_, c)| c.deadline().is_some_and(|d| d <= now))
-            .map(|(id, _)| *id)
-            .collect();
+        let due: Vec<TcpId> =
+            self.tcp.deadlines.iter().take_while(|(t, _)| *t <= now).map(|(_, id)| *id).collect();
         for id in due {
             self.tcp_with(id, now, |c, now, out| c.timers(now, out));
         }

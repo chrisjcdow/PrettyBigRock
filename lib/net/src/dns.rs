@@ -411,7 +411,14 @@ impl Resolver {
                 }
                 true
             }
-            Event::TcpConnected(t) | Event::TcpWritable(t) => self.tcps.contains_key(t),
+            Event::TcpConnected(t) => {
+                let ours = self.tcps.contains_key(t);
+                if ours {
+                    stack.tcp_ready(*t, now);
+                }
+                ours
+            }
+            Event::TcpWritable(t) => self.tcps.contains_key(t),
             Event::TcpReadable(t) => {
                 let Some(id) = self.tcps.get(t).copied() else { return false };
                 self.tcp_answer(stack, id, *t, now);

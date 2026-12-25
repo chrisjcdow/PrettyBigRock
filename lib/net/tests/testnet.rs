@@ -108,6 +108,9 @@ impl Machine {
             {
                 continue;
             }
+            if let Event::TcpConnected(id) = e {
+                self.stack.tcp_ready(id, now);
+            }
             self.events.push(e);
         }
         while let Some((_, f)) = self.stack.transmit() {

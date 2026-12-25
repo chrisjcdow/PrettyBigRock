@@ -5,6 +5,9 @@
 //! frames, with the tests playing each app through shared buffers; and segments built by hand
 //! for the defences.
 
+mod service_tests;
+mod whole_stack_tests;
+
 use super::buffers::{Buffers, VecBuffers};
 use super::*;
 use crate::checksum::pseudo;
@@ -466,7 +469,11 @@ fn resets_must_hit_exactly_or_they_are_challenged() {
     s.receive(c, &segment(80, port, rcv.wrapping_add(1 << 30), 0, tcp::flag::RST, &none, &[]), T0);
     assert!(all_sent(&mut s).is_empty());
     // A SYN in an open connection: challenged, never believed.
-    s.receive(c, &segment(80, port, rcv + 5, 0, tcp::flag::SYN, &none, &[]), T0);
+    // (Not at once: a connection challenges at most twice a second.)
+    let syn = segment(80, port, rcv + 5, 0, tcp::flag::SYN, &none, &[]);
+    s.receive(c, &syn, T0 + Duration::ms(100));
+    assert!(all_sent(&mut s).is_empty());
+    s.receive(c, &syn, T0 + Duration::ms(600));
     assert_eq!(all_sent(&mut s).len(), 1);
     assert_eq!(s.tcp_state(id), Some(State::Established));
     // Exactly at the next expected byte: believed.

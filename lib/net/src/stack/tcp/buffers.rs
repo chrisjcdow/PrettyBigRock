@@ -35,6 +35,31 @@ pub trait Buffers {
     fn recv_commit(&mut self, n: usize);
 }
 
+/// Buffers with no room, for a connection not yet accepted, and one with nothing left to carry.
+pub struct NoBuffers;
+
+/// The receive buffer an accepted connection is expected to get (for choosing its window scale
+/// in the SYN-ACK): note 0038's largest ring, half of 4 MiB.
+pub const EXPECTED_RING: usize = 2 * 1024 * 1024;
+
+impl Buffers for NoBuffers {
+    fn send_len(&self) -> usize {
+        0
+    }
+    fn send_read(&self, _: usize, _: &mut [u8]) -> usize {
+        0
+    }
+    fn send_release(&mut self, _: usize) {}
+    fn recv_room(&self) -> usize {
+        0
+    }
+    fn recv_capacity(&self) -> usize {
+        EXPECTED_RING
+    }
+    fn recv_write(&mut self, _: usize, _: &[u8]) {}
+    fn recv_commit(&mut self, _: usize) {}
+}
+
 /// Buffers in vectors, of fixed sizes: for tests, and for connections not yet accepted.
 pub struct VecBuffers {
     send: VecDeque<u8>,
