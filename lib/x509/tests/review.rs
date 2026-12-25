@@ -317,12 +317,6 @@ fn der_is_strict_everywhere() {
     if reads(Cert { serial: vec![2, 2, 0, 7], ..base() }) {
         wrong.push("a serial number with a needless zero byte");
     }
-    if reads(base().with(15, true, vec![3, 3, 0, 0x80, 0])) {
-        wrong.push("key usage with a trailing zero byte (X.690, 11.2.2)");
-    }
-    if reads(base().with(15, true, vec![3, 2, 0, 0x80])) {
-        wrong.push("key usage with trailing zero bits (X.690, 11.2.2)");
-    }
     if reads(Cert { issuer: tlv(0x30, &tlv(0x31, &[])), ..base() }) {
         wrong.push("a name part with no attributes (an empty SET)");
     }
@@ -379,4 +373,153 @@ fn an_rsa_exponent_is_bounded() {
     let mut e = [0xffu8; 1024];
     e[0] = 0x7f;
     assert!(pbr_crypto::rsa::PublicKey::new(&n, &e).is_none());
+}
+
+/// A name with `n` attributes, `per` to a part (a SET), each of its own two-byte value.
+fn wide(n: usize, per: usize) -> Vec<u8> {
+    let one = |i: usize| {
+        let digits = b"0123456789abcdefghijklmnopqrstuvwxyz-+";
+        let v = [digits[i / 38], digits[i % 38]];
+        seq(&[&[6, 1, 0x2a], &tlv(0x0c, &v)])
+    };
+    let all: Vec<Vec<u8>> = (0..n).map(one).collect();
+    tlv(0x30, &all.chunks(per).flat_map(|p| tlv(0x31, &p.concat())).collect::<Vec<u8>>())
+}
+
+/// The most that reads: 64 parts of 16. (Hundreds in one part, which made one comparison
+/// millions, don't.)
+const MOST: (usize, usize) = (1024, 16);
+
+/// One comparison with a constraint may itself be a million: a name's part may have any number
+/// of attributes, each looked for among all of the other's.
+#[test]
+fn comparing_directory_names_is_bounded() {
+    let parsed = |c: Cert| Certificate::parse(&c.der()).is_ok();
+    let named = |name| Cert { subject: name, ..Cert::new("leaf", 3, "ca", 2) };
+    assert!(parsed(named(wide(16, 16))) && !parsed(named(wide(17, 17))));
+    let big = wide(MOST.0, MOST.1);
+    let nc = constraints(&[(0xa4, &big)], &[]);
+    let ca = Cert::new("ca", 2, "root", 1).ca().with(30, true, nc).der();
+    let mut leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.test.pbr"]);
+    leaf.subject = big;
+    let leaf = leaf.der();
+    assert!(leaf.len() <= 16384 && ca.len() <= 16384, "{} {}", leaf.len(), ca.len());
+    let t = std::time::Instant::now();
+    let got = verdict(&root(), &[&leaf, &ca], "www.test.pbr");
+    let took = t.elapsed();
+    assert_eq!(got, Err(Error::TooMuchWork));
+    assert!(took.as_millis() < 250, "{took:?}");
+}
+
+/// The same with seven certificates for one CA (one key), one from the root and six the CA made
+/// for itself: every path is walked to its end, compared with all its constraints, and fails
+/// only at the last.
+#[test]
+fn comparing_directory_names_on_many_paths_is_bounded() {
+    let big = wide(MOST.0, MOST.1);
+    let ca = |n: u8, issuer: &str, signer: u8, nc: Vec<u8>| {
+        Cert { serial: vec![2, 1, n], ..Cert::new("ca", 2, issuer, signer) }
+            .ca()
+            .with(30, true, nc)
+            .der()
+    };
+    let mut cas = vec![ca(1, "root", 1, constraints(&[], &[(0x82, b"bank.example")]))];
+    cas.extend((2..8).map(|n| ca(n, "ca", 2, constraints(&[(0xa4, &big)], &[]))));
+    let mut leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.bank.example"]);
+    leaf.subject = big;
+    let leaf = leaf.der();
+    let chain: Vec<&[u8]> = [&leaf].into_iter().chain(&cas).map(Vec::as_slice).collect();
+    let t = std::time::Instant::now();
+    let got = verdict(&root(), &chain, "www.bank.example");
+    let took = t.elapsed();
+    assert_eq!(got, Err(Error::TooMuchWork));
+    assert!(took.as_millis() < 250, "{took:?}");
+}
+
+/// RFC 4518, 2.2 (which RFC 5280, 7.1 compares names by) makes a tab a space and drops other
+/// control characters, and OpenSSL does the first: an exclusion mustn't be escaped by one.
+#[test]
+fn a_control_character_does_not_escape_a_directory_exclusion() {
+    let nc = constraints(&[], &[(0xa4, &org("Bank Ltd"))]);
+    let ca = Cert::new("ca", 2, "root", 1).ca().with(30, true, nc).der();
+    let mut escaped = Vec::new();
+    for o in ["Bank Ltd", "bank  ltd", "Bank\tLtd", "Bank\nLtd", "Bank\t Ltd", "Ba\u{1}nk Ltd"] {
+        let mut leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.test.pbr"]);
+        leaf.subject = org(o);
+        if verdict(&root(), &[&leaf.der(), &ca], "www.test.pbr").is_ok() {
+            escaped.push(o);
+        }
+    }
+    assert!(escaped.is_empty(), "not excluded: {escaped:?}");
+}
+
+/// Every GeneralName kind has one tag in DER. A constraint with a wrong one (constructed where
+/// it is primitive, or of the private class) must not be read and then never compared.
+#[test]
+fn a_constraint_with_a_wrong_tag_is_not_silently_dropped() {
+    let leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.bank.example"]).der();
+    let mut dropped = Vec::new();
+    for tag in [0x82, 0xa2, 0xc2, 0xe2] {
+        let nc = constraints(&[(tag, b"test.pbr")], &[]);
+        let ca = Cert::new("ca", 2, "root", 1).ca().with(30, true, nc).der();
+        if verdict(&root(), &[&leaf, &ca], "www.bank.example").is_ok() {
+            dropped.push(format!("permitted DNS test.pbr, tag {tag:#x}"));
+        }
+    }
+    let mut leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.bank.example"]);
+    leaf.subject = org("Bank Ltd");
+    let leaf = leaf.der();
+    for tag in [0xa4, 0x84, 0xc4, 0xe4] {
+        let nc = constraints(&[], &[(tag, &org("Bank Ltd"))]);
+        let ca = Cert::new("ca", 2, "root", 1).ca().with(30, true, nc).der();
+        if verdict(&root(), &[&leaf, &ca], "www.bank.example").is_ok() {
+            dropped.push(format!("excluded directory name, tag {tag:#x}"));
+        }
+    }
+    assert!(dropped.is_empty(), "no longer constraints: {dropped:#?}");
+}
+
+/// RFC 5280, 4.2.1.10: a CA mustn't write empty constraints, and GeneralSubtrees has at least one
+/// (SIZE (1..MAX)). "Permitted: nothing" read as "no constraint" is the wrong way to fail.
+#[test]
+fn empty_constraints_are_not_no_constraints() {
+    let leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.bank.example"]).der();
+    let mut read = Vec::new();
+    for nc in [&[0x30u8, 0][..], &[0x30, 2, 0xa0, 0], &[0x30, 2, 0xa1, 0]] {
+        let ca = Cert::new("ca", 2, "root", 1).ca().with(30, true, nc.to_vec()).der();
+        if verdict(&root(), &[&leaf, &ca], "www.bank.example").is_ok() {
+            read.push(nc);
+        }
+    }
+    assert!(read.is_empty(), "no constraints at all: {read:02x?}");
+}
+
+/// Some CAs' software writes every key usage as two bytes, the second zero: two public roots do
+/// ("Trustwave Global ECC P256 (and P384) Certification Authority", in Ubuntu's store), and the
+/// Linux Vendor Firmware Service's CA. DER leaves the zero byte out (X.690, 11.2.2), but OpenSSL
+/// reads it, it is under the signature, and it can't mean anything else.
+#[test]
+fn a_key_usage_with_a_zero_byte_after_it_is_read() {
+    let root = Cert::new("root", 1, "root", 1).ca().der();
+    let ca = Cert::new("ca", 2, "root", 1)
+        .with(19, true, seq(&[&[1, 1, 0xff]]))
+        .with(15, true, vec![3, 3, 7, 6, 0])
+        .der();
+    let leaf = Cert::new("leaf", 3, "ca", 2)
+        .server(&["www.test.pbr"])
+        .with(15, true, vec![3, 3, 7, 0x80, 0])
+        .der();
+    assert_eq!(verdict(&root, &[&leaf, &ca], "www.test.pbr"), Ok(()));
+}
+
+/// Seven CAs and no root: the reason is the unknown issuer, not a path length.
+#[test]
+fn a_full_chain_to_an_unknown_root_says_so() {
+    let mut chain = vec![Cert::new("leaf", 20, "c1", 1).server(&["www.test.pbr"]).der()];
+    for i in 1..8u8 {
+        chain.push(Cert::new(&format!("c{i}"), i, &format!("c{}", i + 1), i + 1).ca().der());
+    }
+    let slices: Vec<&[u8]> = chain.iter().map(Vec::as_slice).collect();
+    assert_eq!(verdict(&root(), &slices[..7], "www.test.pbr"), Err(Error::UnknownIssuer));
+    assert_eq!(verdict(&root(), &slices, "www.test.pbr"), Err(Error::UnknownIssuer));
 }

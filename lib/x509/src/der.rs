@@ -232,16 +232,16 @@ impl<'a> Reader<'a> {
     }
 
     /// A BIT STRING of flags (as key usage is): its bytes and how many bits of the last are
-    /// unused, which DER requires to be as many as it can.
+    /// unused, which must be zero. (DER also drops trailing zeros, X.690, 11.2.2, but real CAs'
+    /// software leaves them, and they can't mean anything else.)
     pub fn bit_string_flags(&mut self) -> Result<(&'a [u8], u8), Error> {
         let v = self.read(tag::BIT_STRING)?;
         let (&unused, bits) = v.split_first().ok_or(Error::BadValue)?;
         if unused > 7 || (bits.is_empty() && unused != 0) {
             return Err(Error::BadValue);
         }
-        // The last bit used must be a 1: DER drops trailing zeros (X.690, 11.2.2).
         if let Some(last) = bits.last()
-            && last.trailing_zeros() != u32::from(unused)
+            && last & ((1u8 << unused) - 1) != 0
         {
             return Err(Error::BadValue);
         }

@@ -181,6 +181,9 @@ fn dns_excluded(name: &[u8], c: &[u8]) -> bool {
 fn same_attribute(a: Attribute<'_>, b: Attribute<'_>) -> Option<bool> {
     // UTF8String, PrintableString and IA5String, which are all UTF-8 (or ASCII, a part of it).
     let text = |t: u8| matches!(t, 0x0c | 0x13 | 0x16);
+    // Letters, digits, marks and spaces. Others can be the same to a person, or to the rules for
+    // comparing (a tab counts as a space, other control characters as nothing: RFC 4518, 2.2).
+    let plain = |v: &[u8]| v.iter().all(|b| (b' '..=b'~').contains(b));
     // Words, so that spaces at the ends don't count, nor how many there are between words.
     let words = |v: &[u8]| -> Vec<Vec<u8>> {
         let words = v.split(|b| *b == b' ').filter(|w| !w.is_empty());
@@ -190,7 +193,7 @@ fn same_attribute(a: Attribute<'_>, b: Attribute<'_>) -> Option<bool> {
         Some(false)
     } else if (a.1, a.2) == (b.1, b.2) || (text(a.1) && text(b.1) && words(a.2) == words(b.2)) {
         Some(true)
-    } else if text(a.1) && text(b.1) && a.2.is_ascii() && b.2.is_ascii() {
+    } else if text(a.1) && text(b.1) && plain(a.2) && plain(b.2) {
         Some(false)
     } else {
         None
@@ -229,12 +232,24 @@ fn ip_within(addr: &[u8], c: &[u8]) -> bool {
         && addr.iter().zip(&c[..half]).zip(&c[half..]).all(|((a, n), m)| a & m == n & m)
 }
 
+/// How many attributes may be compared for the directory names: each of a name's with each of a
+/// constraint's, at most.
+fn directory_comparisons(c: &Certificate<'_>, nc: &NameConstraints<'_>) -> usize {
+    if nc.permitted_directory.is_empty() && nc.excluded_directory.is_empty() {
+        return 0;
+    }
+    let attributes = |names: &mut dyn Iterator<Item = &&[u8]>| {
+        names.map(|n| 1 + name_parts(n).iter().map(Vec::len).sum::<usize>()).sum::<usize>()
+    };
+    attributes(&mut c.directory_names.iter().chain([&c.subject]))
+        * attributes(&mut nc.permitted_directory.iter().chain(&nc.excluded_directory))
+}
+
 /// How many comparisons [`names_allowed`] may make.
 fn comparisons(c: &Certificate<'_>, nc: &NameConstraints<'_>) -> usize {
     c.dns_names.len() * (nc.permitted_dns.len() + nc.excluded_dns.len())
         + c.ip_addresses.len() * (nc.permitted_ip.len() + nc.excluded_ip.len())
-        + (c.directory_names.len() + 1)
-            * (nc.permitted_directory.len() + nc.excluded_directory.len())
+        + directory_comparisons(c, nc)
 }
 
 /// Whether every name of `c` is allowed by `nc`.
@@ -400,10 +415,7 @@ impl Search<'_, '_, '_> {
                 Err(e) => self.note(e),
             }
         }
-        // An intermediate not yet on the path.
-        if path.len() + 1 >= MAX_CHAIN {
-            return Err(Error::PathTooLong);
-        }
+        // An intermediate not yet on the path. (There are fewer than `MAX_CHAIN`.)
         for i in 0..self.intermediates.len() {
             let candidate = &self.intermediates[i];
             if path.contains(&i) || candidate.subject != c.issuer {

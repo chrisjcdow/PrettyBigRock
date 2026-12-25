@@ -21,6 +21,8 @@ use alloc::vec::Vec;
 pub const MAX_CERT: usize = 16 * 1024;
 /// The most parts (relative distinguished names) a name may have.
 const MAX_NAME_PARTS: usize = 64;
+/// The most attributes one part may have (nearly all have one).
+const MAX_PART_ATTRIBUTES: usize = 16;
 /// The most names a certificate's subject alternative names, or a name constraint, may list.
 const MAX_NAMES: usize = 1024;
 
@@ -355,7 +357,12 @@ fn name<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], Error> {
         if set.is_empty() {
             return Err(Error::Der(DerError::BadValue));
         }
+        let mut attributes = 0;
         while !set.is_empty() {
+            attributes += 1;
+            if attributes > MAX_PART_ATTRIBUTES {
+                return Err(Error::TooLarge);
+            }
             attribute(&mut set)?;
         }
     }
@@ -389,10 +396,13 @@ pub(crate) fn name_parts(der: &[u8]) -> Vec<Vec<Attribute<'_>>> {
     out
 }
 
-/// The bit in [`Certificate::other_names`] for the GeneralName tagged `t` (0xa0, 0x81…).
+/// The bit in [`Certificate::other_names`] for the GeneralName tagged `t`, of a kind not
+/// compared: other name, e-mail, X.400 address, EDI party, web address, registered ID. Each kind
+/// has one right tag; a DNS name's or a directory name's number with a wrong one mustn't be taken
+/// for a kind of its own, or a constraint written so would never apply.
 fn kind_bit(t: u8) -> Result<u16, Error> {
-    match t & 0x1f {
-        n @ 0..=8 if t & 0x80 != 0 => Ok(1 << n),
+    match t {
+        0xa0 | 0x81 | 0xa3 | 0xa5 | 0x86 | 0x88 => Ok(1 << (t & 0x1f)),
         _ => Err(Error::BadExtension),
     }
 }
@@ -655,6 +665,9 @@ pub(crate) fn name_constraints<'a>(v: &mut Reader<'a>) -> Result<NameConstraints
     for (t, excluded) in [(tag::explicit(0), false), (tag::explicit(1), true)] {
         let Some(trees) = nc.optional(t)? else { continue };
         let mut trees = Reader::new(trees);
+        if trees.is_empty() {
+            return Err(Error::BadExtension);
+        }
         while !trees.is_empty() {
             let mut subtree = trees.sequence()?;
             let (t, value, _) = subtree.read_any()?;
@@ -680,5 +693,9 @@ pub(crate) fn name_constraints<'a>(v: &mut Reader<'a>) -> Result<NameConstraints
         }
     }
     nc.finish()?;
+    // One that constrains nothing isn't allowed: whatever was meant, it wasn't that.
+    if count == 0 {
+        return Err(Error::BadExtension);
+    }
     Ok(out)
 }
