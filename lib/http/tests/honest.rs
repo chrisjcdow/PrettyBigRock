@@ -54,3 +54,19 @@ fn a_location_with_a_space() {
     let from = Url::parse("https://site.example/").unwrap();
     assert_eq!(redirect(&from, "/my page").map(|u| u.path).as_deref(), Some("/my%20page"));
 }
+
+/// A value folded straight after its colon (or before nothing) is the value, without the
+/// spaces the fold became: `Head::headers` promises it trimmed, and `Content-Length` needs it.
+#[test]
+fn a_fold_at_a_values_end_leaves_no_space() {
+    for head in [
+        &b"HTTP/1.1 200 OK\r\nContent-Length:\r\n 2\r\n\r\nhi"[..],
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n \r\n\r\nhi",
+    ] {
+        let got = read(head);
+        assert_eq!(
+            got.map(|(h, b)| (h.header("content-length").map(String::from), b)),
+            Ok((Some("2".into()), b"hi".to_vec()))
+        );
+    }
+}

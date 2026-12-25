@@ -184,14 +184,21 @@ fn same_attribute(a: Attribute<'_>, b: Attribute<'_>) -> Option<bool> {
     // Letters, digits, marks and spaces. Others can be the same to a person, or to the rules for
     // comparing (a tab counts as a space, other control characters as nothing: RFC 4518, 2.2).
     let plain = |v: &[u8]| v.iter().all(|b| (b' '..=b'~').contains(b));
-    // Words, so that spaces at the ends don't count, nor how many there are between words.
-    let words = |v: &[u8]| -> Vec<Vec<u8>> {
-        let words = v.split(|b| *b == b' ').filter(|w| !w.is_empty());
-        words.map(<[u8]>::to_ascii_lowercase).collect()
+    // The same words, so that spaces at the ends don't count, nor how many there are between.
+    let same_words = |x: &[u8], y: &[u8]| {
+        let words = |v| <[u8]>::split(v, |b: &u8| *b == b' ').filter(|w| !w.is_empty());
+        let (mut x, mut y) = (words(x), words(y));
+        loop {
+            match (x.next(), y.next()) {
+                (None, None) => return true,
+                (Some(x), Some(y)) if x.eq_ignore_ascii_case(y) => {}
+                _ => return false,
+            }
+        }
     };
     if a.0 != b.0 {
         Some(false)
-    } else if (a.1, a.2) == (b.1, b.2) || (text(a.1) && text(b.1) && words(a.2) == words(b.2)) {
+    } else if (a.1, a.2) == (b.1, b.2) || (text(a.1) && text(b.1) && same_words(a.2, b.2)) {
         Some(true)
     } else if text(a.1) && text(b.1) && plain(a.2) && plain(b.2) {
         Some(false)
@@ -232,17 +239,22 @@ fn ip_within(addr: &[u8], c: &[u8]) -> bool {
         && addr.iter().zip(&c[..half]).zip(&c[half..]).all(|((a, n), m)| a & m == n & m)
 }
 
-/// How many attributes may be compared for the directory names: each of a name's with each of a
-/// constraint's, at most.
+/// What comparing the directory names may cost: each attribute of a name with each of a
+/// constraint's, and more for long ones, since comparing takes time in proportion to their length.
 fn directory_comparisons(c: &Certificate<'_>, nc: &NameConstraints<'_>) -> usize {
-    if nc.permitted_directory.is_empty() && nc.excluded_directory.is_empty() {
+    // How many names, their attributes (and the names themselves), and their bytes.
+    let size = |names: &mut dyn Iterator<Item = &&[u8]>| {
+        names.fold((0, 0, 0), |(count, attributes, bytes), n| {
+            let mine = 1 + name_parts(n).iter().map(Vec::len).sum::<usize>();
+            (count + 1, attributes + mine, bytes + n.len())
+        })
+    };
+    let limits = size(&mut nc.permitted_directory.iter().chain(&nc.excluded_directory));
+    if limits.0 == 0 {
         return 0;
     }
-    let attributes = |names: &mut dyn Iterator<Item = &&[u8]>| {
-        names.map(|n| 1 + name_parts(n).iter().map(Vec::len).sum::<usize>()).sum::<usize>()
-    };
-    attributes(&mut c.directory_names.iter().chain([&c.subject]))
-        * attributes(&mut nc.permitted_directory.iter().chain(&nc.excluded_directory))
+    let names = size(&mut c.directory_names.iter().chain([&c.subject]));
+    names.1 * limits.1 + (names.2 * limits.0 + limits.2 * names.0) / 64
 }
 
 /// How many comparisons [`names_allowed`] may make.

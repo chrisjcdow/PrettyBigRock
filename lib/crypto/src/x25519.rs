@@ -100,8 +100,10 @@ impl SecretKey {
     /// 8446, section 7.4.2). The check takes the same time whatever the result.
     pub fn agree(&self, theirs: &[u8; 32]) -> Option<Secret> {
         let mut shared = Secret::zeros(32);
-        clearing_stack::<4096, _>(|| ladder(&self.0, theirs, &mut shared));
-        let zero = hidden(u64::from(shared.iter().fold(0u8, |a, b| a | b))) == 0;
+        let zero = clearing_stack::<4096, _>(|| {
+            ladder(&self.0, theirs, &mut shared);
+            hidden(u64::from(shared.iter().fold(0u8, |a, b| a | b))) == 0
+        });
         if zero { None } else { Some(shared) }
     }
 }

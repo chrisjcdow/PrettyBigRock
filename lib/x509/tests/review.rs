@@ -523,3 +523,33 @@ fn a_full_chain_to_an_unknown_root_says_so() {
     assert_eq!(verdict(&root(), &slices[..7], "www.test.pbr"), Err(Error::UnknownIssuer));
     assert_eq!(verdict(&root(), &slices, "www.test.pbr"), Err(Error::UnknownIssuer));
 }
+
+/// What a comparison of two attributes costs grows with their length, and so must what it counts
+/// as.
+#[test]
+fn comparing_long_directory_names_is_bounded() {
+    let attr = |v: &str| seq(&[&tlv(0x31, &seq(&[&[6, 1, 0x2a], &tlv(0x0c, v.as_bytes())]))]);
+    let trees: Vec<Vec<u8>> = (0..650)
+        .map(|i: usize| attr(&char::from(b'0' + (i % 75) as u8).to_string().repeat(1 + i / 75)))
+        .collect();
+    let list: Vec<(u8, &[u8])> = trees.iter().map(|t| (0xa4, &t[..])).collect();
+    let many = constraints(&[], &list);
+    let ca = |n: u8, issuer: &str, signer: u8, nc: Vec<u8>| {
+        Cert { serial: vec![2, 1, n], ..Cert::new("ca", 2, issuer, signer) }
+            .ca()
+            .with(30, true, nc)
+            .der()
+    };
+    let mut cas = vec![ca(1, "root", 1, constraints(&[], &[(0x82, b"bank.example")]))];
+    cas.extend((2..8).map(|n| ca(n, "ca", 2, many.clone())));
+    let mut leaf = Cert::new("leaf", 3, "ca", 2).server(&["www.bank.example"]);
+    leaf.subject = attr(&"a ".repeat(7900));
+    let leaf = leaf.der();
+    assert!(leaf.len() <= 16384 && cas[1].len() <= 16384, "{} {}", leaf.len(), cas[1].len());
+    let chain: Vec<&[u8]> = [&leaf].into_iter().chain(&cas).map(Vec::as_slice).collect();
+    assert!(chain.iter().all(|c| Certificate::parse(c).is_ok()));
+    let t = std::time::Instant::now();
+    let got = verdict(&root(), &chain, "www.bank.example");
+    let took = t.elapsed();
+    assert!(took.as_millis() < 250, "{got:?} after {took:?}");
+}

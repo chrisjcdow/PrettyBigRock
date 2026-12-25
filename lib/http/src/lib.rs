@@ -482,9 +482,6 @@ fn parse_head(b: &[u8]) -> Result<Head, Error> {
     let status: u16 = code.parse().map_err(|_| Error::BadHead)?;
     let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines.filter(|l| !l.is_empty()) {
-        if headers.len() == MAX_HEADERS {
-            return Err(Error::HeadTooLarge);
-        }
         // A line that starts with white space goes on with the value before it: obsolete, but a
         // client must take it, as one space (RFC 9112, 5.2).
         if line.starts_with([' ', '\t']) {
@@ -496,12 +493,19 @@ fn parse_head(b: &[u8]) -> Result<Head, Error> {
             value.push_str(line.trim_matches([' ', '\t']));
             continue;
         }
+        if headers.len() == MAX_HEADERS {
+            return Err(Error::HeadTooLarge);
+        }
         // White space before the colon is refused (5.1).
         let (name, value) = line.split_once(':').ok_or(Error::BadHead)?;
         if name.is_empty() || name.bytes().any(|b| b <= b' ' || b >= 0x7f) || control(value) {
             return Err(Error::BadHead);
         }
-        headers.push((name.to_ascii_lowercase(), value.trim_matches([' ', '\t']).to_string()));
+        headers.push((name.to_ascii_lowercase(), value.to_string()));
+    }
+    // (Trimmed last of all, as a fold may have put a space at either end.)
+    for (_, value) in &mut headers {
+        *value = value.trim_matches([' ', '\t']).to_string();
     }
     Ok(Head { status, reason: reason.to_string(), headers })
 }
