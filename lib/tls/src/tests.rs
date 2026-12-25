@@ -404,3 +404,57 @@ fn against_openssl_refusals() {
     let e = fetch(config(root, now(), true), s.port, "www.test.pbr").err();
     assert!(matches!(e, Some(Error::PeerAlert(_) | Error::Version | Error::Closed)), "{e:?}");
 }
+
+#[test]
+fn exported_keys_match_openssls() {
+    let dir = Scratch::new("export");
+    let Some(root) = pki(&dir.0, KEYS[1].1, "10", "TLS Test Root") else {
+        std::eprintln!("skipped: no openssl");
+        return;
+    };
+    // Both hash lengths. Without `-www`, the server prints what it exports for the label.
+    for suite in ["TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"] {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let out = dir.0.join(suite);
+        let child = Command::new("openssl")
+            .current_dir(&dir.0)
+            .args(["s_server", "-accept", &std::format!("127.0.0.1:{port}")])
+            .args(["-cert", "server.pem", "-key", "server.key", "-ciphersuites", suite])
+            .args(["-keymatexport", "EXPORTER-test", "-keymatexportlen", "32"])
+            // (It ends when its input does, so it is given one that stays open.)
+            .stdin(Stdio::piped())
+            .stdout(std::fs::File::create(&out).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _server = Server { child, port };
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut sock = loop {
+            match TcpStream::connect(("127.0.0.1", port)) {
+                Ok(s) => break s,
+                Err(e) if std::time::Instant::now() > until => panic!("no server: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let mut c = Client::new(config(root.clone(), now(), true), "www.test.pbr");
+        assert_eq!(c.export(b"EXPORTER-test", b"", 32), None, "nothing to export yet");
+        let mut buf = [0u8; 4096];
+        while !c.is_connected() {
+            sock.write_all(&c.take_outgoing()).unwrap();
+            let n = sock.read(&mut buf).unwrap();
+            c.receive(&buf[..n]).unwrap();
+        }
+        sock.write_all(&c.take_outgoing()).unwrap();
+        let ours = c.export(b"EXPORTER-test", b"", 32).unwrap();
+        let hex: String = ours.iter().map(|b| std::format!("{b:02X}")).collect();
+        // The server prints once it has our Finished.
+        while !std::fs::read_to_string(&out).unwrap().contains(&hex) {
+            let printed = std::fs::read_to_string(&out).unwrap();
+            assert!(std::time::Instant::now() < until, "{suite}: no {hex} in: {printed}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Another label, and another context, give something else.
+        assert_ne!(ours, c.export(b"EXPORTER-tesu", b"", 32).unwrap());
+        assert_ne!(ours, c.export(b"EXPORTER-test", b"x", 32).unwrap());
+    }
+}

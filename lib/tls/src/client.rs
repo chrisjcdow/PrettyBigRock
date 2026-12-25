@@ -166,6 +166,8 @@ mod ext {
     pub const SUPPORTED_GROUPS: u16 = 10;
     pub const SIGNATURE_ALGORITHMS: u16 = 13;
     pub const ALPN: u16 = 16;
+    /// RFC 8449.
+    pub const RECORD_SIZE_LIMIT: u16 = 28;
     pub const SUPPORTED_VERSIONS: u16 = 43;
     pub const COOKIE: u16 = 44;
     pub const KEY_SHARE: u16 = 51;
@@ -238,11 +240,14 @@ pub struct Client {
     certificate_requested: Option<Vec<u8>>,
     leaf: Vec<u8>,
     alpn: Option<Vec<u8>>,
+    /// The most data the server lets us put in a record.
     record_limit: usize,
     s_hs: Secret,
     c_hs: Secret,
     s_ap: Secret,
     c_ap: Secret,
+    /// What [`Client::export`] draws from, once connected.
+    exporter: Secret,
     read: Option<Protection>,
     write: Option<Protection>,
     incoming: Vec<u8>,
@@ -303,6 +308,7 @@ impl Client {
             c_hs: Secret(Vec::new()),
             s_ap: Secret(Vec::new()),
             c_ap: Secret(Vec::new()),
+            exporter: Secret(Vec::new()),
             read: None,
             write: None,
             incoming: Vec::new(),
@@ -362,6 +368,9 @@ impl Client {
                         with_length(x, 2, |l| with_length(l, 1, |n| n.extend_from_slice(p)));
                     });
                 }
+                // The largest record we take (RFC 8449), content type included: TLS's own limit.
+                // Saying so lets a server with less memory than that say its own.
+                extension(e, ext::RECORD_SIZE_LIMIT, |x| put_u16(x, MAX_PLAINTEXT as u16 + 1));
                 extension(e, ext::SUPPORTED_VERSIONS, |x| {
                     with_length(x, 1, |l| put_u16(l, 0x0304))
                 });
@@ -771,6 +780,17 @@ impl Client {
                 // The server acknowledges our server name with an empty one.
                 ext::SERVER_NAME if v.is_empty() => {}
                 ext::SUPPORTED_GROUPS => {}
+                ext::RECORD_SIZE_LIMIT => {
+                    let mut x = Reader::new(v);
+                    let limit = usize::from(x.u16().map_err(decode)?);
+                    x.finish().map_err(decode)?;
+                    // 64 is the least allowed. The limit counts the content type's byte, which
+                    // isn't data; our handshake messages are all smaller than any limit.
+                    if limit < 64 {
+                        return Err(Error::Protocol(alert::ILLEGAL_PARAMETER));
+                    }
+                    self.record_limit = (limit - 1).min(MAX_PLAINTEXT);
+                }
                 ext::ALPN if self.config.alpn.is_some() => {
                     let mut x = Reader::new(v);
                     let mut list = Reader::new(x.vec16().map_err(decode)?);
@@ -889,6 +909,8 @@ impl Client {
             Secret(keys::derive_secret(suite, &master.0, b"c ap traffic", &through_finished));
         self.s_ap =
             Secret(keys::derive_secret(suite, &master.0, b"s ap traffic", &through_finished));
+        self.exporter =
+            Secret(keys::derive_secret(suite, &master.0, b"exp master", &through_finished));
         self.read = Some(protection(suite, &self.s_ap.0)?);
         self.send_ccs();
         // An empty Certificate if the server asked for one: we have none to give.
@@ -984,6 +1006,16 @@ impl Client {
         n
     }
 
+    /// `len` secret bytes (at most 32) that only this connection's two ends can work out, for
+    /// another protocol to use as keys (RFC 8446, section 7.5; NTS makes its keys so). `label`
+    /// and `context` say what for: different ones give unrelated bytes. `None` until connected.
+    pub fn export(&self, label: &[u8], context: &[u8], len: usize) -> Option<Vec<u8>> {
+        if self.exporter.0.is_empty() || len > 32 {
+            return None;
+        }
+        Some(keys::export(self.suite?, &self.exporter.0, label, context, len))
+    }
+
     /// Says we are closing (close_notify); nothing more can be written.
     pub fn close(&mut self) {
         if self.state == State::Connected {
@@ -1045,4 +1077,41 @@ fn parse_ip(host: &str) -> Option<Vec<u8>> {
         return Some(a.octets().to_vec());
     }
     h.parse::<core::net::Ipv6Addr>().ok().map(|a| a.octets().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Anyone;
+
+    impl Verifier for Anyone {
+        fn verify(&self, _: &[&[u8]], _: ServerName<'_>) -> Result<(), path::Error> {
+            Ok(())
+        }
+    }
+
+    /// The record limit after EncryptedExtensions holding this record_size_limit extension.
+    /// (OpenSSL doesn't have the extension, so its server can't check this one for us.)
+    fn limit(extension: &[u8]) -> Result<usize, Error> {
+        let random = Box::new(|out: &mut [u8]| out.fill(1));
+        let config = Config { verifier: Box::new(Anyone), aes_first: true, alpn: None, random };
+        let mut c = Client::new(config, "a.example");
+        let mut body = Vec::new();
+        with_length(&mut body, 2, |e| {
+            super::extension(e, ext::RECORD_SIZE_LIMIT, |x| x.extend_from_slice(extension));
+        });
+        c.encrypted_extensions(&body).map(|()| c.record_limit)
+    }
+
+    #[test]
+    fn the_servers_record_limit_is_kept() {
+        assert_eq!(limit(&[0, 64]), Ok(63), "one byte is the content type's");
+        assert_eq!(limit(&[0x10, 1]), Ok(4096));
+        assert_eq!(limit(&[0xff, 0xff]), Ok(MAX_PLAINTEXT), "never more than TLS's own");
+        assert_eq!(limit(&[0, 63]), Err(Error::Protocol(alert::ILLEGAL_PARAMETER)));
+        for bad in [&[][..], &[1], &[1, 0, 0]] {
+            assert!(limit(bad).is_err(), "{bad:?}");
+        }
+    }
 }

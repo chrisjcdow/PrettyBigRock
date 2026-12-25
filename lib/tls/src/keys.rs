@@ -15,6 +15,7 @@ use crate::suite::Suite;
 use alloc::vec::Vec;
 use pbr_crypto::hmac::{Hmac, hkdf_expand, hkdf_extract};
 use pbr_crypto::sha2::{Sha256, Sha384};
+use pbr_crypto::wipe::wipe;
 
 /// HKDF-Expand-Label (section 7.1): `len` bytes from `secret` for `label` (to which "tls13 " is
 /// prefixed) and `context`.
@@ -94,6 +95,18 @@ pub fn finished(suite: Suite, base: &[u8], transcript_hash: &[u8]) -> Vec<u8> {
         32 => Hmac::<Sha256>::mac(&key, transcript_hash).to_vec(),
         _ => Hmac::<Sha384>::mac(&key, transcript_hash).to_vec(),
     }
+}
+
+/// Bytes for another protocol, from the exporter master secret (section 7.5).
+pub fn export(suite: Suite, secret: &[u8], label: &[u8], context: &[u8], len: usize) -> Vec<u8> {
+    let mut mine = derive_secret(suite, secret, label, &empty_hash(suite));
+    let context = match suite.hash_len() {
+        32 => Sha256::digest(context).to_vec(),
+        _ => Sha384::digest(context).to_vec(),
+    };
+    let out = expand_label(suite, &mine, b"exporter", &context, len);
+    wipe(&mut mine);
+    out
 }
 
 /// The next traffic secret after a key update (section 7.2).
