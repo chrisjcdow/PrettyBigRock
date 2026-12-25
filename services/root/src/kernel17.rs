@@ -112,8 +112,12 @@ pub fn run(machine: Option<u32>) -> Outcome {
         .map_err(|e| format!("putting it back: {e}"))?;
     let (m4, w4) = now_both()?;
     let left = w4 as i128 - expected(m4);
-    if left.abs() > 1_000 {
-        return Err(format!("the clock was put back {left} ns out"));
+    // The slew went on, at 500 millionths, from `m3` until the kernel stopped it: how long that
+    // was depends on the machine (an emulated one can take milliseconds), but not more than until
+    // `m4`. A few nanoseconds more for rounding.
+    let slewed = i128::from(m4 - m3) / 2000 + 4;
+    if left.abs() > slewed {
+        return Err(format!("the clock was put back {left} ns out, when {slewed} is the most"));
     }
     let _ = note.wait(time::NOW);
     originals()
