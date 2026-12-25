@@ -162,11 +162,14 @@ fn what_is_refused() {
     ] {
         assert_eq!(both(bad).2, Err(Error::BadFraming), "{}", String::from_utf8_lossy(bad));
     }
-    // Heads that can't be read: another version, a folded header, a space before the colon.
+    // Heads that can't be read: another version, a folded line before any header, a space before the colon.
     for bad in [
         &b"HTTP/2 200 OK\r\n\r\n"[..],
         b"HTTP/1.1 20x OK\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nA: b\r\n folded\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\n folded\r\nA: b\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nA: b\r\n \x1b[2J\r\n\r\n",
+        b"HTTP/1.1 200 OK\nA: b\n\n",
+        b"\nHTTP/1.1 200 OK\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nA : b\r\n\r\n",
         b"HTTP/1.1 200 \x1b[2J\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nA: b\nC: d\r\n\r\n",

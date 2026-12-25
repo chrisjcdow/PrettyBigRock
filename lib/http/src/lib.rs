@@ -159,7 +159,13 @@ pub fn request(url: &Url, head: bool) -> String {
 /// the things that listen there, on this machine or its network, trust whoever can reach them, and
 /// a site mustn't be able to make us ask them for something.
 pub fn redirect(from: &Url, location: &str) -> Option<Url> {
-    let location = location.trim();
+    // Spaces, which a URL can't have but sites send, are written as browsers write them. What
+    // couldn't be read (see `parse_head`) can't be asked for.
+    let location = location.trim().replace(' ', "%20");
+    let location = location.as_str();
+    if location.contains('\u{fffd}') {
+        return None;
+    }
     // Absolute if it starts with a scheme (RFC 3986, 3.1): `mailto:someone` is, and isn't a page
     // of this site; `/login?next=https://…` isn't, as its first colon comes later.
     let absolute = location.split_once(':').is_some_and(|(scheme, _)| {
@@ -314,6 +320,17 @@ impl Response {
             let mut from = before;
             let (head, old) = loop {
                 let end = find_end(&self.head_bytes, from);
+                // A line that ends with a newline alone: refused as soon as it is seen, or the
+                // blank line looked for would never come. (Only within the limit, so that it
+                // doesn't matter how the bytes arrive.)
+                let left = MAX_HEAD.saturating_sub(self.interim);
+                let upto = end.unwrap_or(self.head_bytes.len()).min(left);
+                let lines = &self.head_bytes[from.saturating_sub(1).min(upto)..upto];
+                if lines.first() == Some(&b'\n') && from == 0
+                    || lines.windows(2).any(|w| w[1] == b'\n' && w[0] != b'\r')
+                {
+                    return Err(Error::BadHead);
+                }
                 if self.interim + end.unwrap_or(self.head_bytes.len()) > MAX_HEAD {
                     return Err(Error::HeadTooLarge);
                 }
@@ -441,7 +458,9 @@ fn find_end(b: &[u8], from: usize) -> Option<usize> {
 
 /// The status line and headers (RFC 9112, sections 4 and 5).
 fn parse_head(b: &[u8]) -> Result<Head, Error> {
-    let text = core::str::from_utf8(b).map_err(|_| Error::BadHead)?;
+    // Values and the status text may have bytes of no known encoding (RFC 9110, 5.5; old servers
+    // write Latin-1): each that isn't UTF-8 becomes U+FFFD, the mark for "unreadable".
+    let text = String::from_utf8_lossy(b);
     let mut lines = text.split("\r\n");
     let status_line = lines.next().ok_or(Error::BadHead)?;
     let mut parts = status_line.splitn(3, ' ');
@@ -461,13 +480,23 @@ fn parse_head(b: &[u8]) -> Result<Head, Error> {
         return Err(Error::BadHead);
     }
     let status: u16 = code.parse().map_err(|_| Error::BadHead)?;
-    let mut headers = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines.filter(|l| !l.is_empty()) {
         if headers.len() == MAX_HEADERS {
             return Err(Error::HeadTooLarge);
         }
-        // Folded lines (starting with a space) are obsolete and refused (RFC 9112, 5.2), as is
-        // white space before the colon (5.1).
+        // A line that starts with white space goes on with the value before it: obsolete, but a
+        // client must take it, as one space (RFC 9112, 5.2).
+        if line.starts_with([' ', '\t']) {
+            let (_, value) = headers.last_mut().ok_or(Error::BadHead)?;
+            if control(line) {
+                return Err(Error::BadHead);
+            }
+            value.push(' ');
+            value.push_str(line.trim_matches([' ', '\t']));
+            continue;
+        }
+        // White space before the colon is refused (5.1).
         let (name, value) = line.split_once(':').ok_or(Error::BadHead)?;
         if name.is_empty() || name.bytes().any(|b| b <= b' ' || b >= 0x7f) || control(value) {
             return Err(Error::BadHead);

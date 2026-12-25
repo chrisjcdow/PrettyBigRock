@@ -66,6 +66,8 @@ pub struct Connection {
 thread_local! {
     /// The next write gets only this many bytes out before its deadline.
     static STUCK_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+    /// How many bytes have been written.
+    static WROTE: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Connection {
@@ -94,6 +96,7 @@ impl Connection {
     pub fn write_all(&mut self, data: &[u8], _: u64) -> Result<(), Error> {
         let n = STUCK_AFTER.take().unwrap_or(data.len()).min(data.len());
         self.sent.extend_from_slice(&data[..n]);
+        WROTE.set(WROTE.get() + n);
         if n < data.len() { Err(Error::TimedOut) } else { Ok(()) }
     }
 }
@@ -218,4 +221,61 @@ fn a_write_that_timed_out_leaves_no_hole() {
     assert!(first.is_err());
     let second = t.write_all(b"and then log out", time::after_ms(1000));
     assert!(second.is_err(), "taken, though the server can read nothing after half a record");
+}
+
+/// `lib/socket`'s `Connection::read` gives what has arrived whatever the time is; so must this
+/// ("reads and writes like the connection does"). An app that polls with a deadline of now is
+/// otherwise never given anything, and never told of the end.
+#[test]
+fn what_has_arrived_is_given_whatever_the_time() {
+    let mut step = 0;
+    let mut t = stream(move |s| {
+        step += 1;
+        match step {
+            1 => Some(s.seal(23, b"page")),
+            _ => Some(s.seal(21, &[1, 0])),
+        }
+    });
+    let mut buf = [0; 100];
+    let got: Vec<_> = (0..20).map(|_| t.read(&mut buf, time::now())).collect();
+    assert!(got.contains(&Ok(4)), "20 polls of a connection with data ready: {got:?}");
+}
+
+/// Reading into no room answers 0 at once, as `Connection::read` does; it doesn't wait, and
+/// doesn't gather whatever the server sends in memory.
+#[test]
+fn a_read_with_no_room_doesnt_gather_the_page() {
+    use std::rc::Rc;
+    let sent = Rc::new(Cell::new(0usize));
+    let count = sent.clone();
+    let mut t = stream(move |s| {
+        count.set(count.get() + 16_000);
+        (count.get() < 64 << 20).then(|| s.seal(23, &[b'x'; 16_000]))
+    });
+    let got = t.read(&mut [], time::after_ms(1000));
+    assert!(sent.get() <= 32_000, "{got:?} after taking {} bytes into memory", sent.get());
+}
+
+/// "Half a record may have gone, and the server could make nothing of what came after it: so
+/// nothing may" (`flush`): not `close`'s alert either.
+#[test]
+fn a_close_after_half_a_record_sends_nothing() {
+    let mut t = stream(|s| Some(s.seal(23, b"x")));
+    STUCK_AFTER.set(Some(10));
+    assert!(t.write_all(b"pay 100 pounds to alice", time::after_ms(1000)).is_err());
+    let before = WROTE.get();
+    t.close();
+    assert_eq!(WROTE.get() - before, 0, "bytes sent after half a record");
+}
+
+/// A server may answer and stop listening while the application still writes (HTTP's 413, RFC
+/// 9110, 15.5.14). The write fails; the answer, already here, can still be read, as it can
+/// from a `Connection`.
+#[test]
+fn an_answer_is_read_after_a_write_failed() {
+    let mut t = stream(|s| Some(s.seal(23, b"413 too much")));
+    STUCK_AFTER.set(Some(10));
+    assert!(t.write_all(&[b'x'; 5000], time::after_ms(1000)).is_err());
+    let mut buf = [0; 100];
+    assert_eq!(t.read(&mut buf, time::after_ms(1000)), Ok(12));
 }

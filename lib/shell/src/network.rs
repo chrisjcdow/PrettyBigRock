@@ -197,7 +197,10 @@ pub fn ping_summary(sent: u32, times: &[u64]) -> String {
 /// without a scheme (plain HTTP); or what is wrong with it. `lib/http` does the reading, so that
 /// there is one idea of what a URL means; this only finds words for what it refuses.
 pub fn url(text: &str) -> Result<Url, &'static str> {
-    let whole = if text.contains("://") { String::from(text) } else { format!("http://{text}") };
+    // A scheme comes before anything else: `example.com/?next=https://…` has none.
+    let before = text.split(['/', '?', '#']).next().unwrap_or("");
+    let scheme = before.ends_with(':') && text[before.len()..].starts_with("//");
+    let whole = if scheme { String::from(text) } else { format!("http://{text}") };
     if let Some(url) = Url::parse(&whole) {
         return Ok(url);
     }
@@ -431,6 +434,15 @@ mod tests {
             ("[nonsense]", "that isn't an IPv6"),
         ] {
             assert!(url(bad).unwrap_err().starts_with(why), "{bad}");
+        }
+    }
+
+    /// A URL typed without its scheme, with another URL in its query. (`lib/http`'s
+    /// `redirect` was taught the same thing in round 1.)
+    #[test]
+    fn a_url_in_the_query_isnt_the_scheme() {
+        for typed in ["example.com/login?next=https://example.com/", "example.com/#a://b"] {
+            assert_eq!(url(typed).map(|u| u.host).as_deref(), Ok("example.com"), "{typed}");
         }
     }
 

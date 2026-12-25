@@ -204,6 +204,9 @@ const KEY_UPDATE_AFTER: u64 = 1 << 24;
 /// ones, ChangeCipherSpecs). Each costs the server little and us some work, so a stranger could
 /// keep us busy with them for ever; no honest server sends so many.
 const MAX_EMPTY_RECORDS: u32 = 32;
+/// The most session tickets taken (and dropped: we don't resume). Servers send a few after the
+/// handshake, how many being their administrator's choice, so they aren't counted with the above.
+const MAX_TICKETS: u32 = 256;
 /// The longest cookie a HelloRetryRequest may give us to send back. (RFC 8446 has no limit but
 /// 64 KiB; this keeps our second ClientHello within one record.)
 const MAX_COOKIE: usize = 4096;
@@ -242,6 +245,8 @@ pub struct Client {
     update_owed: bool,
     /// Records in a row that brought the application nothing.
     empty_records: u32,
+    /// Session tickets so far.
+    tickets: u32,
     leaf: Vec<u8>,
     alpn: Option<Vec<u8>>,
     /// The most data the server lets us put in a record.
@@ -306,6 +311,7 @@ impl Client {
             certificate_requested: false,
             update_owed: false,
             empty_records: 0,
+            tickets: 0,
             leaf: Vec::new(),
             alpn: None,
             record_limit: MAX_PLAINTEXT,
@@ -638,7 +644,14 @@ impl Client {
                 Ok(())
             }
             (State::Finished, msg::FINISHED) => self.finished(body, whole),
-            (State::Connected, msg::NEW_SESSION_TICKET) => Ok(()),
+            (State::Connected, msg::NEW_SESSION_TICKET) => {
+                self.tickets += 1;
+                self.empty_records = self.empty_records.saturating_sub(1);
+                if self.tickets > MAX_TICKETS {
+                    return Err(Error::Protocol(alert::UNEXPECTED_MESSAGE));
+                }
+                Ok(())
+            }
             (State::Connected, msg::KEY_UPDATE) => self.key_update(body),
             _ => Err(Error::Protocol(alert::UNEXPECTED_MESSAGE)),
         }
@@ -1044,10 +1057,11 @@ impl Client {
             return Err(Error::Closed);
         }
         for chunk in data.chunks(self.record_limit) {
-            if self.write.as_ref().is_some_and(|w| w.count() >= KEY_UPDATE_AFTER) {
-                self.update_our_keys(true)?;
-            } else if self.update_owed {
+            // (An answer never asks in its turn, even if ours is due as well: 4.6.3.)
+            if self.update_owed {
                 self.update_our_keys(false)?;
+            } else if self.write.as_ref().is_some_and(|w| w.count() >= KEY_UPDATE_AFTER) {
+                self.update_our_keys(true)?;
             }
             if let Some(w) = &mut self.write {
                 w.seal(content::APPLICATION_DATA, chunk, &mut self.outgoing);

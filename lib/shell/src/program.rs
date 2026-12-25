@@ -250,12 +250,25 @@ impl Fetching {
         }
     }
 
+    /// Says we are done, where there is a way to (TLS's close_notify).
+    fn close(&mut self) {
+        if let Fetching::Tls(t) = self {
+            t.close();
+        }
+    }
+
     fn read(&mut self, out: &mut [u8], deadline: u64) -> Result<usize, Reason> {
         match self {
             Fetching::Plain(c) => c.read(out, deadline).map_err(connection_reason),
             Fetching::Tls(t) => t.read(out, deadline).map_err(tls_reason),
         }
     }
+}
+
+/// Where an answer redirects to (RFC 9110, 15.4), if it does.
+fn redirects_to(head: &pbr_http::Head) -> Option<&str> {
+    let moved = matches!(head.status, 301 | 302 | 303 | 307 | 308);
+    head.header("location").filter(|_| moved)
 }
 
 /// Whether an answer is the page asked for (RFC 9110, 15.3), not a redirect or an error's page:
@@ -729,10 +742,7 @@ impl<C: Console> Shell<C> {
             let (head, body, total, ns) = self.fetch_once(&url, saving.as_deref_mut())?;
             // A redirect (RFC 9110, 15.4) is followed, up to ten times, never from https to
             // plain http (note 0039, section 5).
-            let location = head.header("location");
-            if matches!(head.status, 301 | 302 | 303 | 307 | 308)
-                && let Some(location) = location
-            {
+            if let Some(location) = redirects_to(&head) {
                 let Some(next) = pbr_http::redirect(&url, location) else {
                     return Err(Reason::Text(format!(
                         "the site redirects to {location}, which isn't followed (from https to \
@@ -829,7 +839,14 @@ impl<C: Console> Shell<C> {
                 s.write(&arrived)?;
             }
             arrived.clear();
+            // The words that come with a redirect, or with an error when a page was to be saved,
+            // aren't shown, so they aren't waited for, nor does it matter if they are cut short.
+            let unwanted = |h| redirects_to(h).is_some() || saving.is_some() && !is_page(h);
+            if response.head().is_some_and(unwanted) {
+                break;
+            }
         }
+        connection.close();
         let head = response.head().cloned().ok_or(Reason::text("the server sent nothing"))?;
         Ok((head, body, response.body_len, time::now() - started))
     }

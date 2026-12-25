@@ -39,9 +39,12 @@ pub enum StreamError {
 pub struct TlsStream {
     conn: Connection,
     client: Client,
-    /// Why no more can be read or written, once something went wrong: the same answer every time,
-    /// so that an error never turns into "the end".
-    failed: Option<StreamError>,
+    /// Why no more can be read, once something went wrong: the same answer every time, so that
+    /// an error never turns into "the end".
+    read_failed: Option<StreamError>,
+    /// Why no more can be written. (Apart, as a server may answer early and stop listening: its
+    /// answer can still be read.)
+    write_failed: Option<StreamError>,
 }
 
 impl TlsStream {
@@ -85,10 +88,15 @@ impl TlsStream {
     ) -> Result<TlsStream, StreamError> {
         let deadline = time::after_ms(u64::from(timeout_ms));
         let (conn, _) = net.connect(host, port, timeout_ms).map_err(StreamError::Socket)?;
-        let mut s = TlsStream { conn, client: Client::new(config, host), failed: None };
+        let mut s = TlsStream {
+            conn,
+            client: Client::new(config, host),
+            read_failed: None,
+            write_failed: None,
+        };
         while !s.client.is_connected() {
             s.flush(deadline)?;
-            s.fill(deadline)?;
+            s.fill(deadline, true)?;
         }
         s.flush(deadline)?;
         Ok(s)
@@ -97,70 +105,80 @@ impl TlsStream {
     /// Sends what the client has to send. If that fails part way, half a record may have gone,
     /// and the server could make nothing of what came after it: so nothing may.
     fn flush(&mut self, deadline: u64) -> Result<(), StreamError> {
+        if let Some(e) = self.write_failed {
+            return Err(e);
+        }
         let out = self.client.take_outgoing();
         if out.is_empty() {
             return Ok(());
         }
-        self.conn.write_all(&out, deadline).map_err(|e| self.fail(StreamError::Socket(e)))
-    }
-
-    /// Notes `e` as why the stream no longer works, if nothing else was.
-    fn fail(&mut self, e: StreamError) -> StreamError {
-        *self.failed.get_or_insert(e)
+        self.conn.write_all(&out, deadline).map_err(|e| {
+            let e = StreamError::Socket(e);
+            self.write_failed = Some(e);
+            e
+        })
     }
 
     /// Gives the client what has arrived (waiting for something, until `deadline`).
-    fn fill(&mut self, deadline: u64) -> Result<(), StreamError> {
+    fn fill(&mut self, deadline: u64, look_at_clock: bool) -> Result<(), StreamError> {
         // `Connection::read` looks at the clock only when it has to wait, and a server may always
         // have more ready, none of it any use to us.
-        if time::now() >= deadline {
+        if look_at_clock && time::now() >= deadline {
             return Err(StreamError::Socket(SocketError::TimedOut));
         }
         let mut buf = [0u8; 16 * 1024];
         // (Running out of time isn't noted as a failure: nothing is lost, and more may come.)
         let n = self.conn.read(&mut buf, deadline).map_err(StreamError::Socket)?;
         if n == 0 {
-            return Err(self.fail(StreamError::Truncated));
+            self.read_failed = Some(StreamError::Truncated);
+            return Err(StreamError::Truncated);
         }
-        if let Err(e) = self.client.receive(&buf[..n]) {
-            let e = self.fail(StreamError::Tls(e));
-            // The alert owed goes out if it can.
-            let _ = self.flush(deadline);
-            return Err(e);
-        }
-        self.flush(deadline)
+        let r = self.client.receive(&buf[..n]).map_err(StreamError::Tls);
+        self.read_failed = r.err();
+        // What the client owes (the rest of the handshake, an alert) goes out if it can; if it
+        // can't, that is the next write's failure, not this read's.
+        let _ = self.flush(deadline);
+        r
     }
 
     /// Sends all of `data`, by `deadline`.
     pub fn write_all(&mut self, data: &[u8], deadline: u64) -> Result<(), StreamError> {
-        if let Some(e) = self.failed {
+        if let Some(e) = self.write_failed {
             return Err(e);
         }
-        self.client.write(data).map_err(StreamError::Tls)?;
+        let why = self.read_failed;
+        self.client.write(data).map_err(|e| why.unwrap_or(StreamError::Tls(e)))?;
         self.flush(deadline)
     }
 
     /// Reads up to `out.len()` bytes of the server's data, waiting until `deadline`. 0 once the
     /// server has said it is done (close_notify); if the connection ends without that, what
-    /// arrived is given first and then [`StreamError::Truncated`].
+    /// arrived is given first and then [`StreamError::Truncated`]. What has already arrived is
+    /// given even if `deadline` has passed, as `Connection::read` does; and 0 at once if `out` is
+    /// empty.
     pub fn read(&mut self, out: &mut [u8], deadline: u64) -> Result<usize, StreamError> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let mut again = false;
         loop {
             let n = self.client.read(out);
             if n > 0 {
                 return Ok(n);
             }
-            if let Some(e) = self.failed {
+            if let Some(e) = self.read_failed {
                 return Err(e);
             }
             if self.client.peer_closed() {
                 return Ok(0);
             }
             // (An error is given once what came before it has been read.)
-            if let Err(e) = self.fill(deadline)
-                && self.failed.is_none()
+            if let Err(e) = self.fill(deadline, again)
+                && self.read_failed.is_none()
             {
                 return Err(e);
             }
+            again = true;
         }
     }
 
