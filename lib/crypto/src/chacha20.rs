@@ -65,7 +65,10 @@ pub fn block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
 /// 32-bit block counter would run out (256 GiB from one nonce), which no caller here comes near.
 pub fn xor(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8]) {
     for (i, chunk) in data.chunks_mut(64).enumerate() {
-        let n = counter.checked_add(i as u32).expect("ChaCha20's block counter ran out");
+        let n = u32::try_from(i)
+            .ok()
+            .and_then(|i| counter.checked_add(i))
+            .expect("ChaCha20's block counter ran out");
         let mut stream = block(key, n, nonce);
         for (d, s) in chunk.iter_mut().zip(stream.iter()) {
             *d ^= s;

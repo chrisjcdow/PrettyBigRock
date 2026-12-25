@@ -22,6 +22,15 @@ pub fn wipe(bytes: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
+/// The same for 64-bit words.
+pub fn wipe_u64(words: &mut [u64]) {
+    for w in words.iter_mut() {
+        // SAFETY: as in `wipe`, for one aligned `u64`.
+        unsafe { core::ptr::write_volatile(w, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 /// The same for 32-bit words.
 pub fn wipe_u32(words: &mut [u32]) {
     for w in words.iter_mut() {

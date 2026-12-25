@@ -109,9 +109,16 @@ impl Sha256 {
         for (chunk, word) in out.chunks_exact_mut(4).zip(self.state) {
             chunk.copy_from_slice(&word.to_be_bytes());
         }
+        out
+    }
+}
+
+/// `drop` is what Rust runs when a value goes away. What is hashed may be a secret, or keyed with
+/// one (HMAC's state is as good as its key), so a finished or abandoned hash leaves nothing.
+impl Drop for Sha256 {
+    fn drop(&mut self) {
         crate::wipe::wipe(&mut self.buffer);
         crate::wipe::wipe_u32(&mut self.state);
-        out
     }
 }
 
@@ -317,13 +324,15 @@ impl Engine512 {
         for (chunk, word) in out.chunks_exact_mut(8).zip(self.state) {
             chunk.copy_from_slice(&word.to_be_bytes());
         }
-        crate::wipe::wipe(&mut self.buffer);
-        for w in self.state.iter_mut() {
-            // SAFETY: a valid, aligned, exclusive reference to one `u64`; the volatile write
-            // only stops the compiler leaving it out (see `wipe`).
-            unsafe { core::ptr::write_volatile(w, 0) };
-        }
         out
+    }
+}
+
+/// As [`Sha256`]'s.
+impl Drop for Engine512 {
+    fn drop(&mut self) {
+        crate::wipe::wipe(&mut self.buffer);
+        crate::wipe::wipe_u64(&mut self.state);
     }
 }
 
@@ -360,6 +369,7 @@ fn compress512(state: &mut [u64; 8], block: &[u8; 128]) {
     for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
         *s = s.wrapping_add(v);
     }
+    crate::wipe::wipe_u64(&mut w);
 }
 
 /// A SHA-512 hash being worked out: 64 bytes out.
@@ -420,9 +430,10 @@ impl Sha384 {
     }
     /// The 48-byte hash of everything added.
     pub fn finish(self) -> [u8; 48] {
-        let full = self.0.finish();
+        let mut full = self.0.finish();
         let mut out = [0u8; 48];
         out.copy_from_slice(&full[..48]);
+        crate::wipe::wipe(&mut full);
         out
     }
 }

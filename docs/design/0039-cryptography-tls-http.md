@@ -257,6 +257,12 @@ server, written separately in Python, in the boot tests; and the fuzzers.
 
 ## Changes
 
+- 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
+  part each. What it found, and what changed (the kernel's generator is in note 0036):
+  - Hash states, HMACs and GCM's hash key wipe themselves when dropped, as section 1 promised of
+    every key. Copies the compiler makes on the stack can't all be prevented in Rust.
+  - GCM refuses messages over 64 GiB and AES-SIV more than 126 pieces of associated data, as their
+    standards say.
 - 25 December 2026: the **record size limit** (section 4) is offered, and a server's kept to.
 - 25 December 2026: **NTS** (section 7, new) is designed and built. Chosen while designing it, for
   Chris to look over: the two servers, the votes, and that plain servers can never step the clock

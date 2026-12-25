@@ -1793,3 +1793,21 @@ fn argon2id_against_openssl() {
         assert_eq!(hex(&tag), want, "{pass:?} t={iter} m={mem} p={lanes} len={len}");
     }
 }
+
+/// Both ways of multiplying in GF(2^128) are *bilinear*: only shifts, XORs and carry-less
+/// products. So if they agree on every pair of single bits, they agree on every pair of numbers.
+#[test]
+fn both_ghash_multiplications_agree_on_every_pair_of_bits() {
+    if !crate::aes::fast() {
+        std::println!("no AES instructions here: skipped");
+        return;
+    }
+    for i in 0..128 {
+        for j in 0..128 {
+            let (x, y) = (1u128 << i, 1u128 << j);
+            // SAFETY: `fast` says the processor has the instructions.
+            let fast = unsafe { crate::aes::internals::gf128_mul_fast(x, y) };
+            assert_eq!(fast, crate::aes::internals::gf128_mul(x, y), "bits {i} and {j}");
+        }
+    }
+}

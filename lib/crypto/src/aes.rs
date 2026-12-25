@@ -369,9 +369,14 @@ impl AesGcm {
         j0
     }
 
+    /// The longest message, in bytes (SP 800-38D, 5.2.1.1): one byte more and the 32-bit block
+    /// counter would come round again, and the keystream repeat.
+    const LONGEST: u64 = (1 << 36) - 32;
+
     /// Encrypts `data` in place and answers the tag over it and `aad`. A nonce must never be
-    /// used twice with one key.
+    /// used twice with one key. Panics if `data` is longer than GCM allows (64 GiB).
     pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+        assert!(data.len() as u64 <= Self::LONGEST, "too long a message for AES-GCM");
         let j0 = Self::j0(nonce);
         self.ctr(&j0, data);
         self.tag(&j0, aad, data)
@@ -381,6 +386,9 @@ impl AesGcm {
     /// place. Answers whether the tag was right; if it wasn't, `data` is left as it was, so
     /// nothing unauthenticated is ever handed on.
     pub fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+        if data.len() as u64 > Self::LONGEST {
+            return false;
+        }
         let j0 = Self::j0(nonce);
         let want = self.tag(&j0, aad, data);
         if !crate::poly1305::equal(&want, tag) {
@@ -388,6 +396,16 @@ impl AesGcm {
         }
         self.ctr(&j0, data);
         true
+    }
+}
+
+/// With the hash key and one message, others can be forged; so it goes as the key itself does
+/// (which `Aes` sees to).
+impl Drop for AesGcm {
+    fn drop(&mut self) {
+        // SAFETY: a valid, aligned, exclusive reference to one `u128`; the volatile write only
+        // stops the compiler leaving it out (see `wipe`).
+        unsafe { core::ptr::write_volatile(&mut self.h, 0) };
     }
 }
 
@@ -451,6 +469,10 @@ impl AesSiv {
         Some(AesSiv { mac: Aes::software(&key[..16])?, ctr: Aes::software(&key[16..])? })
     }
 
+    /// The most pieces of associated data: S2V's proof covers 127 inputs, of which the plaintext
+    /// is one (RFC 5297, 2.6 and 7).
+    const MOST_PIECES: usize = 126;
+
     /// S2V (RFC 5297, 2.4) over the associated data, in order, then the plaintext.
     fn s2v(&self, ad: &[&[u8]], plaintext: &[u8]) -> u128 {
         let mut d = cmac(&self.mac, &[0; 16]);
@@ -486,7 +508,9 @@ impl AesSiv {
 
     /// Encrypts `data` in place and answers the synthetic IV (the 16-byte tag), over `ad` (each
     /// piece of associated data, in order: NTS gives its nonce as the last) and `data`.
+    /// Panics if there are more than 126 pieces.
     pub fn seal(&self, ad: &[&[u8]], data: &mut [u8]) -> [u8; 16] {
+        assert!(ad.len() <= Self::MOST_PIECES, "too many pieces for AES-SIV");
         let v = self.s2v(ad, data);
         self.ctr(v, data);
         v.to_be_bytes()
@@ -495,6 +519,10 @@ impl AesSiv {
     /// Decrypts `data` in place and checks `iv` over it; if the check fails, `data` is zeroed
     /// (RFC 5297, 2.7, which must decrypt before it can check) and the answer is `false`.
     pub fn open(&self, ad: &[&[u8]], data: &mut [u8], iv: &[u8; 16]) -> bool {
+        if ad.len() > Self::MOST_PIECES {
+            wipe(data);
+            return false;
+        }
         let v = u128::from_be_bytes(*iv);
         self.ctr(v, data);
         let t = self.s2v(ad, data);

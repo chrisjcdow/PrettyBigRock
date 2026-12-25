@@ -15,7 +15,8 @@
 //!
 //! A **trait** (`Hash` below) is Rust's way of saying what a type can do, so that one piece of code
 //! works with every type that can: `Hmac<Sha256>` and `Hmac<Sha384>` are the same code with the
-//! hash filled in. Keys are wiped from memory when an `Hmac` is dropped.
+//! hash filled in. Keys are wiped from memory when an `Hmac` is dropped, as the hashes wipe
+//! themselves.
 
 use crate::sha2::{Sha256, Sha384, Sha512};
 use crate::wipe::wipe;

@@ -135,13 +135,12 @@ impl<const RATE: usize> Sponge<RATE> {
             self.at += 1;
         }
     }
+}
 
-    fn wipe(&mut self) {
-        for w in self.state.iter_mut() {
-            // SAFETY: a valid, aligned, exclusive reference to one `u64`; volatile only stops the
-            // compiler leaving the write out (see `wipe`).
-            unsafe { core::ptr::write_volatile(w, 0) };
-        }
+/// What is absorbed may be a secret, so nothing is left when a sponge goes away.
+impl<const RATE: usize> Drop for Sponge<RATE> {
+    fn drop(&mut self) {
+        crate::wipe::wipe_u64(&mut self.state);
     }
 }
 
@@ -178,7 +177,6 @@ macro_rules! sha3 {
             pub fn finish(mut self) -> [u8; $len] {
                 let mut out = [0u8; $len];
                 self.0.squeeze(&mut out);
-                self.0.wipe();
                 out
             }
         }
@@ -219,7 +217,6 @@ macro_rules! shake {
                 let mut s = Self::new();
                 s.update(data);
                 s.squeeze(out);
-                s.0.wipe();
             }
         }
     };
