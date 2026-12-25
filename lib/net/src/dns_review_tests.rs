@@ -408,3 +408,6 @@ fn lookups_of_one_name_are_each_answered() {
     assert_eq!(done, [b, c]);
     assert!(n.r.sockets.is_empty() && n.r.queries.is_empty());
 }
+
+#[path = "dns_round2_tests.rs"]
+mod round2;

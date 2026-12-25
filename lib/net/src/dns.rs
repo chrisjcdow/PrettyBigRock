@@ -506,6 +506,13 @@ impl Resolver {
         if sub.from != Some((d.to, d.card)) {
             return;
         }
+        if !sub.plain && dns::is_bare_refusal(&d.data, sub.id) {
+            // It can't read the question: asked again without EDNS, no more than that.
+            if let Some(q) = self.queries.get_mut(&id) {
+                q.subs[i].plain = true;
+            }
+            return self.next_server(stack, id, i, now);
+        }
         let Ok(r) = dns::parse(&d.data) else { return };
         if r.id != sub.id || r.question != (q.name.clone(), sub.kind) {
             return;

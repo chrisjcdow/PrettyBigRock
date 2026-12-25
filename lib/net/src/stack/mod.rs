@@ -269,10 +269,17 @@ impl Card {
             || self.ipv6.iter().filter(by_hand).any(|x| same_prefix_v6(x.addr, a, x.prefix_len))
     }
 
-    /// The IPv6 router to send through: the first of those that seem to work best.
-    fn router_v6(&self) -> Option<Ipv6Addr> {
+    /// The IPv6 router to send through: the first of those that seem to work best, or, to send from
+    /// an address there is already (`src`), of those that announced its prefix.
+    fn router_v6(&self, src: Option<Ipv6Addr>) -> Option<Ipv6Addr> {
         let routers = self.routers_v6.iter().map(|(r, _)| *r);
-        routers.min_by_key(|r| self.neighbours.router_rank((*r).into()))
+        routers.min_by_key(|r| {
+            let rank = self.neighbours.router_rank((*r).into());
+            match src {
+                Some(a) => (u8::from(!self.slaac.announced_by(a, *r)), rank),
+                None => (rank, u8::from(!self.slaac.announces(*r))),
+            }
+        })
     }
 }
 
@@ -291,6 +298,8 @@ pub struct Stack {
     udp: udp::Udp,
     /// Path MTUs learnt from ICMP, by destination, and until when (RFC 1191, RFC 8201).
     path_mtu: BTreeMap<IpAddr, (usize, Time)>,
+    /// The same, learnt from errors about anything but TCP, and used for that only.
+    path_mtu_datagrams: BTreeMap<IpAddr, (usize, Time)>,
     /// The secret stable IPv6 addresses are made from (RFC 7217).
     stable_secret: [u8; 32],
     tcp: tcp::Tcp,
@@ -321,6 +330,7 @@ impl Stack {
             icmp: icmp::Icmp::default(),
             udp: udp::Udp::default(),
             path_mtu: BTreeMap::new(),
+            path_mtu_datagrams: BTreeMap::new(),
             stable_secret,
             tcp,
             fixed_dns: Vec::new(),
@@ -638,6 +648,7 @@ impl Stack {
         self.poll_pings(now);
         self.poll_tcp(now);
         self.path_mtu.retain(|_, (_, until)| *until > now);
+        self.path_mtu_datagrams.retain(|_, (_, until)| *until > now);
         let mut next = None;
         for c in self.cards.iter().filter(|c| c.up) {
             next = earliest(next, c.neighbours.next_deadline());
@@ -696,6 +707,25 @@ impl Stack {
     fn card_with(&self, a: IpAddr, only: Option<CardId>) -> Option<CardId> {
         let mut up = (0..self.cards.len()).map(|i| CardId(i as u16));
         up.find(|c| only.is_none_or(|o| o == *c) && self.card(*c).up && self.is_ours(*c, a))
+    }
+
+    /// Takes in what neighbour `ip` said about itself ([`Neighbours::answer`]), and sends what was
+    /// waiting to know it.
+    fn neighbour_says(
+        &mut self,
+        card: CardId,
+        ip: IpAddr,
+        mac: Option<Mac>,
+        solicited: bool,
+        override_: bool,
+        now: Time,
+    ) {
+        let said = self.card_mut(card).neighbours.answer(ip, mac, solicited, override_, now);
+        if let Some((to, frames)) = said {
+            for f in frames {
+                self.send_frame_to(card, to, f);
+            }
+        }
     }
 
     /// Whether `a` is one of `card`'s addresses (IPv6 ones only when no longer tentative).

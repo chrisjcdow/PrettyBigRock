@@ -17,6 +17,7 @@ use super::{AddressState, Card, CardId, Error, LOOPBACK, Stack};
 use crate::time::{Duration, Time};
 use crate::wire::{arp, ethernet, icmp, icmpv6, ipv4, ipv6, protocol};
 use crate::{Discard, IpAddr, Ipv4Addr, Ipv6Addr, Mac};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// IPv6's all-nodes group: every machine on the network.
@@ -50,6 +51,8 @@ pub(super) struct Route {
     pub next: Next,
     /// The largest IP packet for this path.
     pub mtu: usize,
+    /// The same for anything but TCP, whose errors are easier to forge ([`Stack::sent_that`]).
+    pub mtu_datagrams: usize,
     /// It is for an answer to something that came unasked (see `neighbour.rs`).
     pub answering: bool,
 }
@@ -83,18 +86,7 @@ impl Stack {
         // update an entry we already have.
         if !a.sender_ip.is_unspecified() {
             let solicited = a.op == arp::REPLY && Some(a.target_ip) == ours;
-            let answered = self.card_mut(card).neighbours.answer(
-                IpAddr::V4(a.sender_ip),
-                Some(a.sender_mac),
-                solicited,
-                true,
-                now,
-            );
-            if let Some((to, frames)) = answered {
-                for f in frames {
-                    self.send_frame_to(card, to, f);
-                }
-            }
+            self.neighbour_says(card, a.sender_ip.into(), Some(a.sender_mac), solicited, true, now);
         }
         if a.op == arp::REQUEST
             && let Some(ours) = ours
@@ -332,6 +324,7 @@ impl Stack {
                 src,
                 next: Next::Loop,
                 mtu: self.loopback.mtu,
+                mtu_datagrams: self.loopback.mtu,
                 answering: false,
             });
         }
@@ -342,6 +335,7 @@ impl Stack {
                 src: dst,
                 next: Next::Loop,
                 mtu: self.loopback.mtu,
+                mtu_datagrams: self.loopback.mtu,
                 answering: false,
             });
         }
@@ -370,7 +364,20 @@ impl Stack {
             let own = self.card_with(remote, only).is_some();
             self.route(remote, if own { None } else { Some(card) })?
         };
-        Ok(Route { src: local, ..route })
+        let mut route = Route { src: local, ..route };
+        self.router_for_source(&mut route, remote);
+        Ok(route)
+    }
+
+    /// If `route` goes through an IPv6 router, makes it one that announced the prefix its source
+    /// address is under, if there is one.
+    pub(super) fn router_for_source(&self, route: &mut Route, remote: IpAddr) {
+        if let (Next::Neighbour(via), IpAddr::V6(src)) = (route.next, route.src)
+            && via != remote
+            && let Some(r) = self.card(route.card).router_v6(Some(src))
+        {
+            route.next = Next::Neighbour(r.into());
+        }
     }
 
     /// The address and card a packet for `to` would go from now: where its answer will come.
@@ -393,8 +400,8 @@ impl Stack {
             let Some(i) = &c.ipv4 else { continue };
             any = true;
             let src = IpAddr::V4(i.addr);
-            let mtu = self.mtu_for(c, d.into());
-            let route = |next| Route { card: id, src, next, mtu, answering: false };
+            let (mtu, mtu_datagrams) = self.mtu_for(c, d.into());
+            let route = |next| Route { card: id, src, next, mtu, mtu_datagrams, answering: false };
             if d.is_broadcast() || i.is_broadcast(d) {
                 return Ok(route(Next::Group(Mac::BROADCAST)));
             }
@@ -421,22 +428,27 @@ impl Stack {
         let mut fallback: Option<Route> = None;
         let mut any = false;
         for (id, c) in self.cards().filter(|(id, _)| only.is_none_or(|o| o == *id)) {
-            let Some(src) = select_source(c, d) else { continue };
+            let direct = link_scope || d.is_multicast() || c.on_link_v6(d);
+            // Through a router, the router comes first and then an address under a prefix it
+            // announced: with two providers, each drops what comes from the other's addresses (RFC
+            // 6724, rule 5.5; RFC 8028).
+            let router = if direct { None } else { c.router_v6(None) };
+            let Some(src) = select_source(c, d, router) else { continue };
             any = true;
-            let mtu = self.mtu_for(c, d.into());
-            let route =
-                |next| Route { card: id, src: IpAddr::V6(src), next, mtu, answering: false };
+            let (mtu, mtu_datagrams) = self.mtu_for(c, d.into());
+            let src = IpAddr::V6(src);
+            let route = |next| Route { card: id, src, next, mtu, mtu_datagrams, answering: false };
             if d.is_multicast() {
                 return Ok(route(Next::Group(Mac::for_ipv6_multicast(d))));
             }
-            if link_scope || c.on_link_v6(d) {
+            if direct {
                 return Ok(route(Next::Neighbour(d.into())));
             }
-            // Through a router: of the first card with an address that means something beyond its
-            // link, or failing that of the first with any.
+            // Of the first card with an address that means something beyond its link, or failing
+            // that of the first with any.
             let global = |s: IpAddr| matches!(s, IpAddr::V6(a) if !icmpv6::is_link_local(a));
-            if fallback.is_none_or(|f| !global(f.src) && global(src.into()))
-                && let Some(r) = c.router_v6()
+            if fallback.is_none_or(|f| !global(f.src) && global(src))
+                && let Some(r) = router
             {
                 fallback = Some(route(Next::Neighbour(r.into())));
             }
@@ -444,32 +456,39 @@ impl Stack {
         fallback.ok_or(if any { Error::Unreachable } else { Error::NoNetwork })
     }
 
-    /// The largest packet for `dst` from card `c`: the card's MTU, or less if a router said so.
-    fn mtu_for(&self, c: &Card, dst: IpAddr) -> usize {
-        let learnt = self.path_mtu.get(&dst).map_or(usize::MAX, |(m, _)| *m);
+    /// The largest packet for `dst` from card `c`, for TCP and for anything else: the card's MTU, or
+    /// less if a router on the way, or the network's own settings, said so.
+    fn mtu_for(&self, c: &Card, dst: IpAddr) -> (usize, usize) {
+        let learnt = |m: &BTreeMap<IpAddr, (usize, Time)>| m.get(&dst).map_or(usize::MAX, |m| m.0);
+        let tcp = learnt(&self.path_mtu);
+        let datagrams = tcp.min(learnt(&self.path_mtu_datagrams));
         let floor = if dst.is_ipv6() { ipv6::MIN_MTU } else { MIN_PATH_MTU_V4 };
         // Routers may announce a smaller MTU for IPv6 on the link.
-        let link = if dst.is_ipv6() { c.slaac.mtu.unwrap_or(c.mtu) } else { c.mtu };
-        link.min(learnt).max(floor.min(link))
+        // (And DHCP servers for IPv4: networks inside tunnels, as many clouds are, have less.)
+        let said = if dst.is_ipv6() { c.slaac.mtu } else { c.dhcp.lease().and_then(|l| l.mtu) };
+        let link = said.map_or(c.mtu, |m| m.min(c.mtu));
+        let most = |learnt: usize| link.min(learnt).max(floor.min(link));
+        (most(tcp), most(datagrams))
     }
 
     /// Remembers a smaller MTU for `dst` from an ICMP error (never below the floor, never
     /// above what we already use). The caller has checked that the error is about something
     /// we sent.
     pub(super) fn learn_path_mtu(&mut self, dst: IpAddr, mtu: usize, now: Time) {
-        let floor = if dst.is_ipv6() { ipv6::MIN_MTU } else { MIN_PATH_MTU_V4 };
-        let mtu = mtu.max(floor);
-        if self.path_mtu.len() >= MAX_PATH_MTUS && !self.path_mtu.contains_key(&dst) {
-            // The one learnt longest ago makes room.
+        let (mtu, full) = remember_mtu(&mut self.path_mtu, dst, mtu, now);
+        if full {
             self.limit(super::Limit::PathMtus);
-            let oldest = self.path_mtu.iter().min_by_key(|(_, (_, until))| *until).map(|e| *e.0);
-            self.path_mtu.remove(&oldest.unwrap_or(dst));
         }
-        let e = self.path_mtu.entry(dst).or_insert((usize::MAX, now));
-        e.0 = e.0.min(mtu);
-        e.1 = now + PATH_MTU_FOR;
-        let mtu = e.0;
         self.tcp_path_mtu(dst, mtu);
+    }
+
+    /// The same from an error about something other than TCP. It is kept apart, and doesn't touch
+    /// TCP: such an error is far easier to make up, having no sequence number to guess.
+    pub(super) fn learn_datagram_mtu(&mut self, dst: IpAddr, mtu: usize, now: Time) {
+        let (_, full) = remember_mtu(&mut self.path_mtu_datagrams, dst, mtu, now);
+        if full {
+            self.limit(super::Limit::PathMtus);
+        }
     }
 
     // ---- sending
@@ -486,6 +505,8 @@ impl Stack {
         now: Time,
     ) -> Result<(), Error> {
         self.clock = self.clock.max(now);
+        let mtu = if proto == protocol::TCP { route.mtu } else { route.mtu_datagrams };
+        let route = &Route { mtu, ..*route };
         let header = if dst.is_ipv6() { ipv6::HEADER } else { ipv4::HEADER };
         let max = if dst.is_ipv6() { 65535 + ipv6::HEADER } else { ipv4::MAX_PACKET };
         if header + len > max {
@@ -637,7 +658,7 @@ impl Stack {
                 self.queue(card, f);
             }
             IpAddr::V6(target) => {
-                let Some(src) = select_source(c, target) else { return };
+                let Some(src) = select_source(c, target, None) else { return };
                 let dst = if mac.is_some() { target } else { icmpv6::solicited_node(target) };
                 let len = icmpv6::solicitation_len(true);
                 let mut f = self.buffer();
@@ -750,11 +771,44 @@ pub(super) fn write_nd_header(f: &mut Vec<u8>, src: Ipv6Addr, dst: Ipv6Addr, len
     ipv6::write(f, &h);
 }
 
-/// Which of card `c`'s addresses to send to `dst` from (RFC 6724, section 5, the rules that
-/// apply to a host with one interface's addresses to choose from): the same scope as `dst`
-/// (link-local for link-local), not tentative, preferred over deprecated, temporary
-/// addresses for connections we make (RFC 8981), then the longest prefix in common.
-pub(super) fn select_source(c: &Card, dst: Ipv6Addr) -> Option<Ipv6Addr> {
+/// Keeps a path's MTU in `table`, never more than was known already. Answers what is known now, and
+/// whether the table was full, so that the one learnt longest ago made room.
+fn remember_mtu(
+    table: &mut BTreeMap<IpAddr, (usize, Time)>,
+    dst: IpAddr,
+    mtu: usize,
+    now: Time,
+) -> (usize, bool) {
+    let floor = if dst.is_ipv6() { ipv6::MIN_MTU } else { MIN_PATH_MTU_V4 };
+    let full = table.len() >= MAX_PATH_MTUS && !table.contains_key(&dst);
+    if full {
+        let oldest = table.iter().min_by_key(|(_, (_, until))| *until).map(|e| *e.0);
+        table.remove(&oldest.unwrap_or(dst));
+    }
+    let e = table.entry(dst).or_insert((usize::MAX, now));
+    *e = (e.0.min(mtu.max(floor)), now + PATH_MTU_FOR);
+    (e.0, full)
+}
+
+/// What kind of address `a` is, as far as reaching one kind from another goes (RFC 6724's policy
+/// table, section 2.1): a private one (fd00::/8 and the like) is of no use for reaching the
+/// internet, nor those of the old ways of carrying IPv6 over IPv4.
+fn label(a: Ipv6Addr) -> u8 {
+    match a.segments() {
+        [s, ..] if s & 0xfe00 == 0xfc00 => 13,
+        [0x2002, ..] => 2,
+        [0x2001, 0, ..] => 5,
+        _ => 1,
+    }
+}
+
+/// Which of card `c`'s addresses to send to `dst` from, through `router` if one is given (RFC
+/// 6724, section 5, the rules that apply to a host with one interface's addresses to choose from):
+/// the same scope as `dst` (link-local for link-local), not tentative, the same kind of address,
+/// preferred over deprecated, one the router gave the prefix of, temporary addresses for connections
+/// we make (RFC 8981), then the longest prefix in common. (The kind comes sooner than in the RFC: a
+/// deprecated address that can be answered is better than a private one that can't.)
+pub(super) fn select_source(c: &Card, dst: Ipv6Addr, router: Option<Ipv6Addr>) -> Option<Ipv6Addr> {
     let dst_link =
         icmpv6::is_link_local(dst) || (dst.is_multicast() && dst.segments()[0] & 0xf == 2);
     c.ipv6
@@ -765,9 +819,11 @@ pub(super) fn select_source(c: &Card, dst: Ipv6Addr) -> Option<Ipv6Addr> {
         })
         .max_by_key(|a| {
             let scope_match = icmpv6::is_link_local(a.addr) == dst_link;
+            let kind = label(a.addr) == label(dst);
             let preferred = a.state == AddressState::Preferred;
+            let from_router = router.is_some_and(|r| c.slaac.announced_by(a.addr, r));
             let common = (u128::from(a.addr) ^ u128::from(dst)).leading_zeros();
-            (scope_match, preferred, a.temporary, common)
+            (scope_match, kind, preferred, from_router, a.temporary, common)
         })
         .map(|a| a.addr)
 }

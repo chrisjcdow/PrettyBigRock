@@ -155,7 +155,7 @@ impl Stack {
                     == (icmp::kind::UNREACHABLE, icmp::unreachable::FRAGMENTATION_NEEDED)
                 {
                     if mtu != 0 {
-                        self.learn_path_mtu(quoted.dst.into(), usize::from(mtu), now);
+                        self.too_big(&q, usize::from(mtu), now);
                     }
                     return Ok(());
                 }
@@ -277,7 +277,7 @@ impl Stack {
                     return Err(Discard::NotForUs);
                 }
                 if kind == icmpv6::kind::PACKET_TOO_BIG {
-                    self.learn_path_mtu(about.into(), value as usize, now);
+                    self.too_big(&q, value as usize, now);
                 } else {
                     self.didnt_get_there(&q, now);
                 }
@@ -303,18 +303,7 @@ impl Stack {
                     // Someone else claims an address we already use: refused.
                     return Err(Discard::Martian);
                 }
-                let answered = self.card_mut(card).neighbours.answer(
-                    target.into(),
-                    target_mac,
-                    solicited,
-                    override_,
-                    now,
-                );
-                if let Some((to, frames)) = answered {
-                    for f in frames {
-                        self.send_frame_to(card, to, f);
-                    }
-                }
+                self.neighbour_says(card, target.into(), target_mac, solicited, override_, now);
                 // A neighbour we know that says it isn't a router any more isn't one (RFC 4861,
                 // section 7.2.5).
                 let c = self.card_mut(card);
@@ -364,7 +353,7 @@ impl Stack {
         if let Some(m) = source_mac
             && !src.is_unspecified()
         {
-            self.card_mut(card).neighbours.answer(src.into(), Some(m), false, true, now);
+            self.neighbour_says(card, src.into(), Some(m), false, true, now);
         }
         // From `::`, someone is checking whether our address is free: tell everyone it isn't.
         let (dst, to_mac, solicited) = if src.is_unspecified() {
@@ -448,6 +437,7 @@ impl Stack {
         }
         if self.is_ours(card, local) {
             r.src = local;
+            self.router_for_source(&mut r, remote);
         }
         r.answering = true;
         Ok(r)
@@ -464,13 +454,22 @@ impl Stack {
         }
         let (a, b) = (be16(q.start, 0), be16(q.start, 2));
         match q.protocol {
-            protocol::UDP => self.udp_has_port(a),
+            protocol::UDP => self.udp_sent(a, q.to),
             protocol::TCP => self.tcp_sent((q.from, a, q.to, b), be32(q.start, 4)).is_some(),
             // A ping: type, code and checksum, then its identifier.
             protocol::ICMP | protocol::ICMPV6 => {
                 self.icmp.pings.get(&be16(q.start, 4)).is_some_and(|p| p.dst == q.to)
             }
             _ => false,
+        }
+    }
+
+    /// `q` was too big for the path, which takes packets of `mtu`.
+    fn too_big(&mut self, q: &Sent<'_>, mtu: usize, now: Time) {
+        if q.protocol == protocol::TCP {
+            self.learn_path_mtu(q.to, mtu, now);
+        } else {
+            self.learn_datagram_mtu(q.to, mtu, now);
         }
     }
 

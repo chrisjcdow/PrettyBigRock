@@ -42,16 +42,19 @@ const DAD_WAIT: Duration = Duration::secs(1);
 /// The most a first check waits before starting, so machines powered on together don't all
 /// ask at once (MAX_RTR_SOLICITATION_DELAY, RFC 4861).
 const START_DELAY_MS: u64 = 1000;
-/// Router solicitations: three, four seconds apart (RFC 4861, section 10).
+/// Router solicitations: three, four seconds apart (RFC 4861, section 10), and then ever less often,
+/// each wait twice the last up to an hour (RFC 7559): a router that starts after us, or whose
+/// answer was lost, might not speak by itself for half an hour.
 const SOLICITATIONS: u8 = 3;
 const SOLICITATION_INTERVAL: Duration = Duration::secs(4);
+const SOLICITATION_MOST: Duration = Duration::secs(3600);
 /// Tries at a stable address before giving up on a prefix (RFC 7217's IDGEN_RETRIES).
 const STABLE_TRIES: u8 = 3;
 /// The same for a temporary one (RFC 8981's TEMP_IDGEN_RETRIES).
 const TEMP_TRIES: u8 = 3;
-/// The most temporary addresses under one prefix: one preferred, and those of the day or two
-/// before, for the connections that still have them.
-const MAX_TEMPORARIES: usize = 3;
+/// The most temporary addresses under one prefix. Each lasts 48 hours, and is replaced after 14.4 at
+/// the soonest (a day less the largest random part), so an ordinary network can need four at once.
+const MAX_TEMPORARIES: usize = 4;
 /// The two hours of RFC 4862, section 5.5.3 (e).
 const TWO_HOURS: Duration = Duration::secs(2 * 3600);
 /// RFC 8981's limits for temporary addresses: preferred for at most a day (less a random
@@ -69,7 +72,7 @@ const MLD1_FOR: Duration = Duration::secs(2 * 125 + 10);
 const REGEN_ADVANCE: Duration = Duration::secs(5);
 /// The most prefixes and DNS servers kept a card (note 0038, section 7).
 const MAX_PREFIXES: usize = 16;
-const MAX_DNS: usize = 4;
+const MAX_DNS: usize = 8;
 /// The most addresses made on one card: a stable one and a temporary one for each prefix, and
 /// temporary ones still valid from before. (Each is in a multicast group of its own, and a report
 /// of more than about seventy groups doesn't fit in a frame.)
@@ -114,6 +117,8 @@ struct Prefix {
     preferred_until: Option<Time>,
     /// When a router last announced it.
     heard: Time,
+    /// The routers that announced it.
+    routers: Vec<Ipv6Addr>,
 }
 
 impl Prefix {
@@ -179,7 +184,9 @@ impl Slaac {
             }
         }
         for p in &self.prefixes {
-            next = earliest(next, future(p.ends()));
+            for (is, until) in [(p.on_link, p.on_link_until), (p.autonomous, p.valid_until)] {
+                next = earliest(next, future(until.filter(|_| is)));
+            }
         }
         for (_, until) in &self.dns {
             next = earliest(next, future(*until));
@@ -197,6 +204,17 @@ impl Slaac {
     /// Whether `a` is on the link through an announced prefix.
     pub fn on_link(&self, a: Ipv6Addr) -> bool {
         self.prefixes.iter().any(|p| p.on_link && same_prefix_v6(p.prefix, a, p.len))
+    }
+
+    /// Whether router `r` announced a prefix `a` is under.
+    pub fn announced_by(&self, a: Ipv6Addr, r: Ipv6Addr) -> bool {
+        let mut over = self.prefixes.iter().filter(|p| same_prefix_v6(p.prefix, a, p.len));
+        over.any(|p| p.routers.contains(&r))
+    }
+
+    /// Whether router `r` announced any prefix.
+    pub fn announces(&self, r: Ipv6Addr) -> bool {
+        self.prefixes.iter().any(|p| p.routers.contains(&r))
     }
 
     /// Whether `a` is an address made here.
@@ -457,10 +475,10 @@ impl Stack {
             self.card_mut(card).neighbours.reachable_for(r);
         }
         if let Some(mac) = ra.source_mac {
-            self.card_mut(card).neighbours.answer(router.into(), Some(mac), false, true, now);
+            self.neighbour_says(card, router.into(), Some(mac), false, true, now);
         }
         for p in &ra.prefixes {
-            self.slaac_prefix(card, p, now);
+            self.slaac_prefix(card, router, p, now);
         }
         let mut dns_changed = false;
         for (server, lifetime) in &ra.dns_servers {
@@ -495,7 +513,7 @@ impl Stack {
         }
     }
 
-    fn slaac_prefix(&mut self, card: CardId, p: &icmpv6::Prefix, now: Time) {
+    fn slaac_prefix(&mut self, card: CardId, router: Ipv6Addr, p: &icmpv6::Prefix, now: Time) {
         // RFC 4862, section 5.5.3: link-local prefixes and preferred > valid are ignored. So are
         // those no machine can have an address under: groups, and the one `::` and `::1` are in.
         let reserved = p.prefix.is_multicast() || p.prefix.octets()[0] == 0;
@@ -527,12 +545,19 @@ impl Stack {
                     valid_until: at(p.valid),
                     preferred_until: at(p.preferred),
                     heard: now,
+                    routers: Vec::new(),
                 });
                 s.prefixes.len() - 1
             }
         };
         let q = &mut s.prefixes[i];
         q.heard = now;
+        if !q.routers.contains(&router) {
+            if q.routers.len() >= super::MAX_ROUTERS {
+                q.routers.remove(0);
+            }
+            q.routers.push(router);
+        }
         if p.on_link {
             // (No two hours here: RFC 4861, section 6.3.4, takes it at its word.)
             q.on_link = p.valid != 0;
@@ -687,6 +712,11 @@ impl Stack {
                     if deprecated { AddressState::Deprecated } else { AddressState::Preferred };
             }
             self.events.push_back(Event::AddressesChanged(card));
+            if link_local {
+                // The groups were reported from `::` until now, which some switches and routers
+                // don't take as a report: again, from an address (RFC 3590, section 4).
+                self.mld_changed(card, now);
+            }
             // With a link-local address, ask routers to announce themselves (after a random
             // wait of up to a second, RFC 4861 section 6.3.7).
             if link_local && !self.card(card).slaac.heard_router {
@@ -759,8 +789,10 @@ impl Stack {
         icmpv6::write_router_solicitation(&mut f, from, all_routers, src.map(|_| mac));
         self.queue(card, f);
         let s = &mut self.card_mut(card).slaac;
-        s.solicitations = sent + 1;
-        s.solicit_at = (s.solicitations < SOLICITATIONS).then(|| now + SOLICITATION_INTERVAL);
+        s.solicitations = sent.saturating_add(1);
+        let doublings = s.solicitations.saturating_sub(SOLICITATIONS - 1).min(10);
+        let wait = Duration(SOLICITATION_INTERVAL.0 << doublings);
+        s.solicit_at = Some(now + wait.min(SOLICITATION_MOST));
     }
 
     /// Sends the neighbour solicitation that checks `addr` is free: from `::`, to its

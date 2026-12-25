@@ -216,6 +216,17 @@ pub struct Response {
     pub authority: Vec<Record>,
 }
 
+/// Whether `m` is a server's answer to question `id` that says only that it can't be read, without
+/// repeating the question, as a server that can't read it may (RFC 1035, section 4.1.1).
+pub fn is_bare_refusal(m: &[u8], id: u16) -> bool {
+    if m.len() < 12 || be16(m, 0) != id {
+        return false;
+    }
+    let flags = be16(m, 2);
+    let code = (flags & 0xf) as u8;
+    flags & 0x8000 != 0 && be16(m, 4) == 0 && matches!(code, rcode::FORMERR | rcode::NOTIMP)
+}
+
 /// Reads a server's response.
 pub fn parse(m: &[u8]) -> Result<Response, Discard> {
     if m.len() < 12 {

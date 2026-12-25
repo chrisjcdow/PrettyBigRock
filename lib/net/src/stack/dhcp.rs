@@ -38,6 +38,10 @@ const ANNOUNCE_INTERVAL: Duration = Duration::secs(2);
 const AFTER_DECLINE: Duration = Duration::secs(10);
 /// How often to ask for the offered address before starting again.
 const REQUEST_TRIES: u32 = 4;
+/// How often to ask to keep the address from before the link went down. The usual server that
+/// won't say yes says nothing (RFC 2131, section 4.3.2), and until then the machine, moved to
+/// another network, is trying to use the last one's address there.
+const REBOOT_TRIES: u32 = 2;
 /// The shortest lease believed: a server saying less would make us renew in a frenzy.
 const MIN_LEASE: u32 = 60;
 /// The soonest renewal believed, for the same reason: as for the shortest lease.
@@ -62,6 +66,8 @@ pub struct Lease {
     pub dns: Vec<Ipv4Addr>,
     /// NTP servers.
     pub ntp: Vec<Ipv4Addr>,
+    /// The largest packet the network carries, if less than the card does.
+    pub mtu: Option<usize>,
     /// The domain name.
     pub domain: Option<String>,
     /// When to renew, rebind, and when it ends (`None`: for ever).
@@ -260,6 +266,12 @@ impl Stack {
                 let left = until.map_or(Duration::secs(60), |u| u - now);
                 Duration(left.0 / 2).max(Duration::secs(60)).min(left.max(Duration::ms(1)))
             }
+            Phase::Rebooting { .. } => {
+                // Not past the end of the lease, whose address is in use meanwhile.
+                let ends = self.card(card).dhcp.lease.as_ref().and_then(|l| l.ends);
+                let left = ends.map_or(Duration(u64::MAX), |e| e - now);
+                self.dhcp_backoff(tries).min(left)
+            }
             _ => self.dhcp_backoff(tries),
         };
         let c = &mut self.card_mut(card).dhcp;
@@ -399,6 +411,8 @@ impl Stack {
             server,
             dns: r.dns.clone(),
             ntp: r.ntp.clone(),
+            // (576 is what every IPv4 network must carry; less is a mistake.)
+            mtu: r.mtu.map(usize::from).filter(|m| *m >= 576),
             domain: r.domain.clone(),
             t1,
             t2,
@@ -501,7 +515,8 @@ impl Stack {
                 }
             }
             Phase::Rebooting { .. } => {
-                if c.tries >= REQUEST_TRIES {
+                let ended = c.lease.as_ref().and_then(|l| l.ends).is_some_and(|e| e <= now);
+                if c.tries >= REBOOT_TRIES || ended {
                     // No server answers about our old address: start afresh.
                     self.dhcp_lose(card, now);
                     self.dhcp_start(card, now);

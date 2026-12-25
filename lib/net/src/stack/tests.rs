@@ -310,6 +310,7 @@ fn icmp_errors_reach_the_socket_and_teach_the_path_mtu() {
     let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
     let sock = s.udp_open(4000).unwrap();
     let far = Ipv4Addr::new(203, 0, 113, 9);
+    s.udp_send(sock, far.into(), 53, b"q", None, T0).unwrap();
     // What we sent, quoted back.
     let sent = {
         let mut p = Vec::new();
@@ -338,11 +339,11 @@ fn icmp_errors_reach_the_socket_and_teach_the_path_mtu() {
     let mut e = Vec::new();
     icmp::write_error(&mut e, 3, 4, 1400, &sent);
     s.receive(c, &frame_v4(MAC_A, IP_R, IP_A, protocol::ICMP, &e), T0);
-    assert_eq!(s.path_mtu.get(&far.into()).map(|m| m.0), Some(1400));
+    assert_eq!(s.path_mtu_datagrams.get(&far.into()).map(|m| m.0), Some(1400));
     let mut e = Vec::new();
     icmp::write_error(&mut e, 3, 4, 68, &sent);
     s.receive(c, &frame_v4(MAC_A, IP_R, IP_A, protocol::ICMP, &e), T0);
-    assert_eq!(s.path_mtu.get(&far.into()).map(|m| m.0), Some(552));
+    assert_eq!(s.path_mtu_datagrams.get(&far.into()).map(|m| m.0), Some(552));
     // An error about a packet someone else sent is refused.
     let mut forged = sent.clone();
     forged[12..16].copy_from_slice(&IP_B.octets());
@@ -991,8 +992,9 @@ fn slaac_starts_with_mld_then_checks_then_solicits_routers() {
     let sent: Vec<(Ipv6Addr, Ipv6Addr, u8, Vec<u8>)> =
         out.iter().filter_map(|f| icmpv6_sent(f)).collect();
     let kinds: Vec<u8> = sent.iter().map(|x| x.2).collect();
-    // Two MLD reports (the second a second later), one check, three router solicitations.
-    assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::MLD2_REPORT).count(), 2);
+    // Two MLD reports (the second a second later), and two again once there is an address to send
+    // them from; one check; three router solicitations.
+    assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::MLD2_REPORT).count(), 4);
     assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::NEIGHBOUR_SOLICITATION).count(), 1);
     assert_eq!(kinds.iter().filter(|k| **k == icmpv6::kind::ROUTER_SOLICITATION).count(), 3);
     // The first report precedes the check, and reports the address's group.

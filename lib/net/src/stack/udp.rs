@@ -9,6 +9,11 @@
 //! beyond it are dropped and counted, as UDP allows. A datagram to a port nobody holds is
 //! answered with "port unreachable", unless it was sent to a group.
 //!
+//! **An exchange keeps its address.** A socket remembers, for each address it talks to, which of ours
+//! it was spoken to at, or last sent from, and goes on from there: a server asked at its published
+//! address must not answer from the day's temporary one, or by another card, or the answer isn't
+//! recognised.
+//!
 //! **A port the stack chose hears only answers**: datagrams from the addresses its socket has sent
 //! to. An app needs the right to listen on a port to be reached on one (note 0038, section 5), and
 //! without this rule any socket would be such a port, only with a number to be guessed or told.
@@ -54,7 +59,17 @@ pub const MAX_DATAGRAM: usize = 65507;
 /// Where ports the stack chooses come from.
 const DYNAMIC: core::ops::RangeInclusive<u16> = 49152..=65535;
 
-/// The most addresses remembered that a socket has sent to; the one longest unused is forgotten.
+/// Another machine a socket talks to.
+struct Peer {
+    /// When it was last heard from or sent to (by the socket's counter).
+    used: u64,
+    /// Whether anything was sent to it.
+    sent: bool,
+    /// The address of ours this goes on at.
+    local: Option<IpAddr>,
+}
+
+/// The most of those a socket remembers; the one longest unused is forgotten.
 const MAX_PEERS: usize = 256;
 
 struct Socket {
@@ -62,9 +77,8 @@ struct Socket {
     owner: u64,
     /// Whether the port was asked for by number, and so hears from anyone.
     listening: bool,
-    /// Where it has sent to, and when last (by a counter).
-    peers: BTreeMap<IpAddr, u64>,
-    sent: u64,
+    peers: BTreeMap<IpAddr, Peer>,
+    uses: u64,
     queue: VecDeque<Datagram>,
     bytes: usize,
     /// Whether [`Event::UdpReadable`] was sent and the queue not emptied since.
@@ -81,17 +95,24 @@ pub(super) struct Udp {
 }
 
 impl Socket {
-    /// Remembers that something was sent to `to`.
-    fn sent_to(&mut self, to: IpAddr) {
-        if self.listening {
+    /// Remembers an exchange with `with`, at our address `local`. One a stranger began never pushes
+    /// out one we did.
+    fn talks_to(&mut self, with: IpAddr, local: Option<IpAddr>, sent: bool) {
+        self.uses += 1;
+        let used = self.uses;
+        if let Some(p) = self.peers.get_mut(&with) {
+            *p = Peer { used, sent: p.sent || sent, local };
             return;
         }
-        self.sent += 1;
-        if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&to) {
-            let oldest = self.peers.iter().min_by_key(|(_, t)| **t).map(|(a, _)| *a);
-            self.peers.remove(&oldest.unwrap_or(to));
+        if self.peers.len() >= MAX_PEERS {
+            let oldest = self.peers.iter().min_by_key(|(_, p)| (p.sent, p.used));
+            match oldest.map(|(a, p)| (*a, p.sent)) {
+                Some((_, true)) if !sent => return,
+                Some((a, _)) => _ = self.peers.remove(&a),
+                None => {}
+            }
         }
-        self.peers.insert(to, self.sent);
+        self.peers.insert(with, Peer { used, sent, local });
     }
 }
 
@@ -149,7 +170,7 @@ impl Stack {
                 owner,
                 listening,
                 peers: BTreeMap::new(),
-                sent: 0,
+                uses: 0,
                 queue: VecDeque::new(),
                 bytes: 0,
                 told: false,
@@ -189,9 +210,15 @@ impl Stack {
         if port == 0 {
             return Err(Error::BadAddress);
         }
-        let route = self.route(to, only)?;
+        let peer = self.udp.sockets.get(&id).and_then(|s| s.peers.get(&to));
+        // (If that address has gone, from whichever is right now.)
+        let same = peer.and_then(|p| p.local).and_then(|l| self.route_from(l, to, only).ok());
+        let route = match same {
+            Some(r) => r,
+            None => self.route(to, only)?,
+        };
         if let Some(s) = self.udp.sockets.get_mut(&id) {
-            s.sent_to(to);
+            s.talks_to(to, Some(route.src), true);
         }
         let len = udp::HEADER + data.len();
         let ps = pseudo(route.src, to, protocol::UDP, len);
@@ -272,6 +299,7 @@ impl Stack {
             self.limit(Limit::SocketQueue);
             return Err(Discard::Limit);
         }
+        s.talks_to(src, (!group).then_some(dst), false);
         s.bytes += d.payload.len();
         if unread > 0 {
             self.udp.unread.insert(s.owner, unread);
@@ -296,12 +324,12 @@ impl Stack {
         if s.listening {
             return true;
         }
+        let sent_to = |a: &IpAddr| s.peers.get(a).is_some_and(|p| p.sent);
         if card == super::LOOPBACK {
             // From this machine: the same app, or one that listens and is being answered. Two that
             // may not listen can't reach each other, even if both want to.
             let from = self.udp.ports.get(&port).and_then(|f| self.udp.sockets.get(f));
-            return from
-                .is_some_and(|f| f.owner == s.owner || f.listening && s.peers.contains_key(&src));
+            return from.is_some_and(|f| f.owner == s.owner || f.listening && sent_to(&src));
         }
         // Whoever is sent something through a group may answer it, from an address of their own.
         let group = |a: &IpAddr| match a {
@@ -311,12 +339,13 @@ impl Stack {
             }
             IpAddr::V6(v6) => v6.is_multicast(),
         };
-        s.peers.contains_key(&src) || s.peers.keys().any(group) && self.is_local(src)
+        sent_to(&src) || s.peers.iter().any(|(a, p)| p.sent && group(a)) && self.is_local(src)
     }
 
-    /// Whether a socket has `port`.
-    pub(super) fn udp_has_port(&self, port: u16) -> bool {
-        self.udp.ports.contains_key(&port)
+    /// Whether the socket on `port` has sent anything to `to`.
+    pub(super) fn udp_sent(&self, port: u16, to: IpAddr) -> bool {
+        let socket = self.udp.ports.get(&port).and_then(|id| self.udp.sockets.get(id));
+        socket.and_then(|s| s.peers.get(&to)).is_some_and(|p| p.sent)
     }
 
     /// Passes an ICMP error to the socket on `port`.

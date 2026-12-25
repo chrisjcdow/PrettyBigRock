@@ -764,3 +764,9 @@ fn random_neighbours_never_leave_a_timer_in_the_past() {
     }
     std::println!("{runs} runs");
 }
+
+#[path = "link_months_tests.rs"]
+mod months;
+
+#[path = "world_tests.rs"]
+mod world;
