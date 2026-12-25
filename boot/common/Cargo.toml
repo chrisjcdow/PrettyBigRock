@@ -14,6 +14,7 @@ pbr-bootinfo = { path = "../../lib/bootinfo" }
 pbr-crc = { path = "../../lib/crc" }
 pbr-elf = { path = "../../lib/elf" }
 pbr-platform = { path = "../../lib/platform" }
+pbr-release = { path = "../../lib/release" }
 
 [lints]
 workspace = true

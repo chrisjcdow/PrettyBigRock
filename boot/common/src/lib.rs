@@ -9,12 +9,16 @@
 
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 pub mod bootpart;
 pub mod console;
 pub mod elf;
+pub mod fat32;
 #[cfg(not(test))]
 pub mod handover;
 pub mod memmap;
+pub mod slot;
 pub mod tables;
 
 pub use pbr_platform::{

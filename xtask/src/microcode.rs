@@ -9,7 +9,7 @@
 //! the tag below, checks it against the SHA-256 sum recorded beside the tag, and unpacks it in
 //! `build/microcode/`. A build given `PBR_MICROCODE=<folder>` (that one, or Ubuntu's
 //! `/lib/firmware/intel-ucode`) then puts every file on the EFI system partition, for the
-//! UEFI loader, and after the BIOS payload, for the BIOS loader. Without it nothing changes.
+//! loaders. Without it nothing changes.
 //!
 //! The tools used, `curl`, `sha256sum` and `tar`, run on the machine that builds and put
 //! nothing of theirs into PrettyBigRock.
@@ -140,60 +140,9 @@ pub fn esp_files(m: &Microcode) -> Vec<(String, &[u8])> {
     out
 }
 
-/// Where the BIOS payload's header records the microcode table: its first sector (from the
-/// header) and how many entries it has (note 0027, section 1e).
-pub const HEADER_TABLE: usize = 448;
-
-/// Appends the microcode to a BIOS `payload` (whose header says how many sectors the rest
-/// takes, all of which the second stage copies): a table of 12-byte entries, (signature masked
-/// with `0x0FFF_0FFF`, first sector from the header, length in bytes), then each file from a
-/// sector of its own. The second stage reads the table and only the file that matches.
-pub fn append_to_payload(payload: &mut Vec<u8>, m: &Microcode) {
-    let table_at = payload.len() / 512;
-    let table_sectors = (m.files.len() * 12).div_ceil(512);
-    let mut table = vec![0u8; table_sectors * 512];
-    let mut data = Vec::new();
-    let mut at = table_at + table_sectors;
-    for (i, (_, signature, bytes)) in m.files.iter().enumerate() {
-        let e = &mut table[i * 12..i * 12 + 12];
-        e[0..4].copy_from_slice(&(signature & 0x0FFF_0FFF).to_le_bytes());
-        e[4..8].copy_from_slice(&(at as u32).to_le_bytes());
-        e[8..12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-        data.extend_from_slice(bytes);
-        data.resize(data.len().div_ceil(512) * 512, 0);
-        at = table_at + table_sectors + data.len() / 512;
-    }
-    payload[HEADER_TABLE..HEADER_TABLE + 4].copy_from_slice(&(table_at as u32).to_le_bytes());
-    payload[HEADER_TABLE + 4..HEADER_TABLE + 8]
-        .copy_from_slice(&(m.files.len() as u32).to_le_bytes());
-    payload.extend_from_slice(&table);
-    payload.extend_from_slice(&data);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_bios_table() {
-        let m = Microcode {
-            files: vec![
-                ("06-2a-07".into(), 0x206A7, vec![1; 700]),
-                ("06-9e-09".into(), 0x906E9, vec![2; 512]),
-            ],
-            licence: None,
-        };
-        let mut p = vec![0u8; 3 * 512]; // a header and two sectors of files
-        append_to_payload(&mut p, &m);
-        let u32_at = |o: usize| u32::from_le_bytes(p[o..o + 4].try_into().unwrap());
-        assert_eq!((u32_at(HEADER_TABLE), u32_at(HEADER_TABLE + 4)), (3, 2));
-        let t = 3 * 512;
-        assert_eq!((u32_at(t), u32_at(t + 4), u32_at(t + 8)), (0x206A7, 4, 700));
-        assert_eq!((u32_at(t + 12), u32_at(t + 16), u32_at(t + 20)), (0x906E9, 6, 512));
-        assert_eq!(p.len(), 7 * 512);
-        assert_eq!(p[4 * 512], 1);
-        assert_eq!(p[6 * 512], 2);
-    }
 
     #[test]
     fn the_pinned_sum_looks_like_one() {

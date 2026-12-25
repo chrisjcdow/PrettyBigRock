@@ -14,7 +14,7 @@
 extern crate alloc;
 
 mod efi;
-mod slot;
+mod heap;
 
 use core::ffi::c_void;
 use core::fmt::Write;
@@ -26,7 +26,7 @@ use pbr_boot_common::handover::{Handover, jump};
 use pbr_boot_common::memmap::{MapBuilder, from_uefi};
 use pbr_boot_common::paging::BumpAlloc;
 use pbr_boot_common::tables::build_standard;
-use pbr_boot_common::{DIRECT_MAP_BASE, PAGE, align_up, fdt};
+use pbr_boot_common::{DIRECT_MAP_BASE, PAGE, align_up, fdt, slot};
 use pbr_boot_common::{IdentityMapped, acpi};
 use pbr_bootinfo::{
     BootInfo, Framebuffer, LoaderKind, MAX_FRAMEBUFFERS, MemoryKind, MemoryRegion, Module,
@@ -98,8 +98,6 @@ fn print(line: core::fmt::Arguments<'_>) {
 macro_rules! say {
     ($($a:tt)*) => { $crate::print(format_args!($($a)*)) };
 }
-// (So that the other files can use it as `crate::say`.)
-pub(crate) use say;
 
 /// Stops with a message on the firmware console.
 fn fail(what: &str) -> ! {
@@ -480,19 +478,33 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
 
     // A system whose signatures and files are right: from slot A, or failing that slot B.
     let root = fw.boot_volume();
+    let read = |path: &str, most: usize| {
+        let path = alloc::format!("\\{}", path.replace('/', "\\"));
+        let (at, len) = fw.read_file(root, &path, most as u64)?;
+        // SAFETY: `read_file` filled `len` bytes, in pages of their own that nothing frees or
+        // changes while this loader runs.
+        Some(unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) })
+    };
+    #[cfg(target_arch = "x86_64")]
+    let ucode = pbr_microcode::file_name(core::arch::x86_64::__cpuid(1).eax);
+    #[cfg(target_arch = "x86_64")]
+    let ucode = core::str::from_utf8(&ucode).ok();
+    #[cfg(not(target_arch = "x86_64"))]
+    let ucode = None;
     let system = ["A", "B"]
         .into_iter()
-        .find_map(|name| match slot::load(&fw, root, name) {
-            Ok(s) => Some(s),
+        .find_map(|name| match slot::load(read, name, arch::NAME, ucode) {
+            Ok(s) => {
+                say!("Slot {name}: PrettyBigRock {}, signed and whole.", s.version);
+                Some(s)
+            }
             Err(why) => {
                 say!("Slot {name} can't be started: {why}.");
                 None
             }
         })
         .unwrap_or_else(|| fail("neither slot holds a system that is whole and signed"));
-    let (kfile, ksize) = system.kernel;
-    // SAFETY: the file just read and checked, `ksize` bytes at `kfile`.
-    let kbytes = unsafe { core::slice::from_raw_parts(kfile as *const u8, ksize as usize) };
+    let kbytes = system.kernel;
     let kernel =
         Kernel::parse(kbytes, arch::MACHINE).unwrap_or_else(|_| fail("the kernel file is damaged"));
     let (lo, hi) = kernel.span();
@@ -529,13 +541,12 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     // the disk has Intel's file for it (note 0027, section 1e; a missing file isn't an error).
     let mut modules = [Module::default(); 2];
     let mut n = 0;
-    if let Some((base, len)) = system.startup {
-        modules[n] = Module::new("startup", PhysRange { base, len });
-        n += 1;
-    }
-    if let Some((base, len)) = system.microcode {
-        modules[n] = Module::new("microcode", PhysRange { base, len });
-        n += 1;
+    for (name, file) in [("startup", system.startup), ("microcode", system.microcode)] {
+        if let Some(b) = file {
+            let range = PhysRange { base: b.as_ptr() as u64, len: b.len() as u64 };
+            modules[n] = Module::new(name, range);
+            n += 1;
+        }
     }
     if n > 0 {
         let list = fw.alloc_pages(PAGE);

@@ -2310,3 +2310,11 @@ but one, each small to fix. The kernel's and the service's changes held.
   the disk, checks the slot and writes the boot state, and the assembly does less than now.
 - The boot state's two copies should be 4 KiB apart at the end of the BIOS boot partition, not in
   neighbouring sectors: a stick may rewrite 4 KiB at a time, and lose both with one power cut.
+
+26 December, stage 9: verified boot in the BIOS loader, by the plan above but simpler. Once Rust could
+call the BIOS it could read the EFI system partition, so the second copy of the system went.
+- `bios_call` leaves 64-bit mode in four steps and comes back in one; it worked on the first start.
+- The loader takes a stack of its own (512 KiB): 32 KiB below 0x80000 is too little to check an SLH-DSA
+  signature unoptimised. Its pages are taken only from what the memory map calls usable and nothing
+  else claims, and are handed over stretch by stretch, where one range from 1 MiB up used to be.
+- **To try on Roxy**: a real BIOS's `int 13h` from a stick, thousands of times, and how long it takes.

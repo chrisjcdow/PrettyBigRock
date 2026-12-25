@@ -157,6 +157,12 @@ appear within the time limit. GitHub Actions runs this on every change.
 - Secure Boot: the loaders aren't signed. Machines need Secure Boot turned off for now.
 
 ## Changes
+- 26 December 2026, M8 stage 9: **the BIOS loader reads the system from the EFI system partition**, as
+  UEFI does, instead of from a payload in its own partition (note 0042, Changes). The second stage no
+  longer copies anything: it asks for the memory map, chooses the screen's mode and goes to 64-bit
+  mode; Rust calls the BIOS from there, through `bios_call`, which goes back to 16-bit mode and
+  forward again. What sections above say of the payload, its header and the microcode table no longer
+  holds. The BIOS boot partition is 4 MiB, the EFI system partition 384 MiB.
 - 26 December 2026, M8 stage 9: on the EFI system partition the system's files moved from `PBR/` to
   `PBR/A/`, beside a signed manifest the UEFI loader checks them against (note 0042, section 5).
 - 29 October 2026: first version.

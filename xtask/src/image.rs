@@ -14,11 +14,13 @@ use std::path::Path;
 
 const SECTOR: usize = 512;
 const BIOS_START: u64 = 2048;
-// 64 MiB (8 until M5 stage 5, 16 until M6 stage 6, 32 until M7 stage 1a; notes 0004 and 0027,
-// which needs the room for Intel's microcode files).
-const BIOS_SECTORS: u64 = 64 * 2048;
+// 4 MiB: the BIOS loader, which reads the system from the EFI system partition (note 0042; until
+// 26 December 2026 it had a copy of its own here), and the boot state.
+const BIOS_SECTORS: u64 = 4 * 2048;
 pub const ESP_START: u64 = BIOS_START + BIOS_SECTORS;
-const ESP_SECTORS: u64 = 128 * 2048; // 128 MiB (64 until M6 stage 10b, 96 until M8; note 0004)
+// 384 MiB: room for two systems (note 0042, section 5), even as debug builds with the test
+// programs, over 100 MiB each (64 until M6 stage 10b, 96 until M8, 128 until its stage 9).
+const ESP_SECTORS: u64 = 384 * 2048;
 /// Where a stick image's system volume starts, straight after the EFI system partition.
 pub const SYSTEM_START: u64 = ESP_START + ESP_SECTORS;
 /// Its size: 256 MiB, as `prettybigrock-data.img`'s (note 0031, section 1).
@@ -42,7 +44,7 @@ const FIXED_DISK_GUID: &str = "7B2E5C00-0000-4000-8000-505242444953";
 pub struct Contents<'a> {
     /// The MBR's first 440 bytes: the BIOS first stage, with the BIOS loader's location at 432.
     pub mbr_code: &'a [u8],
-    /// What goes at the start of the BIOS boot partition: the BIOS loader, then the payload.
+    /// What goes at the start of the BIOS boot partition: the BIOS loader.
     pub bios_partition: &'a [u8],
     /// Files for the EFI system partition, as (path with `/`, contents).
     pub esp_files: &'a [(&'a str, &'a [u8])],
@@ -98,7 +100,7 @@ pub fn build(c: &Contents<'_>) -> Result<Vec<u8>, String> {
     protective_mbr(&mut disk[..SECTOR], total);
 
     if c.bios_partition.len() as u64 > BIOS_SECTORS * SECTOR as u64 {
-        return Err("the BIOS loader and payload don't fit in the BIOS boot partition".into());
+        return Err("the BIOS loader doesn't fit in the BIOS boot partition".into());
     }
     let b = BIOS_START as usize * SECTOR;
     disk[b..b + c.bios_partition.len()].copy_from_slice(c.bios_partition);

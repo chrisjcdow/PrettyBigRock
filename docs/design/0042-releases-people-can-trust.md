@@ -337,6 +337,17 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **verified boot in the BIOS loader too, from the same files**, which
+  changes sections 5's layout: the BIOS boot partition no longer holds payloads of its own. The BIOS
+  loader's Rust part goes back to 16-bit mode to have the BIOS read sectors (`bios_call`), finds the EFI
+  system partition, and reads slot A or B from its FAT32 as UEFI does (`boot/common/src/fat32.rs`
+  reads, and only reads). So a system is on the disk once, an update writes one place, and both
+  loaders share the check (`boot/common/src/slot.rs`). The BIOS boot partition shrinks to 4 MiB (the
+  loader, and the boot state to come); the EFI system partition is 384 MiB, room for two debug
+  systems with the test programs.
+  - Messages reach the screen under BIOS as well: the graphics mode is set only once a system is
+    about to start.
+
 - 26 December 2026 (M8 stage 9): **verified boot in the UEFI loader** (section 5). Images hold their
   system in `PBR/A`, with `manifest` and `manifest.sig`; `cmdline.txt` stays outside the slots and
   unsigned, being the owner's to change. The loader checks both signatures, then each file it loads

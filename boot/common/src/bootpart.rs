@@ -110,6 +110,24 @@ pub fn from_gpt(header: &[u8; 512], entries: &[u8], first: u64) -> Option<[u8; 1
     (hits.next().is_none() && g != [0; 16]).then_some(g)
 }
 
+/// The type GUID of an EFI system partition, as GPT stores it.
+const ESP_TYPE: [u8; 16] = [
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+];
+
+/// The EFI system partition's first sector and how many it has, from a GPT checked as
+/// [`from_gpt`] does. `None` if there is none, or more than one.
+pub fn efi_system_partition(header: &[u8; 512], entries: &[u8]) -> Option<(u64, u64)> {
+    gpt_entries_at(header)?;
+    let (count, entry) = (u32_at(header, 80) as usize, u32_at(header, 84) as usize);
+    let list = entries.get(..count * entry)?;
+    (pbr_crc::crc32(list) == u32_at(header, 88)).then_some(())?;
+    let mut hits = list.chunks_exact(entry).filter(|e| e[..16] == ESP_TYPE);
+    let e = hits.next()?;
+    let (first, last) = (u64_at(e, 32), u64_at(e, 40));
+    (hits.next().is_none() && first <= last).then(|| (first, last - first + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

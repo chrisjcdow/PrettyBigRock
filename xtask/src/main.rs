@@ -863,6 +863,7 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         println!("microcode: {} of Intel's files on every image", m.files.len());
     }
     fs::create_dir_all(root.join(format!("build/{profile}"))).map_err(|e| e.to_string())?;
+    let (mbr, bios) = bios_loader(root, tc, release)?;
     let mut paths = Vec::new();
     for (name, base, stick) in [
         ("prettybigrock.img", "", false),
@@ -879,8 +880,6 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         // The archive follows the test words only: extra words such as `console=` don't make
         // an image a test image.
         let archive = |i: usize| archives[i].for_cmdline(base.as_bytes());
-        let (mbr, bios) =
-            bios_loader(root, tc, release, &kernels[0], archive(0), cmdline, ucode.as_ref())?;
         // The system, in slot A (note 0042, section 5): its files, and the signed manifest the
         // loader checks them against.
         let mut system: Vec<(String, &[u8])> = Vec::new();
@@ -947,16 +946,8 @@ fn cmdline_words() -> String {
 }
 
 /// The BIOS loader: its first stage (for the MBR, with where to find the rest filled in) and
-/// what goes in the BIOS boot partition (the rest of the loader, then the payload).
-fn bios_loader(
-    root: &Path,
-    tc: &Toolchain,
-    release: bool,
-    kernel: &[u8],
-    archive: &[u8],
-    cmdline: &[u8],
-    ucode: Option<&microcode::Microcode>,
-) -> Result<(Vec<u8>, Vec<u8>)> {
+/// what goes in the BIOS boot partition (the rest of the loader).
+fn bios_loader(root: &Path, tc: &Toolchain, release: bool) -> Result<(Vec<u8>, Vec<u8>)> {
     // The BIOS loader lives at low addresses, so it needs the "small" code model rather than
     // the kernel target's default. It builds in its own target folder so the different flags
     // don't make Cargo rebuild the kernel's dependencies every time.
@@ -996,33 +987,7 @@ fn bios_loader(
 
     let mut part = rest.to_vec();
     part.resize(sectors * 512, 0);
-    let mut p =
-        payload(&[("kernel.elf", kernel), ("cmdline.txt", cmdline), ("startup.arc", archive)]);
-    if let Some(m) = ucode {
-        microcode::append_to_payload(&mut p, m);
-    }
-    part.extend_from_slice(&p);
     Ok((mbr, part))
-}
-
-/// The BIOS payload (note 0004): a 512-byte header listing the files, then the files, each
-/// starting on a sector.
-fn payload(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut out = vec![0u8; 512];
-    out[..8].copy_from_slice(b"PBRPAYLD");
-    out[8..12].copy_from_slice(&(files.len() as u32).to_le_bytes());
-    for (i, (name, data)) in files.iter().enumerate() {
-        let e = 16 + i * 48;
-        let at = (out.len() / 512) as u32;
-        out[e..e + 4].copy_from_slice(&at.to_le_bytes());
-        out[e + 4..e + 8].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        out[e + 8..e + 8 + name.len()].copy_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-        out.resize(out.len().div_ceil(512) * 512, 0);
-    }
-    let total = (out.len() / 512) as u32;
-    out[12..16].copy_from_slice(&total.to_le_bytes());
-    out
 }
 
 fn qemu_test(root: &Path, imgs: &Images) -> Result {
@@ -1062,8 +1027,8 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
             .and_then(|_| qemu::check_fat(&work))
             .and_then(|_| qemu::check_shell(cfg, &work))
             .and_then(|_| after_ahci(cfg, &work))
-            // (The BIOS loader doesn't check anything yet; at EL2 it is the same loader.)
-            .and_then(|_| match cfg.bios || cfg.el2 {
+            // (At EL2 it is the same loader as at EL1.)
+            .and_then(|_| match cfg.el2 {
                 true => Ok(()),
                 false => verified::test(cfg, &imgs.selftest, &work),
             }) {

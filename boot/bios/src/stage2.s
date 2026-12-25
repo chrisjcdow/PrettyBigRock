@@ -1,22 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Christopher Cameron-Dow
 #
-# The BIOS second stage, at 0x8000 in 16-bit real mode. It asks the BIOS everything that only
-# the BIOS can answer, copies the payload (kernel and command line) above 1 MiB, switches to
-# 64-bit mode and calls the Rust third stage, `bios_main`.
+# The BIOS second stage, at 0x8000 in 16-bit real mode. It asks the BIOS for the memory map and
+# the screen's modes, switches to 64-bit mode and calls the Rust third stage, `bios_main`. Rust does
+# the rest, and calls the BIOS through `bios_call` below when it needs the disk.
 #
 # Low memory it uses (see also boot/bios/src/main.rs, which reads these):
-#   0x0500 boot drive (byte)          0x0504 next payload sector    0x0508 sectors left
-#   0x050C payload destination        0x0510 microcode address      0x0514 microcode length
-#   0x0518 end of the Usable range the payload is in               0x0520 payload's first sector
-#   0x0524 microcode table's sector   0x0528 its entries            0x0600 int 15h/87h table
+#   0x0500 boot drive (byte)
+#   0x0520 bios_call's registers: EAX, EBX, ECX, EDX, ESI, EDI, then the flags (28 bytes)
+#   0x0540 bios_call's saved stack pointer (8 bytes)
 #   0x0700 disk address packet        0x1000 E820 count (word), entries of 24 bytes from 0x1008
 #   0x2000 VBE controller info        0x2200 VBE mode info          0x2400 VBE mode list copy
 #   0x2600 chosen VBE mode (word, 0 = none)   0x2604 best area so far (dword)
 #   0x3000-0x6FFF temporary page tables
-#   0x68000 the disk's GPT header (sector 1)  0x68200-0x6C1FF its partition list (32 sectors)
+#   below 0x7C00 the stack, in 16-bit mode
 #   0x6D000-0x6EFFF page directories for the third and fourth GiB
-#   0x70000-0x7FFFF disk buffer, then the stack
+#   0x70000-0x77FFF disk buffer, then the first stack in 64-bit mode, down from 0x80000
 
 .section .stage2, "ax"
 .code16
@@ -122,173 +121,8 @@ scan_done:
     mov ax, 0x4F01              # fetch the chosen mode's details again
     mov di, 0x2200
     int 0x10
-    mov si, offset msg_loading  # last message: the screen is about to change mode
-    call print
-    mov ax, 0x4F02
-    mov bx, word ptr [0x2600]
-    or bx, 0x4000               # with its linear framebuffer
-    int 0x10
-    cmp ax, 0x004F
-    je vbe_set
-    mov word ptr [0x2600], 0
+    # (Rust sets it, once it has a system to start: until then the BIOS can show messages.)
 vbe_done:
-    mov si, offset msg_loading
-    call print
-vbe_set:
-
-    # --- The payload, from the sector after the loader, to 1 MiB.
-    mov eax, dword ptr [0x7DB0]
-    movzx edx, word ptr [0x7DB4]
-    add eax, edx
-    mov dword ptr [0x504], eax
-    mov dword ptr [0x520], eax
-    mov cx, 1
-    mov bx, 0x7000
-    call read_sectors           # its header, to read how long it is
-    jc disk_error
-    push ds
-    mov ax, 0x7000
-    mov ds, ax
-    mov ecx, dword ptr [12]
-    mov eax, dword ptr [448]    # the microcode table, if there is one (note 0027, section 1e)
-    mov edx, dword ptr [452]
-    pop ds
-    mov dword ptr [0x508], ecx
-    mov dword ptr [0x524], eax
-    mov dword ptr [0x528], edx
-
-    # The whole destination, from 1 MiB, must be one Usable range of the memory map (note
-    # 0027, section 5): a real PC may keep a hole there, such as one at 15 MiB.
-    mov eax, ecx
-    shl eax, 9
-    add eax, 0x100000           # the payload's end
-    mov si, 0x1008
-    mov cx, word ptr [0x1000]
-e820_check:
-    test cx, cx
-    jz memory_error
-    cmp dword ptr [si + 16], 1  # Usable
-    jne e820_check_next
-    cmp dword ptr [si + 4], 0   # starting above 4 GiB
-    jne e820_check_next
-    mov edx, dword ptr [si]
-    cmp edx, 0x100000           # starting above 1 MiB
-    ja e820_check_next
-    cmp dword ptr [si + 12], 0  # 4 GiB long or more
-    jne fits_below_4g
-    add edx, dword ptr [si + 8]
-    jc fits_below_4g            # ending above 4 GiB
-    cmp edx, eax
-    jae payload_fits
-e820_check_next:
-    add si, 24
-    dec cx
-    jmp e820_check
-memory_error:
-    mov si, offset msg_memory
-    call print
-    jmp stop
-fits_below_4g:
-    mov edx, 0xFFFFFFFF
-payload_fits:
-    mov dword ptr [0x518], edx  # for the microcode, which goes after the payload
-    mov dword ptr [0x50C], 0x100000
-    call copy_run
-    jc disk_error
-
-    # --- The microcode update for this processor, if the payload has any (note 0027, section
-    # 1e): a table of (signature, first sector, bytes) after the rest of the payload, from
-    # which only the file that matches is read, to just after the payload. Reading all of
-    # them through a real BIOS would add seconds to every start. Anything wrong here means
-    # no microcode, never a failed start.
-    mov dword ptr [0x510], 0
-    mov dword ptr [0x514], 0
-    mov ecx, dword ptr [0x528]
-    test ecx, ecx
-    jz ucode_done
-    cmp ecx, 2730               # a table of at most 64 sectors
-    ja ucode_done
-    mov eax, dword ptr [0x524]
-    add eax, dword ptr [0x520]
-    imul ecx, ecx, 12
-    add ecx, 511
-    shr ecx, 9
-    mov bx, 0x7000
-    call read_sectors
-    jc ucode_done
-    mov eax, 1
-    cpuid                       # EAX: this processor's signature
-    and eax, 0x0FFF0FFF         # without its type and reserved bits
-    mov ebx, eax
-    mov ecx, dword ptr [0x528]
-    xor si, si
-    push ds
-    mov ax, 0x7000
-    mov ds, ax
-ucode_find:
-    cmp dword ptr [si], ebx
-    je ucode_found
-    add si, 12
-    dec ecx
-    jnz ucode_find
-    pop ds
-    jmp ucode_done
-ucode_found:
-    mov eax, dword ptr [si + 4]
-    mov edx, dword ptr [si + 8]
-    pop ds
-    mov ecx, dword ptr [0x50C]  # straight after the payload, in the same Usable range
-    add ecx, edx
-    jc ucode_done
-    cmp ecx, dword ptr [0x518]
-    ja ucode_done
-    test edx, edx
-    jz ucode_done
-    mov ecx, dword ptr [0x50C]
-    mov dword ptr [0x510], ecx
-    mov dword ptr [0x514], edx
-    add eax, dword ptr [0x520]
-    mov dword ptr [0x504], eax
-    add edx, 511
-    shr edx, 9
-    mov dword ptr [0x508], edx
-    call copy_run
-    jnc ucode_done
-    mov dword ptr [0x510], 0    # a read failed part-way: no microcode
-    mov dword ptr [0x514], 0
-ucode_done:
-
-
-    # --- The GPT (note 0027, section 4): its header, from sector 1, and the first 32 sectors
-    # of its partition list (128 entries, the usual number), for the third stage to find the
-    # partition we were read from. The third stage checks everything; if a read fails here,
-    # the header is cleared, which it takes as "not known".
-    mov eax, 1
-    mov cx, 1
-    mov bx, 0x6800
-    call read_sectors
-    jc gpt_none
-    push es
-    mov ax, 0x6800
-    mov es, ax
-    mov eax, dword ptr es:[72]  # the list's first sector, which must fit in 32 bits
-    mov edx, dword ptr es:[76]
-    pop es
-    test edx, edx
-    jnz gpt_none
-    cmp eax, 2
-    jb gpt_none
-    mov cx, 32
-    mov bx, 0x6820
-    call read_sectors
-    jnc gpt_done
-gpt_none:
-    push es
-    mov ax, 0x6800
-    mov es, ax
-    mov dword ptr es:[0], 0
-    pop es
-gpt_done:
 
     # --- 64-bit mode, with the first 4 GiB identity-mapped by 2 MiB pages: "identity" means
     # each virtual address is the same physical address. All 4 GiB, not just where the loader
@@ -344,80 +178,6 @@ gpt_done:
     .long long_mode
     .word 0x08
 
-disk_error:
-    mov si, offset msg_disk
-    call print
-stop:
-    cli
-    hlt
-    jmp stop
-
-# copy_run: [0x508] sectors from disk sector [0x504] to [0x50C] and up, 64 at a time through
-# the buffer at 0x70000. Advances all three. Carry set if a read or copy failed.
-copy_run:
-copy_next:
-    mov ecx, dword ptr [0x508]
-    test ecx, ecx
-    jz copy_finished
-    cmp ecx, 64
-    jbe 1f
-    mov ecx, 64
-1:
-    mov eax, dword ptr [0x504]
-    mov bx, 0x7000
-    call read_sectors
-    jc copy_failed
-    # Copy above 1 MiB with the BIOS's "move extended memory" call.
-    mov di, 0x600
-    push cx
-    mov cx, 24
-    xor ax, ax
-    rep stosw
-    pop cx
-    mov word ptr [0x610], 0xFFFF    # source: 0x70000
-    mov dword ptr [0x612], 0x93070000
-    mov word ptr [0x618], 0xFFFF    # destination
-    mov eax, dword ptr [0x50C]
-    mov word ptr [0x61A], ax
-    shr eax, 16
-    mov byte ptr [0x61C], al
-    mov byte ptr [0x61D], 0x93
-    mov byte ptr [0x61F], ah
-    push cx
-    shl cx, 8                   # sectors to 16-bit words
-    mov si, 0x600
-    mov ah, 0x87
-    int 0x15
-    pop cx
-    jc copy_failed
-    movzx ecx, cx
-    add dword ptr [0x504], ecx
-    sub dword ptr [0x508], ecx
-    shl ecx, 9
-    add dword ptr [0x50C], ecx
-    jmp copy_next
-copy_finished:
-    clc
-copy_failed:
-    ret
-
-# read_sectors: CX sectors (at most 64) from sector EAX to BX:0000. Carry set on failure.
-read_sectors:
-    mov byte ptr [0x700], 0x10
-    mov byte ptr [0x701], 0
-    mov word ptr [0x702], cx
-    mov word ptr [0x704], 0
-    mov word ptr [0x706], bx
-    mov dword ptr [0x708], eax
-    mov dword ptr [0x70C], 0
-    pushad
-    mov si, 0x700
-    mov ah, 0x42
-    mov dl, byte ptr [0x500]
-    int 0x13
-    popad
-    ret
-
 # print: the zero-terminated text at SI, through the BIOS.
 print:
     pushad
@@ -438,14 +198,17 @@ gdt:
     .quad 0
     .quad 0x00AF9A000000FFFF    # 0x08: 64-bit code
     .quad 0x00CF92000000FFFF    # 0x10: data
+    .quad 0x00CF9A000000FFFF    # 0x18: 32-bit code, on the way back to 16-bit mode
+    .quad 0x00009A000000FFFF    # 0x20: 16-bit code
+    .quad 0x000092000000FFFF    # 0x28: 16-bit data
 gdt_pointer:
-    .word 23
+    .word 47
     .long gdt
+real_idt_pointer:               # the BIOS's interrupt table, at address 0
+    .word 0x3FF
+    .long 0
 
 msg_hello:   .asciz "PrettyBigRock BIOS loader\r\n"
-msg_loading: .asciz "Loading PrettyBigRock...\r\n"
-msg_disk:    .asciz "PrettyBigRock can't read the boot disk.\r\n"
-msg_memory:  .asciz "PrettyBigRock can't start: no room for it at 1 MiB.\r\n"
 
 .code64
 long_mode:
@@ -461,3 +224,122 @@ long_mode:
 1:
     hlt
     jmp 1b
+
+# bios_call(number: u8): calls BIOS interrupt `number` with the registers at 0x520, and puts what
+# they are afterwards back there. A BIOS is 16-bit code that knows nothing of paging or 64-bit
+# mode, so this goes all the way back to how the processor starts, step by step (64-bit mode, 32-bit
+# with paging, without, 16-bit protected, real), and then forward again. Everything here is
+# below 64 KiB, where each of those modes can reach it at the same address.
+.global bios_call
+bios_call:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov byte ptr [bios_number], dil
+    mov qword ptr [0x540], rsp
+    cli
+    push 0x18                   # a far return, to 32-bit code
+    lea rax, [rip + leave_64]
+    push rax
+    .byte 0x48, 0xCB            # retfq
+.code32
+leave_64:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov eax, cr0
+    and eax, 0x7FFFFFFF         # paging off, which ends 64-bit mode
+    mov cr0, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    and eax, 0xFFFFFEFF
+    wrmsr
+    mov eax, cr4
+    and eax, 0xFFFFFFDF
+    mov cr4, eax
+    .byte 0xEA                  # jmp 0x20:leave_32
+    .long leave_32
+    .word 0x20
+.code16
+leave_32:
+    mov ax, 0x28                # segments as 16-bit mode has them: 64 KiB
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov eax, cr0
+    and eax, 0xFFFFFFFE         # protection off
+    mov cr0, eax
+    .byte 0xEA                  # jmp 0x0000:real_mode
+    .word real_mode, 0
+real_mode:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov sp, 0x7C00
+    lidt [real_idt_pointer]
+    mov eax, dword ptr [0x520]
+    mov ebx, dword ptr [0x524]
+    mov ecx, dword ptr [0x528]
+    mov edx, dword ptr [0x52C]
+    mov esi, dword ptr [0x530]
+    mov edi, dword ptr [0x534]
+    sti
+    .byte 0xCD                  # int, with the number written above
+bios_number:
+    .byte 0
+    pushfd
+    cli
+    cld
+    push ds
+    push 0
+    pop ds                      # (a BIOS may leave its own segments behind)
+    mov dword ptr [0x520], eax
+    mov dword ptr [0x524], ebx
+    mov dword ptr [0x528], ecx
+    mov dword ptr [0x52C], edx
+    mov dword ptr [0x530], esi
+    mov dword ptr [0x534], edi
+    pop ax
+    pop dword ptr [0x538]       # the flags
+    lgdt [gdt_pointer]
+    mov eax, cr4                # and forward again, as the second stage did
+    or eax, 0x20
+    mov cr4, eax
+    mov eax, 0x3000
+    mov cr3, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, 0x100
+    wrmsr
+    mov eax, cr0
+    or eax, 0x80000001
+    mov cr0, eax
+    .byte 0x66, 0xEA            # jmp 0x08:back_in_64
+    .long back_in_64
+    .word 0x08
+.code64
+back_in_64:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+    mov rsp, qword ptr [0x540]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
