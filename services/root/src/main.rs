@@ -37,6 +37,7 @@ mod kernel12;
 mod kernel13;
 mod kernel16;
 mod kernel17;
+mod kernel18;
 mod netservicetest;
 mod nettest;
 #[cfg(target_arch = "x86_64")]

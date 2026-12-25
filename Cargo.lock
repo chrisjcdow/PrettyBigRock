@@ -142,6 +142,9 @@ version = "0.0.0"
 [[package]]
 name = "pbr-crypto"
 version = "0.0.0"
+dependencies = [
+ "pbr-granite",
+]
 
 [[package]]
 name = "pbr-deflate"
@@ -670,6 +673,7 @@ version = "0.0.0"
 dependencies = [
  "pbr-archive",
  "pbr-crc",
+ "pbr-crypto",
  "pbr-devices",
  "pbr-granite",
  "pbr-interfaces",

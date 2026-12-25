@@ -287,7 +287,7 @@ pub mod num {
 
 /// The interface version this `granite` is built for, recorded in every program's
 /// PrettyBigRock note.
-pub const VERSION: (u16, u16) = (1, 7);
+pub const VERSION: (u16, u16) = (1, 8);
 
 static CALL: AtomicU64 = AtomicU64::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(0);
@@ -489,6 +489,27 @@ pub fn wall_clock_steps() -> u64 {
     }
     // SAFETY: as in `wall_clock_at`.
     unsafe { core::ptr::read_volatile((data + 72) as *const u64) }
+}
+
+/// The optional instructions of the processor that programs may use, for [`processor_features`].
+pub mod feature {
+    /// ARM64: AES's instructions (`AESE`, `AESMC` and their opposites).
+    pub const ARM64_AES: u64 = 1 << 0;
+    /// ARM64: the 64-bit carry-less multiplication, `PMULL`.
+    pub const ARM64_PMULL: u64 = 1 << 1;
+}
+
+/// Which of the processor's optional instructions every core has, so a program may use them, as
+/// the bits in [`feature`] (interface 1.8; note 0007, section 1). An ARM64 program can't ask the
+/// processor itself. An x86-64 one can (`CPUID`), so there this is 0, as it is under an older
+/// kernel, which leaves the word empty.
+pub fn processor_features() -> u64 {
+    let data = DATA.load(Ordering::Acquire);
+    if data == 0 {
+        return 0; // no system page (a host test, or before start-up)
+    }
+    // SAFETY: the kernel maps the data page readable after the code page; offset 80 is inside it.
+    unsafe { core::ptr::read_volatile((data + 80) as *const u64) }
 }
 
 /// The kernel's interface version, asked once.

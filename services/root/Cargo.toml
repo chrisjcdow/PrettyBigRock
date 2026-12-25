@@ -26,6 +26,7 @@ pbr-interfaces = { path = "../../lib/interfaces" }
 pbr-manifest = { path = "../../lib/manifest" }
 pbr-netdev = { path = "../../lib/netdev" }
 pbr-socket = { path = "../../lib/socket" }
+pbr-crypto = { path = "../../lib/crypto" }
 pbr-tls = { path = "../../lib/tls" }
 pbr-x509 = { path = "../../lib/x509" }
 pbr-supervise = { path = "../../lib/supervise" }

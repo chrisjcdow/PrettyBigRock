@@ -27,8 +27,10 @@
 extern crate alloc;
 
 pub mod aes;
-// (Only where the compiler may use the XMM registers at all: the kernel, which mustn't touch a
+// (Only where the compiler may use the vector registers at all: the kernel, which mustn't touch a
 // program's, is built without them, and uses the software.)
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod aes_arm;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod aes_x86;
 pub mod argon2;

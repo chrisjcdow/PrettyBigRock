@@ -208,6 +208,21 @@ The shell's **`fetch URL [FILE]`** prints the page or saves it.
 
 ## Changes
 
+- 25 December 2026: **the timing tests** (section 6) are `lib/crypto/tests/timing.rs`, run by
+  `cargo xtask timing`: a few seconds a function in CI on x86-64 and ARM64, two minutes each night.
+  Two controls that leak on purpose must be caught, or the run fails.
+  - **They found a leak in Ed25519 signing.** Reducing a number modulo L chose with a mask that
+    had missed the value barrier, and the compiler had made it a branch. The numbers reduced are
+    the signature's one-time secret and its use with the key, and a few bits of that secret, over
+    many signatures, give the key away. Nothing released has signed with it. Fixed with
+    `hidden`; the difference, up to 267 standard errors before, is now 2 in three times as many
+    measurements.
+  - **Not measured**, with the reasons in the file: checking (public), Argon2id (its second half
+    depends on the password by design), and SLH-DSA signing (too slow; its choices are public).
+- 25 December 2026: **AES and `PMULL` instructions on ARM64** (`lib/crypto/src/aes_arm.rs`), used
+  when the kernel says every core has them (interface 1.8, note 0007, section 1). `lib/crypto`
+  depends on `granite` there, and only there, to read that word. The program self-test compares
+  them with the software in QEMU on every boot, and CI runs every vector on an ARM64 machine.
 - 25 December 2026: **`lib/crypto`, `lib/x509`, `lib/tls` and `lib/http` are MPL-2.0**, settling
   the open question (Chris left the choice to Claude). They end up inside apps, like `lib/socket`,
   so D16's reason applies: under the GPL, only GPL-compatible apps could use our TLS, and the

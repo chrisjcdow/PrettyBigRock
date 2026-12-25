@@ -19,6 +19,11 @@
 //! odd while the kernel rewrites the rest; a reader takes it, the fields, and it again, and
 //! tries again if it was odd or changed (a *sequence lock*, which lets the kernel write without
 //! ever waiting for readers). Offset 24 is kept as a start time for programs built before 1.7.
+//!
+//! Offset 80 (from interface 1.8, note 0007, section 1) says which of the processor's optional
+//! instructions programs may use, on processors that don't let a program ask: a bit for each,
+//! set only if every core has it. On ARM64 bit 0 is AES and bit 1 PMULL; on x86-64 the word is
+//! 0, since programs there ask with `CPUID`.
 
 use crate::mem::object::MemoryObject;
 use crate::sync::Once;
@@ -51,12 +56,16 @@ pub fn init(boot_time_ns: u64) {
     d[16..24].copy_from_slice(&mult.to_le_bytes());
     d[24..32].copy_from_slice(&boot_time_ns.to_le_bytes());
     data.write(0, &d).expect("fits in a page");
+    data.write(FEATURES, &arch::user_features().to_le_bytes()).expect("fits in a page");
     PAGES.set((code, data));
     time::wall_init(boot_time_ns);
 }
 
 /// Where the wall clock's record starts in the data page.
 const WALL: u64 = 32;
+
+/// Where the word saying which instructions programs may use is.
+const FEATURES: u64 = 80;
 
 /// Writes the wall clock into the data page (called holding the wall clock's lock, so writers
 /// take turns).

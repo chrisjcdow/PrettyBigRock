@@ -354,6 +354,12 @@ pub fn syspage_code() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(s, e as usize - s as usize) }
 }
 
+/// Nothing: an x86-64 program can ask the processor itself, with `CPUID` (kernel interface 1.8,
+/// note 0007, section 1).
+pub fn user_features() -> u64 {
+    0
+}
+
 /// True if programs can read the clock's counter themselves (an invariant TSC).
 pub fn user_clock() -> bool {
     clock::is_tsc()

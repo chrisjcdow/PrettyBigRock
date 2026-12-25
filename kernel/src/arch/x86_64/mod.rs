@@ -26,6 +26,7 @@ pub use smp::start_other_cores;
 pub use user::{
     ELF_MACHINE, SHARES_TOP_LEVEL, UserRegs, activate_space, enter_user, flush_user_pages,
     load_user, save_user, set_kernel_stack, set_thread_pointer, syspage_code, user_clock,
+    user_features,
 };
 
 use crate::{hw, percpu, time};

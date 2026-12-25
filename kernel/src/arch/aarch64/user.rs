@@ -25,6 +25,10 @@ static PAN: AtomicBool = AtomicBool::new(false);
 
 /// Sets up this core for programs. Called on every core, after its exception vectors.
 pub fn init_this_core() {
+    if !join_features() {
+        crate::kprintln!("A core started late, without instructions programs use: it stays idle.");
+        super::halt_forever();
+    }
     if EMPTY_ROOT.load(Ordering::Acquire) == 0 {
         let p = crate::mem::pmm::alloc_page().expect("out of memory for page tables");
         let _ = EMPTY_ROOT.compare_exchange(0, p, Ordering::AcqRel, Ordering::Acquire);
@@ -299,6 +303,58 @@ pub fn syspage_code() -> &'static [u8] {
     let e = &raw const pbr_syspage_end;
     // SAFETY: the bytes between the two symbols, in the kernel's read-only data.
     unsafe { core::slice::from_raw_parts(s, e as usize - s as usize) }
+}
+
+// ---- What programs may use of the processor (kernel interface 1.8, note 0007, section 1)
+
+/// AES's instructions (`AESE`, `AESMC` and their opposites).
+const FEATURE_AES: u64 = 1 << 0;
+/// The 64-bit carry-less multiplication, `PMULL`.
+const FEATURE_PMULL: u64 = 1 << 1;
+/// Set in [`FEATURES`] once programs have been told: from then on it can't change.
+const TOLD: u64 = 1 << 63;
+
+/// The features every core so far has, and [`TOLD`]. A program may be moved from one core to
+/// another between any two instructions, so it may only be told of what *all* of them have. It
+/// starts with every bit set, and each core takes away what it lacks. An *atomic* is a number
+/// several cores can change at once without losing each other's changes.
+static FEATURES: AtomicU64 = AtomicU64::new(!TOLD);
+
+/// The features this core has, from its identification register.
+fn this_core_features() -> u64 {
+    let isar0: u64;
+    // SAFETY: reading an ID register has no side effects and is allowed at EL1.
+    unsafe {
+        core::arch::asm!("mrs {}, ID_AA64ISAR0_EL1", out(reg) isar0, options(nomem, nostack))
+    };
+    // Its bits 4 to 7: 1 for AES alone, 2 (or, by Arm's rule for these fields, more) for PMULL
+    // as well.
+    match (isar0 >> 4) & 0xF {
+        0 => 0,
+        1 => FEATURE_AES,
+        _ => FEATURE_AES | FEATURE_PMULL,
+    }
+}
+
+/// Takes what this core lacks away from [`FEATURES`]. Answers whether the core may run
+/// programs: if they have already been told of something it lacks (it started so late that
+/// start-up went on without it), it may not, since one moved here would be stopped at an
+/// instruction it was promised.
+fn join_features() -> bool {
+    let mine = this_core_features();
+    let joined = FEATURES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |all| {
+        (all & TOLD == 0).then_some(all & mine)
+    });
+    match joined {
+        Ok(_) => true,
+        Err(told) => told & !TOLD & !mine == 0,
+    }
+}
+
+/// What programs are told they may use, as the system data page gives it (offset 80). Called
+/// once the other cores have started.
+pub fn user_features() -> u64 {
+    FEATURES.fetch_or(TOLD, Ordering::AcqRel) & !TOLD
 }
 
 /// Programs can always read the generic timer's counter (`CNTKCTL_EL1.EL0VCTEN`).

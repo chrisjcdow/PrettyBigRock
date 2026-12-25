@@ -20,6 +20,7 @@
 //! - time: `clock_counter`;
 //! - start-up: `init_boot_core`, `start_other_cores`;
 //! - threads: `init_thread_stack`, `switch_context`, `switch_stack`;
+//! - programs: `user_clock`, `user_features` (what the system data page tells them);
 //! - inter-core interrupts: `Ipi`, `send_ipi`;
 //! - power: `power_prepare`, `power_now` (see `crate::power`);
 //! - the self-test's hooks: `breakpoint`, `breakpoints`.

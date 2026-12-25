@@ -235,6 +235,8 @@ pub const TESTS: &[Config] = &[
             // The Cortex-A72 has no RNDR; the firmware's seed comes from the virtio generator.
             "Random:        firmware seed, jitter\n",
             "virtio-rng: the generator gave",
+            // The kernel told programs the processor has AES (note 0007, section 1).
+            "AES: the processor's own instructions, the same as software",
             "exception level 1",
             "USB self-test passed: 1 controllers;",
             "Cores:         4 found, 4 running",
@@ -283,6 +285,7 @@ pub const TESTS: &[Config] = &[
             "EL2 stub:      present and answering",
             // QEMU's `max` processor has RNDRRS; there is no virtio generator here.
             "RNDRRS, jitter\n",
+            "AES: the processor's own instructions, the same as software",
             "Self-test passed",
             "Program self-test passed",
             "a block device (2048 sectors, reads, writes and refusals)",

@@ -51,6 +51,23 @@ The data page, as built in M3:
 | 0 | 8 | 1 if programs may read the counter themselves, 0 if `clock_now` must ask the kernel |
 | 8 | 8 | The counter's value when the clock started |
 | 16 | 8 | Nanoseconds per count, times 2³² |
+| 24 | 8 | The wall-clock time when the clock started (1.2; note 0013, section 4) |
+| 32 | 48 | The wall clock in full, under a sequence number (1.7; note 0038, section 8) |
+| 80 | 8 | Which optional instructions programs may use (1.8), a bit each |
+
+**The instructions programs may use** (1.8). Some instructions, such as AES's, are optional, and
+a program that runs one the processor lacks is stopped. An x86-64 program asks with `CPUID`. On
+AArch64 the registers that say are the kernel's to read, so the kernel says it here:
+
+| Bit | On AArch64 |
+|-----|------------|
+| 0 | AES's instructions (`AESE`, `AESD`, `AESMC`, `AESIMC`) |
+| 1 | `PMULL` on 64-bit numbers |
+
+A bit is set only if **every core** has the instructions, since a thread may move between cores
+at any moment, and never changes after the first program starts: a core that starts too late to
+be counted, and lacks something programs were told of, is left idle. The other bits are 0 until a
+minor version gives them a meaning, and on x86-64 the whole word is 0.
 
 The time is `((counter − start) × scale) >> 32`, with a 128-bit product. The kernel's own
 clock uses exactly the same sum, so the two always agree. (QEMU's x86-64 processors don't
@@ -264,7 +281,8 @@ never reused, even if its call is retired.
   M7 ships **1.4** (note 0027) and then **1.5** (note 0032): call 71 (`log_read`), the level
   in `log_write`, `READ` on the kernel log, records split and stamped a line at a time, and
   start-up role 14 (`LOG_READ`); and (note 0034) call 73, `log_watch`, which signals a
-  notification when records are added.
+  notification when records are added. M8 ships **1.6** (note 0036), **1.7** (note 0038, section
+  8) and **1.8**: the processor's optional instructions in the system data page (section 1).
 - **The system page's header carries the same version** as the `version` call. The kernel
   writes it from the one constant that defines the version. (Until M5 the header still said
   1.0 under a 1.1 kernel; nothing read it.)
@@ -354,3 +372,7 @@ The cost is a few instructions on each exception taken in the kernel.
   header version written from the kernel's constant.
 - 10 November 2026, M6: interface version 1.3 (section 7; note 0019).
 - 4 December 2026, M7: interface version 1.5 (section 7; note 0032).
+- 25 December 2026, M8: interface version 1.8: the data page says which optional instructions
+  programs may use (section 1), for AES in note 0039. The alternative was Linux's: let the
+  program read the ID register, catch the trap and answer in the kernel's place. That needs no
+  library, but puts an instruction decoder in the kernel for something asked once a program.

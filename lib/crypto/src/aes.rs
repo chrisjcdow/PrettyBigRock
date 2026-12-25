@@ -21,9 +21,11 @@
 //! - **GHASH** multiplies in GF(2^128) one bit at a time, each step's choice made with a mask.
 //!
 //! That is slower than tables, and far slower than the processor's own AES instructions, which
-//! are used instead where it has them (`aes_x86.rs`; [`fast`] says). Where it hasn't, TLS offers
+//! are used instead where it has them (`aes_x86.rs`, `aes_arm.rs`; [`fast`] says). Where it hasn't, TLS offers
 //! ChaCha20-Poly1305 first.
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+use crate::aes_arm as hardware;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use crate::aes_x86 as hardware;
 use crate::hide::mask;
@@ -31,7 +33,10 @@ use crate::wipe::wipe;
 
 /// What stands in for the instructions on a processor (or in a kernel) that can't use them.
 /// [`available`](hardware::available) answers `false`, so the rest is never called.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 mod hardware {
     pub(crate) const TOGETHER: usize = 1;
 

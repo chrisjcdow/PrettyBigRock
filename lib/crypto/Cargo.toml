@@ -9,5 +9,10 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# An ARM64 program learns from the kernel, through granite, whether the processor has AES's
+# instructions (note 0007, section 1). Nothing else here needs an operating system.
+[target.'cfg(all(target_os = "prettybigrock", target_arch = "aarch64"))'.dependencies]
+pbr-granite = { path = "../granite" }
+
 [lints]
 workspace = true

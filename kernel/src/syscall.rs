@@ -22,8 +22,9 @@ use alloc::sync::Arc;
 use alloc::vec;
 
 /// The interface version (note 0007, section 7; 1.2 is note 0013, 1.3 note 0019, 1.4
-/// note 0027, 1.6 note 0036, 1.7 note 0038 section 8).
-pub const VERSION: (u64, u64) = (1, 7);
+/// note 0027, 1.6 note 0036, 1.7 note 0038 section 8, 1.8 note 0007
+/// section 1).
+pub const VERSION: (u64, u64) = (1, 8);
 
 type R = Result<(u64, u64), Error>;
 

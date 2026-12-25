@@ -36,6 +36,28 @@ jobs:
             build/qemu/desktop-*.txt
             build/qemu/*.registers.txt
 
+  cryptography:
+    name: Cryptography on ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+      # Only on an ARM64 machine do the test vectors run through ARM64's own AES instructions
+      # (docs/design/0039-cryptography-tls-http.md, section 6). Were a machine to lack them, the
+      # test comparing them with the software would skip itself, so that is checked first.
+      - name: Check the processor has AES instructions
+        run: grep -qw aes /proc/cpuinfo && grep -qwE 'pmull|pclmulqdq' /proc/cpuinfo
+      - name: Run the cryptography tests
+        run: cargo test -p pbr-crypto -p pbr-x509 -p pbr-tls
+      # Briefly; timing-nightly.yml measures for longer.
+      - name: Check that timings don't depend on secrets
+        run: cargo xtask timing
+
   classic:
     name: PrettyBigRock 1.x (classic)
     runs-on: ubuntu-24.04
