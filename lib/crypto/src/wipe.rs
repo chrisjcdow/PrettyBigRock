@@ -64,6 +64,43 @@ impl Drop for Secret {
     }
 }
 
+/// Runs `f`, then overwrites the stack it used, down to `DEPTH` bytes.
+///
+/// Wiping a variable isn't enough by itself. The compiler keeps copies of what it is working on
+/// in places no line of code names: a register it had to save, a value on its way from one
+/// function to the next. They are all on the **stack**, the memory functions keep their variables
+/// in, just below where the caller's own begins, and stay there until other calls happen to
+/// write over them. So the outermost function of each piece of secret work (making a key,
+/// signing, agreeing on a secret) does it inside this. `f`'s answer must be nothing secret, or a
+/// [`Secret`], whose bytes are elsewhere.
+///
+/// `DEPTH` should be a little more than `f` uses: the tests that search the stack
+/// (`tests/residue.rs` and the others there) say whether it is enough.
+pub fn clearing_stack<const DEPTH: usize, R>(f: impl FnOnce() -> R) -> R {
+    // `inline(never)`: each of these has its variables in a frame of its own, below this one's,
+    // and `clear`'s starts where `run`'s did.
+    #[inline(never)]
+    fn run<R>(f: impl FnOnce() -> R) -> R {
+        f()
+    }
+    #[inline(never)]
+    fn clear<const DEPTH: usize>() {
+        let mut dead = [const { core::mem::MaybeUninit::<u8>::uninit() }; DEPTH];
+        // Eight bytes at a time, as this is done often. (The few bytes at the ends that don't
+        // make a whole aligned word are left; `DEPTH` has room to spare.)
+        // SAFETY: any bytes, even none written yet, may be seen as `MaybeUninit<u64>`s.
+        let (_, words, _) = unsafe { dead.align_to_mut::<core::mem::MaybeUninit<u64>>() };
+        for w in words {
+            // SAFETY: a valid, aligned, exclusive reference; volatile keeps the write.
+            unsafe { core::ptr::write_volatile(w, core::mem::MaybeUninit::new(0)) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+    let answer = run(f);
+    clear::<DEPTH>();
+    answer
+}
+
 /// Overwrites `bytes` with zeros, in a way the compiler can't leave out.
 pub fn wipe(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {

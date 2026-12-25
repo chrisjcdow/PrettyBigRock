@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use pbr_crypto::chacha20;
 use pbr_crypto::sha2::Sha256;
-use pbr_crypto::wipe::wipe;
+use pbr_crypto::wipe::{clearing_stack, wipe};
 
 /// Where an input came from: its first byte in the pool, so inputs from different sources
 /// never run together into the same bytes.
@@ -56,6 +56,9 @@ pub enum Source {
 const RESEED_SECONDS: u64 = 60;
 /// The most bytes drivers may add, all together, each second (note 0036, section 3).
 const DRIVER_BYTES_PER_SECOND: u64 = 64 * 1024;
+/// How much of the stack is cleared after working with keys: more than any of it uses (which
+/// `xtask/tests/kernel_rng_stack.rs` checks), and little enough of a kernel stack's 128 KiB.
+const STACK: usize = 4096;
 
 struct Pool {
     hash: Sha256,
@@ -73,10 +76,14 @@ struct Pool {
 }
 
 impl Pool {
-    fn add(&mut self, source: Source, bytes: &[u8]) {
+    /// Adds a record: where it is from, how long it is, and its bytes, given in pieces.
+    fn add(&mut self, source: Source, pieces: &[&[u8]]) {
+        let len: usize = pieces.iter().map(|p| p.len()).sum();
         self.hash.update(&[source as u8]);
-        self.hash.update(&(bytes.len() as u64).to_le_bytes());
-        self.hash.update(bytes);
+        self.hash.update(&(len as u64).to_le_bytes());
+        for p in pieces {
+            self.hash.update(p);
+        }
         self.fresh = true;
     }
 
@@ -85,34 +92,37 @@ impl Pool {
     /// memory doesn't give away the base key, nor anything made from it.
     fn reseed(&mut self, now_ns: u64) {
         let generation = self.generation + 1;
-        let mut h = core::mem::take(&mut self.hash);
-        h.update(b"PBR reseed");
-        h.update(&generation.to_le_bytes());
-        let mut root = h.finish();
-        let derive = |label: &[u8]| {
+        // The stack this is worked out on is cleared too (see `clearing_stack`): a thread's kernel
+        // stack is memory like any other, and outlives the call by a long time.
+        clearing_stack::<STACK, _>(|| {
+            self.hash.update(b"PBR reseed");
+            self.hash.update(&generation.to_le_bytes());
+            // (`finish` leaves the pool a fresh hash.)
+            let mut root = self.hash.finish();
             let mut h = Sha256::new();
-            h.update(&root);
-            h.update(label);
-            h.finish()
-        };
-        self.base = derive(b"PBR base key");
-        let mut carried = derive(b"PBR pool");
-        self.hash.update(&carried);
-        wipe(&mut carried);
-        wipe(&mut root);
+            let mut derive = |label: &[u8]| {
+                h.update(&root);
+                h.update(label);
+                h.finish()
+            };
+            self.base = derive(b"PBR base key");
+            let mut carried = derive(b"PBR pool");
+            self.hash.update(&carried);
+            wipe(&mut carried);
+            wipe(&mut root);
+        });
         self.generation = generation;
         self.fresh = false;
         self.last_reseed_ns = now_ns;
         GENERATION.store(generation, Ordering::Release);
     }
 
-    /// A key for a core's generator, and the generation it belongs to. Every draw replaces the
+    /// Puts a key for a core's generator in `key`; answers the generation it belongs to. Every draw replaces the
     /// base key, so no two are ever the same, whoever asks and however they are interrupted,
     /// and no earlier one can be worked out from what is left.
-    fn draw(&mut self) -> ([u8; 32], u64) {
-        let mut key = [0; 32];
-        chacha20::fast_key_erasure(&mut self.base, &mut key);
-        (key, self.generation)
+    fn draw(&mut self, key: &mut [u8; 32]) -> u64 {
+        chacha20::fast_key_erasure(&mut self.base, key);
+        self.generation
     }
 }
 
@@ -152,7 +162,7 @@ static IRQ_MIX: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 
 /// Feeds `bytes` into the pool, recorded as coming from `source`.
 pub fn add(source: Source, bytes: &[u8]) {
-    POOL.lock().add(source, bytes);
+    POOL.lock().add(source, &[bytes]);
 }
 
 /// Notes that interrupt `id` happened now: called from the interrupt path, so it only mixes
@@ -169,29 +179,7 @@ pub fn interrupt(id: u32) {
 /// generators, and says which sources there were ("firmware seed, RDSEED, jitter"). Called once,
 /// after the cores are known and before the first program starts.
 pub fn start(cores: usize) -> &'static str {
-    let mut names: Vec<&str> = Vec::new();
-    if crate::boot_seeded() {
-        // Already in the pool (added as soon as the boot information was read).
-        names.push("firmware seed");
-    }
-    if let Some(name) = crate::arch::random::hardware_source() {
-        if let Some(words) = processor_words() {
-            add(Source::Processor, &words);
-            names.push(name);
-        } else {
-            crate::kprintln!(
-                "Random: the processor's {name} repeats itself or fails; it is ignored"
-            );
-        }
-    }
-    add(Source::Jitter, &jitter());
-    names.push("jitter");
-    let mut machine = [0u8; 24];
-    machine[..8].copy_from_slice(&crate::time::now_ns().to_le_bytes());
-    machine[8..16].copy_from_slice(&crate::arch::random::cycles().to_le_bytes());
-    machine[16..24].copy_from_slice(&(cores as u64).to_le_bytes());
-    add(Source::Machine, &machine);
-    POOL.lock().reseed(crate::time::now_ns());
+    clearing_stack::<{ 16 * 1024 }, _>(|| gather(cores));
     CORES.set(
         (0..cores)
             .map(|_| {
@@ -203,8 +191,38 @@ pub fn start(cores: usize) -> &'static str {
             })
             .collect(),
     );
+    sources()
+}
+
+/// [`start`]'s first part: the pool is filled and the first base key made.
+fn gather(cores: usize) {
+    let mut names: Vec<&str> = Vec::new();
+    if crate::boot_seeded() {
+        // Already in the pool (added as soon as the boot information was read).
+        names.push("firmware seed");
+    }
+    if let Some(name) = crate::arch::random::hardware_source() {
+        if let Some(mut words) = processor_words() {
+            add(Source::Processor, &words);
+            wipe(&mut words);
+            names.push(name);
+        } else {
+            crate::kprintln!(
+                "Random: the processor's {name} repeats itself or fails; it is ignored"
+            );
+        }
+    }
+    let mut timings = jitter();
+    add(Source::Jitter, &timings);
+    wipe(&mut timings);
+    names.push("jitter");
+    let mut machine = [0u8; 24];
+    machine[..8].copy_from_slice(&crate::time::now_ns().to_le_bytes());
+    machine[8..16].copy_from_slice(&crate::arch::random::cycles().to_le_bytes());
+    machine[16..24].copy_from_slice(&(cores as u64).to_le_bytes());
+    add(Source::Machine, &machine);
+    POOL.lock().reseed(crate::time::now_ns());
     SOURCES.set(names.join(", "));
-    SOURCES.get().map_or("", String::as_str)
 }
 
 /// The sources [`start`] found.
@@ -266,7 +284,7 @@ fn maybe_reseed() {
         words[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
     }
     if any {
-        p.add(Source::Interrupts, &words);
+        p.add(Source::Interrupts, &[&words]);
     }
     if p.fresh && now.saturating_sub(p.last_reseed_ns) >= RESEED_SECONDS * 1_000_000_000 {
         p.reseed(now);
@@ -279,12 +297,14 @@ pub fn fill(out: &mut [u8]) {
     let Some(cores) = CORES.get() else {
         // Before `start` (nothing uses it then): a generator keyed straight from the pool, which
         // is changed so that the next call's key is another.
-        let mut p = POOL.lock();
-        let mut key = p.hash.clone().finish();
-        p.add(Source::Machine, b"drawn from before the start");
-        drop(p);
-        chacha20::fast_key_erasure(&mut key, out);
-        wipe(&mut key);
+        clearing_stack::<STACK, _>(|| {
+            let mut p = POOL.lock();
+            let mut key = p.hash.clone().finish();
+            p.add(Source::Machine, &[b"drawn from before the start"]);
+            drop(p);
+            chacha20::fast_key_erasure(&mut key, out);
+            wipe(&mut key);
+        });
         return;
     };
     let index = crate::percpu::try_this().map_or(0, |c| c.index as usize);
@@ -293,17 +313,20 @@ pub fn fill(out: &mut [u8]) {
     // held together, so between them this thread may be interrupted, and others may use this
     // core's generator or renew it themselves. So whether the key drawn is still news is decided
     // under the core's lock, which is then kept until the output is made.
-    let stale = core.lock().generation != GENERATION.load(Ordering::Acquire);
-    let drawn = stale.then(|| POOL.lock().draw());
-    let mut g = core.lock();
-    if let Some((mut key, generation)) = drawn {
-        if g.generation < generation {
-            g.key = key;
+    clearing_stack::<STACK, _>(|| {
+        let stale = core.lock().generation != GENERATION.load(Ordering::Acquire);
+        let mut key = [0; 32];
+        let drawn = stale.then(|| POOL.lock().draw(&mut key));
+        let mut g = core.lock();
+        if let Some(generation) = drawn
+            && g.generation < generation
+        {
+            g.key.copy_from_slice(&key);
             g.generation = generation;
         }
         wipe(&mut key);
-    }
-    chacha20::fast_key_erasure(&mut g.key, out);
+        chacha20::fast_key_erasure(&mut g.key, out);
+    });
 }
 
 /// A random `u64`, for the kernel's own uses (where programs are placed in their address
@@ -330,10 +353,7 @@ pub fn add_from_driver(process: u64, bytes: &[u8]) {
         return;
     }
     p.driver_bytes += take.len() as u64;
-    let mut record = Vec::with_capacity(8 + take.len());
-    record.extend_from_slice(&process.to_le_bytes());
-    record.extend_from_slice(take);
-    p.add(Source::Driver, &record);
+    p.add(Source::Driver, &[&process.to_le_bytes(), take]);
     // The first bytes ever end a quiet spell too: they may be the only good ones there are.
     let quiet = p
         .last_driver_ns

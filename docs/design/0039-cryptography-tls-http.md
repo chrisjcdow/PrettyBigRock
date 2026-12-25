@@ -309,6 +309,10 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     kept on the heap, because moving a value in Rust leaves its old bytes behind. Tests search
     the stack and freed memory after signing, key agreement, ML-KEM, SLH-DSA and a handshake
     (`residue.rs`, `leftovers.rs`, `secrets.rs`). They can't cover every compiler and register.
+    Round 2 found the same secrets in other forms (a hash's state, a point before its last
+    division, a key word by word), which no wiping of variables can reach. So the outermost
+    function of each piece of secret work clears the stack it used (`wipe::clearing_stack`), and
+    every hash finishes in place, by `&mut self`.
   - **P-256's private keys were compared with the curve's order by a loop that stopped early**;
     now the time says nothing.
   - **Ed25519's rule**, written down: canonical encodings, no points of small order, and the

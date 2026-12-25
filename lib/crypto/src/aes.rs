@@ -29,7 +29,7 @@ use crate::aes_arm as hardware;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use crate::aes_x86 as hardware;
 use crate::hide::mask;
-use crate::wipe::wipe;
+use crate::wipe::{clearing_stack, wipe};
 use alloc::boxed::Box;
 
 /// What stands in for the instructions on a processor (or in a kernel) that can't use them.
@@ -168,6 +168,10 @@ impl Aes {
 
     /// (`fast` may be `true` only if [`fast`] answered so.)
     fn with(key: &[u8], fast: bool) -> Option<Aes> {
+        clearing_stack::<2048, _>(|| Self::expand(key, fast))
+    }
+
+    fn expand(key: &[u8], fast: bool) -> Option<Aes> {
         let nk = match key.len() {
             16 => 4,
             32 => 8,
@@ -227,13 +231,16 @@ impl Aes {
             }
             return;
         }
-        for block in blocks {
-            let mut s = *block ^ keys[0];
-            for key in &keys[1..self.rounds] {
-                s = mix_columns(shift_rows(sub_bytes(s))) ^ key;
+        // (The software works on whole round keys, and leaves them where it does.)
+        clearing_stack::<1024, _>(|| {
+            for block in blocks {
+                let mut s = *block ^ keys[0];
+                for key in &keys[1..self.rounds] {
+                    s = mix_columns(shift_rows(sub_bytes(s))) ^ key;
+                }
+                *block = shift_rows(sub_bytes(s)) ^ keys[self.rounds];
             }
-            *block = shift_rows(sub_bytes(s)) ^ keys[self.rounds];
-        }
+        });
     }
 
     /// XORs `data` with the keystream: the encryption of `counter`, then of what `next` makes

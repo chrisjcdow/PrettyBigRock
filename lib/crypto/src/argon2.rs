@@ -143,6 +143,10 @@ fn block_from_bytes(b: &[u8]) -> Block {
 /// Argon2id of `password` with `params`, `out.len()` bytes (at least 4) into `out`. `None`
 /// if the parameters are outside what RFC 9106 allows.
 pub fn argon2id(password: &[u8], params: &Params<'_>, out: &mut [u8]) -> Option<()> {
+    crate::wipe::clearing_stack::<{ 32 * 1024 }, _>(|| argon2id_with(password, params, out))
+}
+
+fn argon2id_with(password: &[u8], params: &Params<'_>, out: &mut [u8]) -> Option<()> {
     let p = params.lanes as usize;
     if params.passes == 0 || p == 0 || p >= 1 << 24 || out.len() < 4 || params.salt.len() < 8 {
         return None;

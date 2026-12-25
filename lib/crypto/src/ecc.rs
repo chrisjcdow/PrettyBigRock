@@ -415,6 +415,8 @@ fn valid_scalar<C: Curve>(d: &[u8]) -> bool {
 /// Defines a curve's public module: its field types, constants, ECDSA checking and ECDH.
 macro_rules! curve_module {
     ($len:expr, $marker:ident) => {
+        use crate::wipe::clearing_stack;
+
         /// A private key for ECDH: a number from 1 to n − 1, wiped from memory when dropped.
         pub struct SecretKey(crate::wipe::Secret);
 
@@ -430,7 +432,7 @@ macro_rules! curve_module {
             /// The public key to send, uncompressed (0x04, x, y).
             pub fn public_key(&self) -> [u8; 1 + 2 * $len] {
                 let mut out = [0u8; 1 + 2 * $len];
-                super::public_key::<$marker>(&self.0, &mut out);
+                clearing_stack::<8192, _>(|| super::public_key::<$marker>(&self.0, &mut out));
                 out
             }
 
@@ -438,7 +440,8 @@ macro_rules! curve_module {
             /// (uncompressed), or `None` if it isn't a point on the curve.
             pub fn agree(&self, theirs: &[u8]) -> Option<crate::wipe::Secret> {
                 let mut out = crate::wipe::Secret::zeros($len);
-                super::agree::<$marker>(&self.0, theirs, &mut out).map(|()| out)
+                clearing_stack::<8192, _>(|| super::agree::<$marker>(&self.0, theirs, &mut out))
+                    .map(|()| out)
             }
         }
 

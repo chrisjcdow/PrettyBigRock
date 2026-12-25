@@ -190,6 +190,7 @@ fn dispatch(me: &Arc<Thread>, p: &Arc<Process>, num: u64, a: [u64; 6]) -> R {
             let mut bytes = vec![0u8; a[2] as usize];
             p.space.lock().copy_in(a[1], &mut bytes)?;
             crate::rng::add_from_driver(p.id, &bytes);
+            pbr_crypto::wipe::wipe(&mut bytes);
             Ok((0, 0))
         }
 

@@ -27,7 +27,7 @@
 
 use crate::hide::{hidden, mask};
 use crate::sha3::{Sha3_256, Sha3_512, Shake128, Shake256};
-use crate::wipe::{Secret, wipe, wipe_u32};
+use crate::wipe::{Secret, clearing_stack, wipe, wipe_u32};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -435,6 +435,9 @@ fn pke_decrypt(p: Params, dk: &[u8], c: &[u8], m: &mut [u8; 32]) {
 
 // ---- ML-KEM (section 6 and 7) ---------------------------------------------------------------
 
+/// More than making a key, encapsulating or decapsulating uses of the stack.
+const STACK: usize = 32 * 1024;
+
 /// A decapsulation key, wiped from memory when dropped.
 pub struct DecapsulationKey {
     params: Params,
@@ -444,6 +447,10 @@ pub struct DecapsulationKey {
 /// Algorithm 16, ML-KEM.KeyGen_internal: the encapsulation key and the decapsulation key from
 /// the two 32-byte seeds d and z, which must be random (the kernel's generator, note 0036).
 pub fn keygen(p: Params, d: &[u8; 32], z: &[u8; 32]) -> (Vec<u8>, DecapsulationKey) {
+    clearing_stack::<STACK, _>(|| keygen_with(p, d, z))
+}
+
+fn keygen_with(p: Params, d: &[u8; 32], z: &[u8; 32]) -> (Vec<u8>, DecapsulationKey) {
     // The whole key's space at once: a `Vec` that grows leaves its old bytes behind, unwiped.
     let mut dk = Secret::zeros(p.dk_len());
     let (dk_pke, rest) = dk.split_at_mut(384 * p.k);
@@ -478,6 +485,10 @@ fn below_q(bytes: &[u8]) -> bool {
 /// key `ek`, from 32 random bytes `m` (the kernel's generator). `None` if `ek` fails section
 /// 7.2's check.
 pub fn encapsulate(p: Params, ek: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, Secret)> {
+    clearing_stack::<STACK, _>(|| encapsulate_with(p, ek, m))
+}
+
+fn encapsulate_with(p: Params, ek: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, Secret)> {
     if !ek_ok(p, ek) {
         return None;
     }
@@ -515,6 +526,10 @@ impl DecapsulationKey {
     /// same, a pseudorandom one derived from it and the key's z ("implicit rejection"), so that
     /// a forger learns nothing from the answer; the work done is the same either way.
     pub fn decapsulate(&self, c: &[u8]) -> Option<Secret> {
+        clearing_stack::<STACK, _>(|| self.decapsulate_with(c))
+    }
+
+    fn decapsulate_with(&self, c: &[u8]) -> Option<Secret> {
         let p = self.params;
         if c.len() != p.ct_len() {
             return None;

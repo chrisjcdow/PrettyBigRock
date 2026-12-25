@@ -33,8 +33,7 @@ pub trait Hash: Clone {
     fn new() -> Self;
     /// Takes more of the message.
     fn update(&mut self, data: &[u8]);
-    /// The fingerprint, worked out in place: the hash is used up, and is to be dropped where it
-    /// is, not moved, so that no copy of its state is left.
+    /// The fingerprint; then it is a fresh hash again.
     fn finish(&mut self) -> Self::Output;
 }
 
@@ -49,7 +48,7 @@ impl Hash for Sha256 {
         Sha256::update(self, data);
     }
     fn finish(&mut self) -> [u8; 32] {
-        self.finish_here()
+        Sha256::finish(self)
     }
 }
 
@@ -64,7 +63,7 @@ impl Hash for Sha384 {
         Sha384::update(self, data);
     }
     fn finish(&mut self) -> [u8; 48] {
-        self.finish_here()
+        Sha384::finish(self)
     }
 }
 
@@ -79,7 +78,7 @@ impl Hash for Sha512 {
         Sha512::update(self, data);
     }
     fn finish(&mut self) -> [u8; 64] {
-        self.finish_here()
+        Sha512::finish(self)
     }
 }
 
@@ -92,6 +91,7 @@ const MAX_BLOCK: usize = 128;
 pub struct Hmac<H: Hash> {
     inner: H,
     outer: H,
+    used: bool,
 }
 
 impl<H: Hash> Hmac<H> {
@@ -119,21 +119,26 @@ impl<H: Hash> Hmac<H> {
         wipe(&mut block);
         wipe(&mut ipad);
         wipe(&mut opad);
-        Hmac { inner, outer }
+        Hmac { inner, outer, used: false }
     }
 
     /// Takes more of the message.
     pub fn update(&mut self, data: &[u8]) {
+        self.unused();
         self.inner.update(data);
     }
 
-    /// The HMAC.
-    pub fn finish(mut self) -> H::Output {
-        self.finish_here()
+    fn unused(&self) {
+        assert!(!self.used, "an HMAC used after it was finished");
     }
 
-    /// [`Hmac::finish`], without moving the keyed state (see [`Hash::finish`]).
-    fn finish_here(&mut self) -> H::Output {
+    /// The HMAC.
+    ///
+    /// Only once: it has no key any more after this, so using it again panics. (It would
+    /// otherwise be taken by value; see `Sha256::finish` for why not.)
+    pub fn finish(&mut self) -> H::Output {
+        self.unused();
+        self.used = true;
         let mut inner_digest = self.inner.finish();
         self.outer.update(inner_digest.as_ref());
         wipe(inner_digest.as_mut());
@@ -144,7 +149,7 @@ impl<H: Hash> Hmac<H> {
     pub fn mac(key: &[u8], data: &[u8]) -> H::Output {
         let mut h = Hmac::<H>::new(key);
         h.update(data);
-        h.finish_here()
+        h.finish()
     }
 }
 
@@ -172,7 +177,7 @@ pub fn hkdf_expand<H: Hash>(prk: &[u8], info: &[u8], out: &mut [u8]) -> bool {
         }
         h.update(info);
         h.update(&[(i + 1) as u8]);
-        previous = h.finish_here();
+        previous = h.finish();
         chunk.copy_from_slice(&previous.as_ref()[..chunk.len()]);
     }
     wipe(previous.as_mut());

@@ -33,7 +33,7 @@
 use crate::field25519::Fe;
 use crate::hide::hidden;
 use crate::sha2::Sha512;
-use crate::wipe::{Secret, wipe, wipe_u64};
+use crate::wipe::{Secret, clearing_stack, wipe, wipe_u64};
 
 /// d, the curve's constant: -121665/121666 modulo p (worked out with Python, and checked by the
 /// tests, which would all fail with a wrong one).
@@ -254,7 +254,7 @@ fn words(b: &[u8], w: &mut [u64; 8]) {
 
 /// The SHA-512 hash `h` modulo L, into `out`. A signature's one-time secret is made this way.
 fn hash_mod_l(h: &mut Sha512, out: &mut [u8]) {
-    let mut digest = h.finish_here();
+    let mut digest = h.finish();
     let mut w = [0; 8];
     words(&digest, &mut w);
     reduce(&w, out);
@@ -336,12 +336,16 @@ impl SecretKey {
 
     /// The public key that checks this key's signatures.
     pub fn public(&self) -> [u8; 32] {
-        B.mul(&expand(&self.seed)[..32]).encode()
+        clearing_stack::<4096, _>(|| B.mul(&expand(&self.seed)[..32]).encode())
     }
 
     /// The 64-byte signature of `message` (RFC 8032, section 5.1.6). Ed25519 needs no random
     /// numbers to sign: the same key and message always give the same signature.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
+        clearing_stack::<8192, _>(|| self.sign_with(message))
+    }
+
+    fn sign_with(&self, message: &[u8]) -> [u8; 64] {
         let secret = expand(&self.seed);
         let (a, prefix) = secret.split_at(32);
         let public = B.mul(a).encode();

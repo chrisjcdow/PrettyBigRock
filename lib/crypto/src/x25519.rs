@@ -18,7 +18,7 @@
 
 use crate::field25519::Fe;
 use crate::hide::hidden;
-use crate::wipe::{Secret, wipe};
+use crate::wipe::{Secret, clearing_stack, wipe};
 
 /// The u-coordinate of the base point (RFC 7748, section 4.1).
 const BASE: [u8; 32] = {
@@ -90,7 +90,7 @@ impl SecretKey {
     /// The public value to send the other side.
     pub fn public_key(&self) -> [u8; 32] {
         let mut out = [0; 32];
-        ladder(&self.0, &BASE, &mut out);
+        clearing_stack::<4096, _>(|| ladder(&self.0, &BASE, &mut out));
         out
     }
 
@@ -100,7 +100,7 @@ impl SecretKey {
     /// 8446, section 7.4.2). The check takes the same time whatever the result.
     pub fn agree(&self, theirs: &[u8; 32]) -> Option<Secret> {
         let mut shared = Secret::zeros(32);
-        ladder(&self.0, theirs, &mut shared);
+        clearing_stack::<4096, _>(|| ladder(&self.0, theirs, &mut shared));
         let zero = hidden(u64::from(shared.iter().fold(0u8, |a, b| a | b))) == 0;
         if zero { None } else { Some(shared) }
     }

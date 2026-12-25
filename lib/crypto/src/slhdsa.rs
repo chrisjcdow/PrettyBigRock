@@ -24,7 +24,7 @@
 //! hashed, never branched on, so timing gives nothing away.
 
 use crate::sha3::Shake256;
-use crate::wipe::{Secret, wipe};
+use crate::wipe::{Secret, clearing_stack, wipe};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -473,6 +473,10 @@ impl SecretKey {
     /// The key made from three secret random values (algorithm 18, slh_keygen_internal): this
     /// builds the top XMSS tree to find PK.root, so it takes a moment.
     pub fn from_seeds(sk_seed: &[u8; N], sk_prf: &[u8; N], pk_seed: &[u8; N]) -> SecretKey {
+        clearing_stack::<{ 32 * 1024 }, _>(|| SecretKey::make(sk_seed, sk_prf, pk_seed))
+    }
+
+    fn make(sk_seed: &[u8; N], sk_prf: &[u8; N], pk_seed: &[u8; N]) -> SecretKey {
         let mut adrs = Adrs::new();
         adrs.set_layer(D as u32 - 1);
         let root = xmss_node(sk_seed, 0, HP as u32, pk_seed, &adrs);
@@ -508,6 +512,10 @@ impl SecretKey {
     /// 255 bytes; usually empty), and deterministic: the same key and message always give the
     /// same signature (algorithm 22, slh_sign, with addrnd = PK.seed). Takes seconds.
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Option<Vec<u8>> {
+        clearing_stack::<{ 32 * 1024 }, _>(|| self.sign_with(message, context))
+    }
+
+    fn sign_with(&self, message: &[u8], context: &[u8]) -> Option<Vec<u8>> {
         let prefix = context_prefix(context)?;
         let part = |i| part(&self.bytes, i);
         let (sk_seed, sk_prf, pk_seed, pk_root) = (part(0), part(1), part(2), part(3));

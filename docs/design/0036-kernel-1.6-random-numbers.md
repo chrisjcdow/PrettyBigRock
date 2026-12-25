@@ -208,6 +208,10 @@ ARM64 EL1, so a machine with it and one without are both tested.
   - **The base key stayed in memory** (as itself and as the pool's first input) until the next
     reseed, so what the cores had given out since could be worked out from it, against decision
     3. It is now replaced at each draw, and the pool restarts from a separate hash.
+  - **What the pool and the keys were could be read from kernel stacks** (round 2): a hash moved
+    to be finished leaves its old bytes behind, and the compiler saves copies of what it is working
+    on. The work is now done in place, and the stack it used is cleared afterwards
+    (`pbr_crypto::wipe::clearing_stack`).
   - **A driver's first bytes didn't cause a reseed** if they came in the first minute: "never"
     was written as "at time 0".
 - 8 December 2026 (M8 stage 3, built). What building settled:

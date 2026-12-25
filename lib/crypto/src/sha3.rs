@@ -173,10 +173,11 @@ macro_rules! sha3 {
             pub fn update(&mut self, data: &[u8]) {
                 self.0.absorb(data);
             }
-            /// The hash of everything added.
-            pub fn finish(mut self) -> [u8; $len] {
+            /// The hash of everything added; then it is a fresh hash again (see `Sha256`'s).
+            pub fn finish(&mut self) -> [u8; $len] {
                 let mut out = [0u8; $len];
                 self.0.squeeze(&mut out);
+                *self = Self::new();
                 out
             }
         }

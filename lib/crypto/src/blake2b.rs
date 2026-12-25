@@ -128,12 +128,8 @@ impl Blake2b {
     }
 
     /// The hash: `out_len` bytes, written to the start of `out`.
-    pub fn finish_into(mut self, out: &mut [u8]) {
-        self.finish_here(out);
-    }
-
-    /// [`Blake2b::finish_into`] without moving the hash (see `Sha256`'s).
-    fn finish_here(&mut self, out: &mut [u8]) {
+    /// Then it is a fresh hash again (see `Sha256`'s).
+    pub fn finish_into(&mut self, out: &mut [u8]) {
         self.t += self.buffered as u128;
         self.buffer[self.buffered..].fill(0);
         self.compress(true);
@@ -143,12 +139,13 @@ impl Blake2b {
         }
         out[..self.out_len].copy_from_slice(&bytes[..self.out_len]);
         crate::wipe::wipe(&mut bytes);
+        *self = Blake2b::new(self.out_len);
     }
 
     /// The `out.len()`-byte hash (1 to 64) of `data`, in one step.
     pub fn digest(data: &[u8], out: &mut [u8]) {
         let mut h = Blake2b::new(out.len());
         h.update(data);
-        h.finish_here(out);
+        h.finish_into(out);
     }
 }
