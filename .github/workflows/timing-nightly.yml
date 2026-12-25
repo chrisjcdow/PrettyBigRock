@@ -3,12 +3,19 @@
 # how long our cryptography takes depends on the secrets it is given, on each kind of processor.
 # The longer they measure, the smaller the difference they can see, so they are too slow for
 # every push. A failure opens an issue, unless one is already open.
+#
+# GitHub runs a scheduled workflow only from the copy on `main`, while the work is on the
+# milestone's branch. So this file is on both, the same on each, and a run started from `main`
+# tests the branch named in TESTED below. Change it, on both, when a new milestone starts.
 name: Timing nightly
 
 on:
   schedule:
     - cron: "47 2 * * *"
   workflow_dispatch:
+
+env:
+  TESTED: ${{ github.ref_name == 'main' && 'm8' || github.ref }}
 
 permissions:
   contents: read
@@ -25,6 +32,8 @@ jobs:
         machine: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TESTED }}
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - name: Measure each function for two minutes

@@ -2214,4 +2214,5 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   implementation, and the client worked with Cloudflare's and Netnod's servers first time.
 - Lost an x86-64 boot to editing `testnet.py` while it ran: the runner starts it from the source
   tree, so leave `tools/` alone during boots.
-- Open for Chris: the nightly workflows only run once they are on `main`.
+- The nightly workflows are on `main` too (Chris agreed), testing `m8`: GitHub runs schedules
+  only from the default branch, so they had never run.

@@ -221,6 +221,9 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
 
 ## Changes
 
+- 25 December 2026: **the nightly workflows are on `main` as well** (Chris agreed), since GitHub
+  runs scheduled workflows only from there; until then neither had run. Each names the branch it
+  tests (`TESTED`), which changes when a new milestone starts.
 - 18 December 2026 (stage 7): **the test networks and hostile mode, as built.**
   - The boot test runner starts `tools/testnet.py` beside QEMU on x86-64 UEFI (both families)
     and ARM64 UEFI (`--no-ipv4`); the Roxy-like machine stays on slirp and EL2 has no card, as

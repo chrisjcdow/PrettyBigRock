@@ -41,9 +41,11 @@ Wycheproof's vectors, `lib/http` (fuzzed), and `fetch URL FILE`. The AES instruc
 and the value barrier is in (note 0039, Changes). 25 December: kernel interface 1.8 tells ARM64
 programs which instructions they have, and AES uses them there too; `cargo xtask timing` checks
 that timings don't depend on secrets (it found a leak in Ed25519 signing, fixed); and the clock
-is set by servers that prove their time (NTS, note 0039, section 7). **Next**: the review that tries to break it all (stage 8b). **For Chris**: the nightly
-workflows (`fuzz-nightly.yml`, `timing-nightly.yml`) have never run, because GitHub only runs
-scheduled workflows from the default branch, `main`, and they are only on `m8`.
+is set by servers that prove their time (NTS, note 0039, section 7). **Now**: the review that
+tries to break it all (stage 8b), in separate sessions, a part each. The nightly workflows
+(`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub
+only runs scheduled workflows from there; they test the branch named in their `TESTED` line, which
+must change, on `main` as well, when a new milestone starts.
 
 Stage 6 (built 10 December 2026, network devices, note 0037): `pbr.net`,
 `lib/netdev` (fuzzed), `lib/driver`'s shared `Net` server, virtio-net, `lib/rtl8168` (fuzzed PHY
