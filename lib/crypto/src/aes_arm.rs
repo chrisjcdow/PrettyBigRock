@@ -32,17 +32,35 @@ pub(crate) fn available() -> bool {
     processor_features() & BOTH == BOTH
 }
 
-/// Whether this processor has both instructions: on the host, the tests ask the standard
-/// library, which asks the host's kernel.
-#[cfg(all(not(target_os = "prettybigrock"), test))]
+/// Whether this processor has both instructions, for host tools and tests on Linux. Reading the
+/// register that says so stops a program, but Linux then answers in the processor's place
+/// (its "cpu-feature-registers" document). That is slow, so it is asked once.
+#[cfg(target_os = "linux")]
 pub(crate) fn available() -> bool {
-    std::arch::is_aarch64_feature_detected!("aes")
-        && std::arch::is_aarch64_feature_detected!("pmull")
+    use core::sync::atomic::{AtomicU8, Ordering};
+    const UNKNOWN: u8 = 0;
+    const NO: u8 = 1;
+    const YES: u8 = 2;
+    static KNOWN: AtomicU8 = AtomicU8::new(UNKNOWN);
+    match KNOWN.load(Ordering::Relaxed) {
+        UNKNOWN => {
+            let isar0: u64;
+            // SAFETY: Linux answers this read for programs, with no other effect.
+            unsafe {
+                core::arch::asm!("mrs {}, ID_AA64ISAR0_EL1", out(reg) isar0, options(nomem, nostack));
+            }
+            // Bits 4 to 7: 1 for AES alone, 2 for PMULL as well.
+            let has = (isar0 >> 4) & 0xf >= 2;
+            KNOWN.store(if has { YES } else { NO }, Ordering::Relaxed);
+            has
+        }
+        known => known == YES,
+    }
 }
 
-/// Whether this processor has both instructions: in host tools, which can't ask without the
-/// standard library, only if they were compiled for a processor that has them.
-#[cfg(all(not(target_os = "prettybigrock"), not(test)))]
+/// Whether this processor has both instructions, elsewhere: only if this was compiled for a
+/// processor that has them.
+#[cfg(not(any(target_os = "prettybigrock", target_os = "linux")))]
 pub(crate) fn available() -> bool {
     cfg!(target_feature = "aes")
 }

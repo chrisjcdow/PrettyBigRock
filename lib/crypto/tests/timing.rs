@@ -300,6 +300,8 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
             let aes = AesGcm::new(s).expect("a 32-byte key");
             black_box(aes.seal(&[1; 12], b"header", &mut data));
         }));
+    } else {
+        println!("AES's instructions aren't measured: this processor has none we use");
     }
     all.push(subject("AES-128-GCM, software, the key", zeros_or_random::<16>, |s| {
         let mut data = [0x5a; 64];
