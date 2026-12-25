@@ -85,6 +85,8 @@ pub enum Phase {
     Taken,
     /// The receive is over.
     Received(Result<Received, Error>),
+    /// The call couldn't be copied, and went back to its caller: the receiver starts again.
+    LookAgain,
 }
 
 struct Caller {
@@ -203,6 +205,7 @@ pub fn phase_name(t: &Thread) -> &'static str {
         Phase::Receiving => "receiving",
         Phase::Taken => "receiving, a call being copied in",
         Phase::Received(_) => "receiving, received",
+        Phase::LookAgain => "receiving again, a call having failed to copy",
     }
 }
 
@@ -451,11 +454,12 @@ impl Endpoint {
                         sched::wake(&r);
                     }
                     Err(e) => {
-                        // The receiver carries on waiting; the caller gets the error.
+                        // The caller gets the error. The receiver must look at everything afresh: it
+                        // wasn't waiting while the call was copied, so whatever came meanwhile (bits,
+                        // a notice, another caller) woke nobody, and its own time may be up.
                         reply.caller.lock().take();
-                        let mut i = self.inner.lock();
-                        set_phase(&r, Phase::Receiving);
-                        i.receivers.push_front(r);
+                        set_phase(&r, Phase::LookAgain);
+                        sched::wake(&r);
                         return Err(e);
                     }
                 }
@@ -608,7 +612,7 @@ impl Endpoint {
                 let busy = matches!(*phase_of(me).lock(), Phase::Taken);
                 let dl = if busy { u64::MAX } else { deadline };
                 let woken = sched::wait_event(dl, || {
-                    matches!(*phase_of(me).lock(), Phase::Received(_))
+                    matches!(*phase_of(me).lock(), Phase::Received(_) | Phase::LookAgain)
                         || bound.as_ref().is_some_and(|n| n.pending())
                         || self.gone_pending()
                         || !still_held()
@@ -620,6 +624,10 @@ impl Endpoint {
                         let r = *r;
                         *p = Phase::Idle;
                         return r;
+                    }
+                    Phase::LookAgain => {
+                        *p = Phase::Idle;
+                        break;
                     }
                     Phase::Receiving => {
                         let bits =
