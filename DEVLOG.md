@@ -2216,3 +2216,27 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   tree, so leave `tools/` alone during boots.
 - The nightly workflows are on `main` too (Chris agreed), testing `m8`: GitHub runs schedules
   only from the default branch, so they had never run.
+
+25 December, stage 8b, round 1: seven separate Claude sessions, a part each, told to break it.
+- They found about seventy things, from serious to trifling, nearly all proved with a failing test.
+  Nobody could forge a signature, pass as a server or read a connection. The ones that mattered:
+  - **the kernel could give two threads the same random bytes**, if one was interrupted at the
+    wrong moment just after a reseed (note 0036);
+  - **any version 1 certificate worked as a CA**, so an old server certificate's owner could have
+    made one for any site;
+  - **a stranger's certificates could keep a caller busy for half a minute**, by an RSA exponent
+    as long as the key: two sessions found it separately;
+  - **an HTTPS page cut short looked whole**, and `fetch` would have saved it;
+  - **one dishonest NTS operator could move the clock ten seconds a day**, which the note's own
+    rules allowed. Section 7's rules are new;
+  - private keys and connection keys left behind in memory, in a dozen places.
+- All are fixed, each with its test: `xtask/tests/kernel_rng.rs`, `lib/x509/tests/review.rs`,
+  `lib/tls/tests/` (a server that can send anything), `lib/crypto/tests/`,
+  `lib/net/src/ntp_hostile_tests.rs`, `lib/http/tests/hostile.rs`. None of it was in a release.
+- What made the difference: a separate session starts from "how do I break this", not from
+  "this is how it works". The clock's rules were mine, with tests that passed.
+- `wipe::Secret`: moving a value in Rust copies its bytes and forgets the old ones, so a key type
+  with `Drop` isn't enough. Keys now live on the heap, and only the pointer moves.
+- A rule of RFC 5280 (dates before 2050 in the short form) had to go: one of Mozilla's roots breaks it.
+- The nightly timing workflow, started by hand from `main`, tested `m8` and passed on both kinds
+  of processor.
