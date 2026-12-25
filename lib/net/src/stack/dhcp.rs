@@ -349,7 +349,10 @@ impl Stack {
             t2,
             ends,
         };
-        let changed = self.ipv4(card) != Some(&Ipv4Config { router, ..config.clone() });
+        // (Its time and DNS servers count as well: a renewal may name others.)
+        let old = self.card(card).dhcp.lease.as_ref();
+        let changed = self.ipv4(card) != Some(&Ipv4Config { router, ..config.clone() })
+            || old.is_none_or(|l| (&l.ntp, &l.dns) != (&lease.ntp, &lease.dns));
         // A lease replaces any link-local address (RFC 3927, section 1.9).
         self.linklocal_stop(card);
         self.set_ipv4(card, Some(Ipv4Config { router, ..config }));

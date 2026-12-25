@@ -5,11 +5,13 @@
 //! way no single liar can steer.
 //!
 //! Each server is asked four times, two seconds apart, when it is first known (so the first
-//! adjustment comes quickly), then about every seventeen minutes; unanswered, it is asked again
-//! after a minute, then less and less often. Each answer gives an **offset** (how far our clock
-//! is from the server's) and a **delay** (the round trip); of each server's last eight, the one
-//! with the least delay is trusted most, since a quick round trip has the least room for error
-//! (RFC 5905's clock filter).
+//! adjustment comes quickly), then in rounds about seventeen minutes apart, all servers at once: a
+//! computer's clock can drift by a tenth of a second between rounds, so answers taken at
+//! different times can't be compared. Unanswered, a server is asked again after a minute, then
+//! less and less often. Each answer gives an **offset** (how far our clock is from the server's)
+//! and a **delay** (the round trip); of a server's last few, the one with the least delay is
+//! trusted most, since a quick round trip has the least room for error, less something for its
+//! age (RFC 5905's clock filter).
 //!
 //! **Plain and proved servers.** Anyone between us and a plain server can answer in its place.
 //! A server we hold NTS keys for (`crate::nts`) proves each answer (note 0039, section 7).
@@ -19,19 +21,22 @@
 //! clock follows a group only if it has more than half of all the votes, or two proved servers.
 //! So a liar must agree with somebody honest to within 100 ms, which is then as far as it can
 //! lead the clock astray; and forged plain servers, of which there may be many, can't outvote two
-//! that prove what they say. Where nobody has a majority the clock is left alone.
+//! that prove what they say. A server alone is followed only if nobody else has said anything or
+//! is expected to. Where nobody has a majority the clock is left alone.
 //!
 //! **What is done.** To the middle of the group (of its proved servers, if it has any): under
 //! 128 ms, the clock is *slewed*: the kernel moves it smoothly (kernel interface 1.7, at most
 //! 500 µs a second), never backwards. A slew takes time to happen (128 ms takes about four
 //! minutes), and measurements meanwhile still show what is left of it, so slews are made at most
-//! once a polling interval, which is longer. A larger offset *steps* the clock, which takes three
-//! votes: one server alone, however sure, never can. Once a proved answer has ever arrived, a
+//! once a round. A larger offset *steps* the clock, which takes three votes: one server alone,
+//! however sure, never can. Those with fewer slew it by 128 ms a round instead: slow, but the
+//! only server there is can still bring back a clock that drifted while the network was away. Once a proved answer has ever arrived, a
 //! group with no proved server in it can't step the clock, and can slew it only half a second in
 //! all: blocking the proved ones gains hardly anything.
 //!
 //! After an adjustment the samples are forgotten, and so are the questions in flight: both are
-//! about the clock as it was.
+//! about the clock as it was. Nor does an answer count that was asked for while a slew was still
+//! going on, which would have what is left of it made twice.
 //!
 //! Like the resolver it is driven from outside and given the wall-clock time with each call
 //! (nanoseconds since 1970); it answers with an [`Adjustment`] for the service to make.
@@ -63,10 +68,22 @@ const GATHER: Duration = Duration::secs(12);
 const LOST_AFTER: u32 = 4;
 /// Samples kept a server.
 const SAMPLES: usize = 8;
-/// How long a sample counts: a little more than eight polling intervals. After that the clock's
-/// own drift has made it wrong.
-const KEPT: Duration = Duration::secs(9 * 1024);
-/// The usual time between questions: 1024 s, about seventeen minutes.
+/// How long a sample counts: two rounds and a half. After that the clock's own drift has made it
+/// wrong.
+const KEPT: Duration = Duration::secs(5 * 512);
+/// How much a sample's age counts against it: as if its round trip had taken 50 millionths of its
+/// age longer, which is about how fast an ordinary clock drifts.
+const AGE_PPM: u64 = 50;
+/// The least time between two slews. (Rounds are further apart; the first may come sooner after
+/// the first questions.)
+const SLEW_GAP: Duration = Duration::secs(400);
+/// How long a slew takes, for each nanosecond of it: the kernel moves the clock by at most 500
+/// millionths.
+const SLEW_TIME: u64 = 2000;
+/// How long to wait, after a server joins, before slewing towards those too few to step: the
+/// others may only be slow to join, and a step soon is better than a slew now.
+const SETTLED: Duration = Duration::secs(300);
+/// The time between rounds of questions: 1024 s, about seventeen minutes.
 const POLL: Duration = Duration::secs(1024);
 /// The first questions' spacing, and how many.
 const BURST_GAP: Duration = Duration::secs(2);
@@ -185,6 +202,10 @@ pub struct Ntp {
     servers: Vec<Server>,
     adjustment: Option<Adjustment>,
     last_adjusted: Option<Time>,
+    /// When the last slew will be over.
+    slewing_until: Time,
+    /// When a server last joined.
+    joined: Time,
     /// Whether a proved answer has ever arrived: from then on a step needs one.
     proved: bool,
     /// Whether to wait before stepping on plain servers' word: NTS is still being tried.
@@ -227,6 +248,7 @@ impl Ntp {
     pub fn add_proved(&mut self, stack: &mut Stack, server: Agreed, now: Time) {
         let Agreed { host, addr, port, keys } = server;
         self.drop_proved(stack, host);
+        self.joined = now;
         self.servers.push(Server::new(addr, port, Some(Proof { host, keys }), now));
     }
 
@@ -269,9 +291,19 @@ impl Ntp {
         for a in servers.iter().take(MAX_SERVERS) {
             if !keep.iter().any(|s| s.proof.is_none() && s.addr == *a) {
                 keep.push(Server::new(*a, ntp::PORT, None, now));
+                self.joined = now;
             }
         }
         self.servers = keep;
+    }
+
+    /// The network has come back, or changed: servers that didn't answer may now, and are asked
+    /// afresh.
+    pub fn retry(&mut self, now: Time) {
+        for s in self.servers.iter_mut().filter(|s| !s.refused && s.unanswered > 0) {
+            (s.next_at, s.wait) = (now, RETRY);
+            (s.unanswered, s.burst_left) = (0, BURST);
+        }
     }
 
     /// The adjustment decided on, if any, to make once, and now: nothing is asked or decided
@@ -355,7 +387,7 @@ impl Ntp {
             if s.burst_left > 0 {
                 s.burst_left -= 1;
             }
-            s.next_at = now + if s.burst_left > 0 { BURST_GAP } else { POLL };
+            s.next_at = if s.burst_left > 0 { now + BURST_GAP } else { next_round(now) };
         }
         if missed || self.gathering.is_some_and(|t| t <= now) {
             // It may have been the one the others were waiting for, or they have waited enough.
@@ -425,9 +457,11 @@ impl Ntp {
                 self.decide(now);
                 return true;
             }
-            if asked.clock != self.moved || self.adjustment.is_some() {
+            let asked_at = Time(asked.until.0.saturating_sub(TIMEOUT.0));
+            let slewing = asked_at < self.slewing_until;
+            if asked.clock != self.moved || self.adjustment.is_some() || slewing {
                 // Half of it is about the clock as it was: a step in between would read as half
-                // a step more.
+                // a step more. And during a slew it would show what is left of it.
                 return true;
             }
             // T1 and T4 ours, T2 and T3 the server's.
@@ -480,8 +514,9 @@ impl Ntp {
             if s.proof.is_none() && proved.contains(&s.addr) {
                 continue;
             }
-            // Of its samples, the quickest there and back.
-            let best = s.samples.iter().min_by_key(|x| x.delay);
+            // Of its samples, the quickest there and back, less something for age.
+            let age = |x: &Sample| ((now - x.at).0 / 1_000_000 * AGE_PPM) as i64;
+            let best = s.samples.iter().min_by_key(|x| x.delay.saturating_add(age(x)));
             votes.extend(best.map(|x| (x.offset, s.votes())));
             if best.is_some() || s.answering() {
                 all += s.votes();
@@ -500,22 +535,27 @@ impl Ntp {
         let Some(group) = agreeing(&votes, self.proved) else { return };
         let has = count(group);
         let proofs = group.iter().filter(|v| v.1 == PROVED_VOTES).count();
-        if has * 2 <= all && proofs < 2 {
+        // One server isn't a group, unless there is nobody else to ask.
+        if has * 2 <= all && proofs < 2 || group.len() == 1 && has < all {
             return;
         }
         let Some(mut offset_ns) = middle_of(group) else { return };
-        let step = offset_ns.unsigned_abs() >= SLEW_LIMIT_NS as u64;
-        if step {
-            let allowed = proofs > 0 || !(self.proved || self.expecting_proof);
-            if has < STEP_VOTES || !allowed {
+        let far = offset_ns.unsigned_abs() >= SLEW_LIMIT_NS as u64;
+        if far && proofs == 0 && self.expecting_proof {
+            return;
+        }
+        let unproved = self.proved && proofs == 0;
+        let step = far && has >= STEP_VOTES && !unproved;
+        if !step {
+            // At most one slew a round; and if a step is what it needs, not before those who could
+            // make one have had time to join.
+            if self.last_adjusted.is_some_and(|t| now - t < SLEW_GAP)
+                || far && now - self.joined < SETTLED
+            {
                 return;
             }
-        } else {
-            // At most one slew an interval: the last may still be happening.
-            if self.last_adjusted.is_some_and(|t| now - t < POLL) {
-                return;
-            }
-            if self.proved && proofs == 0 {
+            offset_ns = offset_ns.clamp(1 - SLEW_LIMIT_NS, SLEW_LIMIT_NS - 1);
+            if unproved {
                 // Not while there is a proved server to ask, and then only so far.
                 if self.servers.iter().any(|s| s.proof.is_some() && s.answering()) {
                     return;
@@ -527,6 +567,7 @@ impl Ntp {
                 }
                 self.unproved_ns += offset_ns.abs();
             }
+            self.slewing_until = now + Duration(offset_ns.unsigned_abs() * SLEW_TIME);
         }
         if proofs > 0 {
             self.unproved_ns = 0;
@@ -538,6 +579,13 @@ impl Ntp {
             s.samples.clear();
         }
     }
+}
+
+/// The next round of questions: every server's is at the same time, whenever it joined. (One that
+/// is almost now is left out.)
+fn next_round(now: Time) -> Time {
+    let next = Time((now.0 / POLL.0 + 1) * POLL.0);
+    if next - now < Duration(POLL.0 / 2) { next + POLL } else { next }
 }
 
 fn count(group: &[Vote]) -> u32 {

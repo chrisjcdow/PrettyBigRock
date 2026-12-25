@@ -73,11 +73,16 @@ const KIND_MASK: u64 = 0xff << 56;
 const BUCKETS: u64 = 60;
 /// The most frames taken from one card before everything else gets a turn.
 const FRAMES_AT_ONCE: usize = 256;
-/// How often to look the default NTP servers up again when DHCP named none and a lookup
-/// failed.
+/// How long to wait to look the pool's NTP servers up again when a lookup failed.
 const NTP_LOOKUP_RETRY: pbr_net::time::Duration = pbr_net::time::Duration::secs(600);
-/// Where the time comes from when DHCP names no NTP server (note 0038, section 8).
-const NTP_POOL: &str = "pool.ntp.org";
+/// Where the time comes from beside the servers DHCP names (note 0038, section 8). (The one of
+/// the pool's names that has IPv6 addresses too.)
+const NTP_POOL: &str = "2.pool.ntp.org";
+/// How many plain servers there should be: DHCP's, and then the pool's up to this many, so that
+/// there are enough to outvote a wrong one and to step a clock no certificate can be checked by.
+const PLAIN_SERVERS: usize = 4;
+/// How often the pool is asked again: its servers come and go.
+const NTP_POOL_AGAIN: pbr_net::time::Duration = pbr_net::time::Duration::secs(24 * 3600);
 /// The servers whose time can be proved (NTS), asked whatever DHCP says: two, by different
 /// operators, since a large change to the clock needs both, or one and a plain server (note
 /// 0039, section 7, which also says why these).
@@ -267,8 +272,9 @@ struct Service {
     dirty: Rc<RefCell<Vec<u64>>>,
     /// Counts up for badges and connection numbers; never reused.
     next: u64,
-    /// The NTP servers: whether DHCP named some, and when to look the default ones up.
-    ntp_from_dhcp: bool,
+    /// The plain NTP servers DHCP names now, the pool's, and when to look those up.
+    ntp_dhcp: Vec<IpAddr>,
+    ntp_pool: Vec<IpAddr>,
     ntp_lookup_at: Option<Time>,
     /// A frame's worth of buffer, for receiving.
     frame: Vec<u8>,
@@ -315,7 +321,8 @@ impl Service {
             timers: BTreeSet::new(),
             dirty: Rc::new(RefCell::new(Vec::new())),
             next: 1,
-            ntp_from_dhcp: false,
+            ntp_dhcp: Vec::new(),
+            ntp_pool: Vec::new(),
             ntp_lookup_at: None,
             frame: vec![0u8; pbr_netdev::MAX_SLOT_SIZE],
             again: false,
@@ -369,12 +376,14 @@ impl Service {
             let wall = time::wall_now().map_or(0, i128::from);
             due = self.stack.poll(now);
             due = earliest(due, self.resolver.poll(&mut self.stack, now));
-            due = earliest(due, self.ntp.poll(&mut self.stack, wall, now));
             self.timers_due(now);
             self.ntp_lookup(now);
+            // (Before the NTP client, which may be given a server to ask at once.)
             due = earliest(due, self.nts_work(now));
+            due = earliest(due, self.ntp.poll(&mut self.stack, wall, now));
             let busy = self.events(now) | self.lookups_finished(now) | self.transmit(now);
             rounds += 1;
+            self.again |= busy && rounds >= 16;
             if !busy || rounds >= 16 {
                 break;
             }
@@ -649,10 +658,17 @@ impl Service {
         // Servers that couldn't be reached may be now. (Not without a DNS server to ask, since
         // a try that is bound to fail would only count as their first.)
         let dns = self.stack.dns_servers();
-        changed |= dns != self.dns;
+        let new_dns = dns != self.dns;
+        changed |= new_dns;
         self.dns = dns;
         if changed && !self.dns.is_empty() {
             self.nts.retry(now);
+            self.ntp.retry(now);
+            // Another network's pool servers are nearer, and its DNS may be the first that works.
+            // (Not at every change of address: each answer brings other servers to get to know.)
+            if new_dns || self.ntp_pool.is_empty() {
+                self.ntp_lookup_at = Some(now);
+            }
         }
         // (Counted from when they can be looked up, or the time would be over before they were
         // asked: a link's own IPv6 address comes well before any DNS server.)
@@ -666,12 +682,21 @@ impl Service {
                 servers.extend(l.ntp.iter().map(|a| IpAddr::V4(*a)));
             }
         }
-        if !servers.is_empty() {
-            self.ntp_from_dhcp = true;
-            self.ntp.set_servers(&mut self.stack, &servers, now);
-        } else if !self.ntp_from_dhcp && self.ntp_lookup_at.is_none() {
-            self.ntp_lookup_at = Some(now);
+        // What DHCP names now, and only that: the last network's servers aren't this one's.
+        if servers != self.ntp_dhcp {
+            self.ntp_dhcp = servers;
+            self.set_plain_servers(now);
         }
+    }
+
+    /// Gives the NTP client its plain servers: DHCP's first, then the pool's until there are
+    /// enough.
+    fn set_plain_servers(&mut self, now: Time) {
+        let mut servers = self.ntp_dhcp.clone();
+        let wanted = PLAIN_SERVERS.max(servers.len());
+        let others = self.ntp_pool.iter().filter(|a| !self.ntp_dhcp.contains(a));
+        servers.extend(others.take(wanted - servers.len()));
+        self.ntp.set_servers(&mut self.stack, &servers, now);
     }
 
     /// Moves NTS along: what is due, lookups to start, keys to pass to the NTP client and keys it
@@ -684,12 +709,14 @@ impl Service {
         while let Some(host) = self.ntp.take_working() {
             self.nts.working(host);
         }
-        let due = self.nts.poll(&mut self.stack, now);
+        self.nts.poll(&mut self.stack, now);
         while let Some((host, name)) = self.nts.take_lookup() {
             if self.lookup(&name, Asker::Nts(host), now).is_err() {
                 self.nts.looked_up(&mut self.stack, host, &[], now);
             }
         }
+        // (Again: a lookup that failed at once is to be tried later.)
+        let due = self.nts.poll(&mut self.stack, now);
         while let Some(agreed) = self.nts.take_agreed() {
             self.ntp.add_proved(&mut self.stack, agreed, now);
         }
@@ -704,16 +731,13 @@ impl Service {
         earliest(due, wait)
     }
 
-    /// Looks up the default NTP servers when it is time to.
+    /// Looks up the pool's NTP servers when it is time to. (Not before there is a DNS server to
+    /// ask: `addresses_changed` sets the time then.)
     fn ntp_lookup(&mut self, now: Time) {
-        if self.ntp_from_dhcp {
-            self.ntp_lookup_at = None;
-            return;
-        }
         if !self.ntp_lookup_at.is_some_and(|t| t <= now) {
             return;
         }
-        self.ntp_lookup_at = None;
+        self.ntp_lookup_at = Some(now + NTP_POOL_AGAIN);
         match self.resolver.resolve(&mut self.stack, NTP_POOL, now) {
             Ok(q) => {
                 self.lookups.insert(q, Asker::Ntp);
@@ -731,11 +755,10 @@ impl Service {
                 Some(Asker::App(reply)) => serve::resolved(reply, result),
                 Some(Asker::Connect(n)) => self.connect_resolved(n, result, now),
                 Some(Asker::Ntp) => match result {
-                    Ok(addrs) if !self.ntp_from_dhcp => {
-                        let four: Vec<IpAddr> = addrs.into_iter().take(4).collect();
-                        self.ntp.set_servers(&mut self.stack, &four, now);
+                    Ok(addrs) => {
+                        self.ntp_pool = addrs;
+                        self.set_plain_servers(now);
                     }
-                    Ok(_) => {}
                     Err(_) => self.ntp_lookup_at = Some(now + NTP_LOOKUP_RETRY),
                 },
                 Some(Asker::Nts(host)) => {

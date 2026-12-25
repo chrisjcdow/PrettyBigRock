@@ -302,7 +302,10 @@ fn one_server_a_little_ahead_is_slewed_to() {
 #[test]
 fn one_server_far_off_cant_step_the_clock() {
     let mut b = Bus::new(&[5_000_000_000]);
-    assert_eq!(b.adjustment_within(3000), None);
+    assert_eq!(b.adjustment_within(300), None, "others may still join");
+    // Nor can it later, but the only server there is may slew it, a little each round.
+    let a = b.adjustment_within(3000).unwrap();
+    assert!(!a.step && a.offset_ns < SLEW_LIMIT_NS, "{a:?}");
 }
 
 #[test]
@@ -366,7 +369,8 @@ fn proved_servers_have_two_votes() {
         assert!(a.step && near(a.offset_ns, 5_000_000_000), "{proved}: {a:?}");
     }
     // One alone doesn't, nor one with a plain one that disagrees; a small correction it makes.
-    assert_eq!(with_proof(&[5_000_000_000], 1).adjustment_within(3000), None);
+    let a = with_proof(&[5_000_000_000], 1).adjustment_within(3000).unwrap();
+    assert!(!a.step && a.offset_ns < SLEW_LIMIT_NS, "{a:?}");
     assert_eq!(with_proof(&[5_000_000_000, 0], 1).adjustment_within(3000), None);
     let a = with_proof(&[50_000_000], 1).adjustment_within(20).unwrap();
     assert!(!a.step && near(a.offset_ns, 50_000_000), "{a:?}");
@@ -380,11 +384,14 @@ fn plain_liars_cant_outvote_proof() {
     assert_eq!(b.adjustment_within(20), None);
     // And they can't by blocking it afterwards: plain servers never step the clock again.
     b.servers[0].dead = true;
+    let mut moved = 0;
     for _ in 0..20 {
         if let Some(a) = b.adjustment_within(3600) {
-            assert!(!a.step && near(a.offset_ns, 0), "{a:?}");
+            assert!(!a.step, "{a:?}");
+            moved += a.offset_ns;
         }
     }
+    assert!(moved <= UNPROVED_NS, "half a second is all they get: {moved}");
     assert_eq!(b.ntp.take_lost(), Some(0), "its keys are given up in the end");
     assert_eq!(b.ntp.take_lost(), None, "once");
     // Back, and now three hours ahead: still not enough alone, but it is once two plain
@@ -444,3 +451,6 @@ fn a_server_that_never_answers_doesnt_hold_up_the_others() {
 
 #[path = "ntp_hostile_tests.rs"]
 mod hostile;
+
+#[path = "ntp_world_tests.rs"]
+mod world;

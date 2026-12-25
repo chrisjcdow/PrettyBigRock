@@ -208,12 +208,15 @@ rules let one dishonest operator walk the clock away; see Changes.)
 1. **A group is followed, not a server**: the servers whose answers agree to within 100 ms. A
    plain server has one vote and a proved one two, and an address has one voice however many
    lists it is on. The clock follows the largest group only if it has **more than half of all
-   the votes, or two proved servers**. Otherwise it is left alone. So a liar has to agree with
+   the votes, or two proved servers**; and a single server only if **nobody else** has answered
+   or is expected to. Otherwise it is left alone. So a liar has to agree with
    somebody honest, which is then as far as it can lead the clock; and someone who forges every
    plain server still can't outvote two that prove what they say.
 2. **A step** (128 ms or more) also needs **three votes**: two proved servers, or one and a plain
    one that agrees with it, but never one server alone. A proved server is honest about who it
-   is, not necessarily right.
+   is, not necessarily right. A group with too few votes for that slews the clock by 128 ms a
+   round instead, so that a lone server can still bring back a clock that drifted while the
+   network was away.
 3. **Once any proved answer has arrived**, until the service restarts, plain servers alone can
    never step the clock, and can slew it by at most **half a second in all**, and that only while
    no proved server answers. Someone who blocks NTS later gains hardly anything; if it stays
@@ -222,13 +225,29 @@ rules let one dishonest operator walk the clock away; see Changes.)
    server to find them with), plain servers can't step the clock.
 5. **Nobody holds up the others**: servers' first answers are waited for at most 12 seconds, and
    plain ones not at all once two proved ones have spoken.
-6. **Nothing asked before the clock was moved counts after it**, and no answer from before this
-   system was built counts at all.
+6. **Nothing asked before the clock was moved counts after it**, nor while a slew is still going
+   on, and no answer from before this system was built counts at all.
+7. **Servers are asked in rounds**, all at the same time, about every 17 minutes: a poor clock
+   drifts a tenth of a second between rounds, so answers taken at different times would seem to
+   disagree.
+8. **There are always enough to ask**: DHCP's servers, and `2.pool.ntp.org`'s until there are
+   four. A DHCP server that names one time server would otherwise leave a clock that is years out
+   (and so can't check a certificate) without the three votes it needs. The list is made afresh
+   on each network.
 
-**What one dishonest operator can still do**: with the other one unreachable and no plain server
-answering either, there is nobody to contradict it, and it can slew the clock, about ten
-seconds a day. With the two disagreeing and nobody else to ask, the clock is left alone. It could
-also be in `pool.ntp.org` under another address, and so agree with itself.
+**What is left.** With one NTS operator unreachable and no plain server answering, there is nobody
+to contradict the other: if dishonest, it can move the clock about ten seconds a day. With
+somebody to contradict it, it can't move the clock, but it can stop it being corrected (by
+disagreeing with everyone), and the clock then runs on by itself: a few seconds a day at worst.
+Someone who controls the network can do the same by blocking NTS, and beyond that move the clock
+by about a second and a half in all (a second by delaying answers, which NTP can't tell from
+distance, and rule 3's half). An operator could also be in the pool under another address, and so
+agree with itself.
+
+**Measured** in simulated worlds (`lib/net/src/ntp_world_tests.rs`: clocks that drift, servers with
+delay, jitter and losses, and random dishonest strategies): over 28 days, every ordinary network,
+even with one server and a clock that drifts by 100 parts per million, keeps the time to within
+0.14 s.
 
 **A clock too wrong to check a certificate** (a flat battery, years out). NTS then fails, because
 the certificate seems not yet valid or long expired, and rule 2 isn't in force yet: three plain
@@ -327,6 +346,10 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     for an hour and three quarters. A forged "I don't know your keys" no longer beats the real
     answer, keys that never work are asked for less and less often, and 2040 isn't read as 1904
     by a clock that starts at 1970. The attacks are `lib/net/src/ntp_hostile_tests.rs`.
+  - **The clock again, in round 2**, which simulated about 85,000 days of it: a dishonest operator
+    outvoted the one honest plain server that contradicted it, and some honest networks (one
+    server; a poor clock; a night offline) were never put right once 128 ms out. Rules 1, 2 and 6
+    changed, and 7 and 8 are new.
   - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would
