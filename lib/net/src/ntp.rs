@@ -28,7 +28,7 @@
 //! 128 ms, the clock is *slewed*: the kernel moves it smoothly (kernel interface 1.7, at most
 //! 500 µs a second), never backwards. A slew takes time to happen (128 ms takes about four
 //! minutes), and measurements meanwhile still show what is left of it, so slews are made at most
-//! once a round. A larger offset *steps* the clock, which takes three votes: one server alone,
+//! once a round, however often a server joins. A larger offset *steps* the clock, which takes three votes: one server alone,
 //! however sure, never can. Those with fewer slew it by 128 ms a round instead: slow, but the
 //! only server there is can still bring back a clock that drifted while the network was away. Once a proved answer has ever arrived, a
 //! group with no proved server in it can't step the clock, and can slew it only half a second in
@@ -93,7 +93,7 @@ const TIMEOUT: Duration = Duration::secs(2);
 /// The first wait after no answer.
 const RETRY: Duration = Duration::secs(64);
 /// The most plain servers used.
-pub const MAX_SERVERS: usize = 8;
+pub const MAX_SERVERS: usize = 16;
 /// The farthest a server's own time may be from its reference (RFC 5905's MAXDIST).
 const MAX_ROOT_DISTANCE_NS: u64 = 1_500_000_000;
 
@@ -202,6 +202,8 @@ pub struct Ntp {
     servers: Vec<Server>,
     adjustment: Option<Adjustment>,
     last_adjusted: Option<Time>,
+    /// The round the last slew was made in ([`round_of`]).
+    slewed_in: Option<u64>,
     /// When the last slew will be over.
     slewing_until: Time,
     /// When a server last joined.
@@ -257,6 +259,11 @@ impl Ntp {
         self.lost.pop()
     }
 
+    /// Whether [`Ntp::take_lost`] has something to give.
+    pub fn has_lost(&self) -> bool {
+        !self.lost.is_empty()
+    }
+
     /// A server whose keys have just been used with success, once for each time.
     pub fn take_working(&mut self) -> Option<usize> {
         self.working.pop()
@@ -299,8 +306,12 @@ impl Ntp {
 
     /// The network has come back, or changed: servers that didn't answer may now, and are asked
     /// afresh.
-    pub fn retry(&mut self, now: Time) {
+    pub fn retry(&mut self, stack: &mut Stack, now: Time) {
         for s in self.servers.iter_mut().filter(|s| !s.refused && s.unanswered > 0) {
+            // (A question on its way went to the network as it was.)
+            if let Some(a) = s.asking.take() {
+                stack.udp_close(a.socket);
+            }
             (s.next_at, s.wait) = (now, RETRY);
             (s.unanswered, s.burst_left) = (0, BURST);
         }
@@ -396,7 +407,8 @@ impl Ntp {
         self.servers
             .iter()
             .filter(|s| !s.refused)
-            .map(|s| earliest(Some(s.next_at), s.asking.map(|a| a.until)))
+            // (While it is being asked, nothing is due until it answers or its time is up.)
+            .map(|s| Some(s.asking.map_or(s.next_at, |a| a.until)))
             .chain([self.gathering.filter(|t| *t > now)])
             .fold(None, earliest)
     }
@@ -422,7 +434,9 @@ impl Ntp {
                 match p.keys.open(&d.data, &asked.id) {
                     Ok(Answer::Genuine) => {
                         self.proved = true;
-                        self.working.push(p.host);
+                        if r.stratum != 0 {
+                            self.working.push(p.host);
+                        }
                     }
                     // (See `Asking::refused`.)
                     Ok(Answer::Refused) => {
@@ -440,7 +454,12 @@ impl Ntp {
                 // A kiss of death (RFC 5905, section 7.4).
                 match &r.refid {
                     b"RATE" => s.next_at = now + POLL.doubled(Duration::secs(4 * 1024)),
-                    b"DENY" | b"RSTR" => s.refused = true,
+                    b"DENY" | b"RSTR" => {
+                        s.refused = true;
+                        // One that can prove itself is one of few, and it may only refuse this
+                        // network: it is tried again, less and less often, with new keys.
+                        self.lost.extend(s.proof.as_ref().map(|p| p.host));
+                    }
                     _ => {}
                 }
                 s.no_use();
@@ -550,6 +569,7 @@ impl Ntp {
             // At most one slew a round; and if a step is what it needs, not before those who could
             // make one have had time to join.
             if self.last_adjusted.is_some_and(|t| now - t < SLEW_GAP)
+                || self.slewed_in == Some(round_of(now))
                 || far && now - self.joined < SETTLED
             {
                 return;
@@ -567,6 +587,7 @@ impl Ntp {
                 }
                 self.unproved_ns += offset_ns.abs();
             }
+            self.slewed_in = Some(round_of(now));
             self.slewing_until = now + Duration(offset_ns.unsigned_abs() * SLEW_TIME);
         }
         if proofs > 0 {
@@ -581,10 +602,15 @@ impl Ntp {
     }
 }
 
+/// The number of the round `now` is in.
+fn round_of(now: Time) -> u64 {
+    now.0 / POLL.0
+}
+
 /// The next round of questions: every server's is at the same time, whenever it joined. (One that
 /// is almost now is left out.)
 fn next_round(now: Time) -> Time {
-    let next = Time((now.0 / POLL.0 + 1) * POLL.0);
+    let next = Time((round_of(now) + 1) * POLL.0);
     if next - now < Duration(POLL.0 / 2) { next + POLL } else { next }
 }
 

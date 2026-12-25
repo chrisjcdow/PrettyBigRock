@@ -356,6 +356,8 @@ impl Stack {
                 self.dhcp_stop(card);
                 self.slaac_stop(card);
                 self.linklocal_stop(card);
+                // Its addresses and servers no longer count, and whoever uses them should know.
+                self.events.push_back(Event::AddressesChanged(card));
             }
             _ => {}
         }
@@ -381,6 +383,12 @@ impl Stack {
     /// A card's IPv4 settings.
     pub fn ipv4(&self, card: CardId) -> Option<&Ipv4Config> {
         self.cards.get(usize::from(card.0))?.ipv4.as_ref()
+    }
+
+    /// The cards whose link is up.
+    pub fn cards_up(&self) -> Vec<CardId> {
+        let up = self.cards.iter().enumerate().filter(|(_, c)| c.up);
+        up.map(|(i, _)| CardId(i as u16)).collect()
     }
 
     /// Adds an IPv6 address to a card as already checked (SLAAC adds its own after duplicate

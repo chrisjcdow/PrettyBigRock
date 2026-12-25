@@ -40,6 +40,7 @@ pub mod nts;
 pub mod rng;
 pub mod stack;
 pub mod time;
+pub mod timekeeper;
 pub mod wire;
 
 pub use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};

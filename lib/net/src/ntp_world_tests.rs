@@ -816,3 +816,90 @@ fn survey_dhcp_changes() {
         took[149]
     );
 }
+
+/// The one operator that answers (the other is unreachable, no plain server answers), which the
+/// note says can move the clock "about ten seconds a day". It answers once, then says it has
+/// forgotten our keys: agreed on afresh a minute later, it is asked at once.
+fn forgetful(by: i128) -> Behaviour {
+    Box::new(move |a| {
+        let mut d = answers(a.error + by, Duration::ms(1), Duration::ms(1));
+        if a.n % 2 == 0 {
+            (d.nak, d.silent) = (Some(Duration::ms(1)), true);
+        }
+        Some(d)
+    })
+}
+
+#[test]
+fn a_lone_operator_that_forgets_our_keys_moves_the_clock_no_faster() {
+    let per_day = |does| {
+        let mut w = World::new(1).proved(does).proved(silent());
+        w.start();
+        w.run(10 * DAY);
+        (w.now_ms() / 10, w.peers[0].asked)
+    };
+    let (plainly, forgetting) = (per_day(claims(127 * MS)), per_day(forgetful(127 * MS)));
+    assert!(
+        forgetting.0 < plainly.0 * 5 / 4,
+        "{} ms a day, not {} ms ({} questions in 10 days, not {})",
+        forgetting.0,
+        plainly.0,
+        forgetting.1,
+        plainly.1
+    );
+}
+
+#[test]
+#[ignore = "a survey"]
+fn survey_round_3() {
+    for lost in [0, 10, 50, 200] {
+        for plain in [1, 2, 4] {
+            let name = alloc::format!(
+                "an operator that always claims, the other silent, {plain} honest plain losing {lost}/1000"
+            );
+            survey(&name, 40, 60, 14, |r| {
+                let sign = a_sign(r);
+                let mut w = World::new(r.u64()).proved(claims(sign * 127 * MS)).proved(silent());
+                for _ in 0..plain {
+                    w = w.plain(honest(0, 30, 10, lost));
+                }
+                w
+            });
+        }
+    }
+    for ppm in [20, 50, 100] {
+        for (nts, plain) in [(0, 1), (1, 0), (0, 2), (1, 1), (0, 4), (2, 0), (1, 4)] {
+            let name = alloc::format!("offline 6 h in 24, {ppm} ppm: {nts} NTS, {plain} plain");
+            survey(&name, 20, 3600, 28, |r| {
+                let off = |t: Duration| t.0 / 3_600_000_000_000 % 24 >= 18;
+                let mut w = World::new(r.u64());
+                for _ in 0..nts {
+                    w = w.proved(cut_off(near_truth(r), off));
+                    w.peers.last_mut().unwrap().reachable = Box::new(move |t| !off(t));
+                }
+                for _ in 0..plain {
+                    w = w.plain(cut_off(near_truth(r), off));
+                }
+                w.drift_ppm = ppm * a_sign(r);
+                w
+            });
+        }
+    }
+    // Far out and drifting, servers joining at any moment.
+    for (nts, plain) in [(2, 0), (1, 1), (2, 4), (0, 3), (0, 4)] {
+        let name = alloc::format!("an hour out, 100 ppm, NTS joins within 40 min: {nts}, {plain}");
+        survey(&name, 100, 7200, 7, |r| {
+            let mut w = World::new(r.u64());
+            for _ in 0..nts {
+                w = w.proved(near_truth(r));
+                w.peers.last_mut().unwrap().join_at = Some(T0 + Duration::secs(r.below(2400)));
+            }
+            for _ in 0..plain {
+                w = w.plain(near_truth(r));
+            }
+            w.error = HOUR * a_sign(r);
+            w.drift_ppm = 100 * a_sign(r);
+            w
+        });
+    }
+}

@@ -225,7 +225,7 @@ counted in `pbr.sysinfo`.
     it moves it at once and signals the clock-change notification below.
   - A **clock-change notification**: programs that show or depend on the time (the taskbar clock,
     note 0034's watchers) are told when it steps, instead of finding out.
-- **The NTP client** asks four servers (those DHCP names, else `pool.ntp.org`'s) at start and
+- **The NTP client** asks four servers (DHCP's and the pool's: note 0039, section 7, has the rules as they are now) at start and
   then every 17 minutes or so (backing off as NTP does), with RFC 5905's filtering of each server's
   answers. An offset under 128 ms is slewed; a larger one is stepped only when at least three
   servers agree to within 100 ms, and only forward or back by what they agree, so a single liar

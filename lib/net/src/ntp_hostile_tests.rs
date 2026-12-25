@@ -189,3 +189,16 @@ fn a_year_of_one_dishonest_operator() {
     let b = ran(b, 365 * DAY);
     assert!(b.client_error_ns.abs() < SEC, "{}", show(&b));
 }
+
+/// `Ntp::retry` while a question to a server that hasn't been answering is in flight.
+#[test]
+fn asking_again_while_a_question_is_in_flight_doesnt_spin() {
+    let mut b = Bus::new(&[0]);
+    b.servers[0].dead = true;
+    b.run(T0 + Duration::secs(67)); // asked again at 66 s
+    assert!(b.ntp.servers[0].asking.is_some() && b.ntp.servers[0].unanswered == 1);
+    let now = b.now;
+    b.ntp.retry(&mut b.client, now);
+    let due = b.ntp.poll(&mut b.client, TRUE0, now).unwrap();
+    assert!(due > now, "come back at {due:?}, it says, at {now:?}: until the question times out");
+}

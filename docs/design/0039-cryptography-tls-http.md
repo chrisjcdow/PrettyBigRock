@@ -216,7 +216,8 @@ rules let one dishonest operator walk the clock away; see Changes.)
    one that agrees with it, but never one server alone. A proved server is honest about who it
    is, not necessarily right. A group with too few votes for that slews the clock by 128 ms a
    round instead, so that a lone server can still bring back a clock that drifted while the
-   network was away.
+   network was away (but not one that drifts by 100 parts per million and is offline for hours
+   each day: that takes servers enough to step it).
 3. **Once any proved answer has arrived**, until the service restarts, plain servers alone can
    never step the clock, and can slew it by at most **half a second in all**, and that only while
    no proved server answers. Someone who blocks NTS later gains hardly anything; if it stays
@@ -230,10 +231,15 @@ rules let one dishonest operator walk the clock away; see Changes.)
 7. **Servers are asked in rounds**, all at the same time, about every 17 minutes: a poor clock
    drifts a tenth of a second between rounds, so answers taken at different times would seem to
    disagree.
-8. **There are always enough to ask**: DHCP's servers, and `2.pool.ntp.org`'s until there are
-   four. A DHCP server that names one time server would otherwise leave a clock that is years out
-   (and so can't check a certificate) without the three votes it needs. The list is made afresh
+8. **There are always enough to ask**: DHCP's servers, and always `2.pool.ntp.org`'s too, four of
+   each address family. A clock that is years out can't check a certificate, so it needs three
+   plain servers that *answer*: DHCP seldom names so many, those it names may be dead, and a
+   machine with an IPv6 address often has no way to the IPv6 internet. The list is made afresh
    on each network.
+9. **Everyone is asked again when the network comes back**, NTS servers and plain ones.
+
+This is `lib/net`'s `Timekeeper`, which the network service drives. It is there, and not in the
+service, so that tests can run it on simulated networks.
 
 **What is left.** With one NTS operator unreachable and no plain server answering, there is nobody
 to contradict the other: if dishonest, it can move the clock about ten seconds a day. With
@@ -247,7 +253,8 @@ agree with itself.
 **Measured** in simulated worlds (`lib/net/src/ntp_world_tests.rs`: clocks that drift, servers with
 delay, jitter and losses, and random dishonest strategies): over 28 days, every ordinary network,
 even with one server and a clock that drifts by 100 parts per million, keeps the time to within
-0.14 s.
+0.14 s while it is up. `timekeeper_tests.rs` has the networks: links that come and go, DHCP's lists,
+servers that are dead, IPv6 that leads nowhere, and clocks a year out.
 
 **A clock too wrong to check a certificate** (a flat battery, years out). NTS then fails, because
 the certificate seems not yet valid or long expired, and rule 2 isn't in force yet: three plain
@@ -354,6 +361,11 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     outvoted the one honest plain server that contradicted it, and some honest networks (one
     server; a poor clock; a night offline) were never put right once 128 ms out. Rules 1, 2 and 6
     changed, and 7 and 8 are new.
+  - **Round 3**, two sessions on round 2's changes, found nothing above "low" in the
+    cryptography, certificates, TLS or HTTP. In the clock it found that round 2 had broken
+    something: of the four pool servers asked, two were IPv6, so on a network without IPv6 a
+    clock that was years out never had the three votes to be put right. That logic was in the
+    network service, where nothing tested it; it is now `Timekeeper`, with rules 8 and 9.
   - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would

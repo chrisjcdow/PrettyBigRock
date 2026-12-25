@@ -361,14 +361,22 @@ impl Stack {
         for p in &ra.prefixes {
             self.slaac_prefix(card, p, now);
         }
+        let mut dns_changed = false;
         for (server, lifetime) in &ra.dns_servers {
             let s = &mut self.card_mut(card).slaac;
+            let known = s.dns.iter().any(|(a, _)| a == server);
             s.dns.retain(|(a, _)| a != server);
             if *lifetime != 0 && s.dns.len() < MAX_DNS {
                 let until =
                     (*lifetime != u32::MAX).then(|| now + Duration::secs(u64::from(*lifetime)));
                 s.dns.push((*server, until));
+                dns_changed |= !known;
+            } else {
+                dns_changed |= known;
             }
+        }
+        if dns_changed {
+            self.events.push_back(Event::AddressesChanged(card));
         }
     }
 
@@ -504,8 +512,13 @@ impl Stack {
             self.mld_poll(card, now);
             let c = self.card_mut(card);
             c.slaac.prefixes.retain(|p| p.valid_until.is_none_or(|t| t > now));
+            let servers = c.slaac.dns.len();
             c.slaac.dns.retain(|(_, t)| t.is_none_or(|t| t > now));
+            let expired = c.slaac.dns.len() != servers;
             c.routers_v6.retain(|(_, t)| *t > now);
+            if expired {
+                self.events.push_back(Event::AddressesChanged(card));
+            }
         }
     }
 
