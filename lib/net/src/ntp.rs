@@ -14,16 +14,24 @@
 //! **Plain and proved servers.** Anyone between us and a plain server can answer in its place.
 //! A server we hold NTS keys for (`crate::nts`) proves each answer (note 0039, section 7).
 //!
-//! **What is done with them.** Once every server's first burst is in, the middle of the
-//! servers' offsets is taken: the proved ones', if there are any. Under 128 ms, the clock is
-//! *slewed*: the kernel moves it smoothly (kernel interface 1.7, at most 500 µs a second), never
-//! backwards. A slew takes time to happen (128 ms takes about four minutes), and measurements
-//! meanwhile still show what is left of it, so slews are made at most once a polling interval,
-//! which is longer. A larger offset *steps* the clock only on three votes that agree to within
-//! 100 ms, a plain server having one and a proved one two: one server, however sure, can't move
-//! the clock far. And once a proved answer has ever arrived, plain servers can't step it without
-//! one. After an adjustment the samples are forgotten (they were measured against the old
-//! clock).
+//! **Who is followed.** Once the servers' first bursts are in, the largest group of servers whose
+//! offsets agree to within 100 ms is found. A plain server has one vote and a proved one two. The
+//! clock follows a group only if it has more than half of all the votes, or two proved servers.
+//! So a liar must agree with somebody honest to within 100 ms, which is then as far as it can
+//! lead the clock astray; and forged plain servers, of which there may be many, can't outvote two
+//! that prove what they say. Where nobody has a majority the clock is left alone.
+//!
+//! **What is done.** To the middle of the group (of its proved servers, if it has any): under
+//! 128 ms, the clock is *slewed*: the kernel moves it smoothly (kernel interface 1.7, at most
+//! 500 µs a second), never backwards. A slew takes time to happen (128 ms takes about four
+//! minutes), and measurements meanwhile still show what is left of it, so slews are made at most
+//! once a polling interval, which is longer. A larger offset *steps* the clock, which takes three
+//! votes: one server alone, however sure, never can. Once a proved answer has ever arrived, a
+//! group with no proved server in it can't step the clock, and can slew it only half a second in
+//! all: blocking the proved ones gains hardly anything.
+//!
+//! After an adjustment the samples are forgotten, and so are the questions in flight: both are
+//! about the clock as it was.
 //!
 //! Like the resolver it is driven from outside and given the wall-clock time with each call
 //! (nanoseconds since 1970); it answers with an [`Adjustment`] for the service to make.
@@ -45,11 +53,19 @@ pub const AGREE_NS: i64 = 100_000_000;
 pub const STEP_VOTES: u32 = 3;
 const PLAIN_VOTES: u32 = 1;
 const PROVED_VOTES: u32 = 2;
+/// How far plain servers can slew the clock, all told, after a proved answer has arrived and
+/// before proof has had a say again.
+const UNPROVED_NS: i64 = 500_000_000;
+/// The longest a decision waits for servers' first bursts, however many of them there are.
+const GATHER: Duration = Duration::secs(12);
 /// Unanswered questions in a row after which a proved server's keys are given up: it may have
 /// moved, or forgotten them.
 const LOST_AFTER: u32 = 4;
 /// Samples kept a server.
 const SAMPLES: usize = 8;
+/// How long a sample counts: a little more than eight polling intervals. After that the clock's
+/// own drift has made it wrong.
+const KEPT: Duration = Duration::secs(9 * 1024);
 /// The usual time between questions: 1024 s, about seventeen minutes.
 const POLL: Duration = Duration::secs(1024);
 /// The first questions' spacing, and how many.
@@ -79,6 +95,7 @@ pub struct Adjustment {
 struct Sample {
     offset: i64,
     delay: i64,
+    at: Time,
 }
 
 /// The question in flight.
@@ -91,6 +108,11 @@ struct Asking {
     id: [u8; UNIQUE_ID_LEN],
     sent_wall: i128,
     until: Time,
+    /// How many times the clock had been moved when it was asked.
+    clock: u64,
+    /// Somebody answered that the server doesn't know our keys. Anyone who saw the question could
+    /// have, so the real answer is still waited for (RFC 8915, 5.7).
+    refused: bool,
 }
 
 /// What a proved server's answers are checked with.
@@ -113,6 +135,8 @@ struct Server {
     refused: bool,
     /// Questions gone unanswered since the last answer.
     unanswered: u32,
+    /// Its last answer was no use: it doesn't know the time itself, or wants to be left alone.
+    useless: bool,
 }
 
 impl Server {
@@ -128,13 +152,30 @@ impl Server {
             wait: RETRY,
             refused: false,
             unanswered: 0,
+            useless: false,
         }
     }
 
     /// Whether its first burst may still bring something worth waiting for. (A server that
     /// doesn't answer mustn't hold up the others.)
     fn starting(&self) -> bool {
-        !self.refused && self.unanswered == 0 && (self.burst_left > 0 || self.asking.is_some())
+        self.answering() && (self.burst_left > 0 || self.asking.is_some())
+    }
+
+    /// Whether it can be expected to answer: its votes then count towards what a majority is,
+    /// even before it has voted, so that the first to answer don't decide without the rest.
+    fn answering(&self) -> bool {
+        !self.refused && self.unanswered == 0 && !self.useless
+    }
+
+    fn votes(&self) -> u32 {
+        if self.proof.is_some() { PROVED_VOTES } else { PLAIN_VOTES }
+    }
+
+    /// Its answer was no use: don't wait for more of its first ones.
+    fn no_use(&mut self) {
+        self.useless = true;
+        self.burst_left = 0;
     }
 }
 
@@ -150,9 +191,28 @@ pub struct Ntp {
     expecting_proof: bool,
     /// Servers (by `crate::nts`'s numbers) whose keys are no use any more.
     lost: Vec<usize>,
+    /// Servers whose keys have been used with success.
+    working: Vec<usize>,
+    /// How many times the clock has been moved.
+    moved: u64,
+    /// How far plain servers have slewed the clock since proof last had a say.
+    unproved_ns: i64,
+    /// Until when to wait for servers that are only starting.
+    gathering: Option<Time>,
+    /// Times before this can't be now (nanoseconds since 1970).
+    earliest_ns: i128,
 }
 
+/// A server's vote: its best offset, how many votes it has.
+type Vote = (i64, u32);
+
 impl Ntp {
+    /// Says when this system was built (nanoseconds since 1970): a server that says it is earlier
+    /// than that is wrong, and a clock set so would make old certificates good again.
+    pub fn built(&mut self, unix_ns: i128) {
+        self.earliest_ns = unix_ns;
+    }
+
     /// Says whether proved servers may be about to join, so that plain ones can't step the clock
     /// yet.
     pub fn expect_proof(&mut self, expecting: bool, now: Time) {
@@ -173,6 +233,11 @@ impl Ntp {
     /// A server that needs new keys, once.
     pub fn take_lost(&mut self) -> Option<usize> {
         self.lost.pop()
+    }
+
+    /// A server whose keys have just been used with success, once for each time.
+    pub fn take_working(&mut self) -> Option<usize> {
+        self.working.pop()
     }
 
     /// Whether the clock now follows servers that prove their answers.
@@ -209,13 +274,20 @@ impl Ntp {
         self.servers = keep;
     }
 
-    /// The adjustment decided on, if any, to make once.
+    /// The adjustment decided on, if any, to make once, and now: nothing is asked or decided
+    /// between deciding on one and this, and whatever was asked before it doesn't count after.
+    /// Call [`Ntp::poll`] again when it is made.
     pub fn take_adjustment(&mut self) -> Option<Adjustment> {
-        self.adjustment.take()
+        let a = self.adjustment.take()?;
+        self.moved += 1;
+        Some(a)
     }
 
     /// Sends the questions due, gives up on unanswered ones, and answers when to call again.
     pub fn poll(&mut self, stack: &mut Stack, wall_ns: i128, now: Time) -> Option<Time> {
+        if self.adjustment.is_some() {
+            return None;
+        }
         let mut missed = false;
         for s in &mut self.servers {
             if let Some(a) = s.asking
@@ -228,10 +300,22 @@ impl Ntp {
                 s.wait = s.wait.doubled(POLL);
                 s.unanswered += 1;
                 missed = true;
+                // Nobody contradicted whoever said the keys are no use, so new ones are needed.
+                if a.refused
+                    && let Some(p) = &s.proof
+                {
+                    self.lost.push(p.host);
+                    s.refused = true; // until `add_proved` replaces it
+                }
             }
             if s.refused || s.asking.is_some() || s.next_at > now {
                 continue;
             }
+            // The socket first: a question with proof uses up a cookie, whether it is sent or not.
+            let Ok(socket) = stack.udp_open(0) else {
+                s.next_at = now + RETRY;
+                continue;
+            };
             let mut stamp = [0; 8];
             stack.random_bytes(&mut stamp);
             let stamp = u64::from_le_bytes(stamp);
@@ -245,13 +329,13 @@ impl Ntp {
                     stack.random_bytes(&mut nonce);
                     let asked = p.keys.question(&mut q, stamp, &id, &nonce);
                     if !asked || s.unanswered >= LOST_AFTER {
+                        stack.udp_close(socket);
                         self.lost.push(p.host);
                         s.refused = true; // until `add_proved` replaces it
                         continue;
                     }
                 }
             }
-            let Ok(socket) = stack.udp_open(0) else { continue };
             if stack.udp_send(socket, s.addr, s.port, &q, None, now).is_err() {
                 stack.udp_close(socket);
                 s.next_at = now + RETRY;
@@ -259,20 +343,29 @@ impl Ntp {
                 missed = true;
                 continue;
             }
-            s.asking = Some(Asking { socket, stamp, id, sent_wall: wall_ns, until: now + TIMEOUT });
+            s.asking = Some(Asking {
+                socket,
+                stamp,
+                id,
+                sent_wall: wall_ns,
+                until: now + TIMEOUT,
+                clock: self.moved,
+                refused: false,
+            });
             if s.burst_left > 0 {
                 s.burst_left -= 1;
             }
             s.next_at = now + if s.burst_left > 0 { BURST_GAP } else { POLL };
         }
-        if missed {
-            // It may have been the one the others were waiting for.
+        if missed || self.gathering.is_some_and(|t| t <= now) {
+            // It may have been the one the others were waiting for, or they have waited enough.
             self.decide(now);
         }
         self.servers
             .iter()
             .filter(|s| !s.refused)
             .map(|s| earliest(Some(s.next_at), s.asking.map(|a| a.until)))
+            .chain([self.gathering.filter(|t| *t > now)])
             .fold(None, earliest)
     }
 
@@ -295,16 +388,14 @@ impl Ntp {
             }
             if let Some(p) = &mut s.proof {
                 match p.keys.open(&d.data, &asked.id) {
-                    Ok(Answer::Genuine) => self.proved = true,
-                    // Anyone who saw the question could have written this one, so it only ends
-                    // these keys, which costs a new agreement. The time isn't touched.
+                    Ok(Answer::Genuine) => {
+                        self.proved = true;
+                        self.working.push(p.host);
+                    }
+                    // (See `Asking::refused`.)
                     Ok(Answer::Refused) => {
-                        stack.udp_close(*sock);
-                        s.asking = None;
-                        s.refused = true;
-                        self.lost.push(p.host);
-                        self.decide(now);
-                        return true;
+                        s.asking = Some(Asking { refused: true, ..asked });
+                        continue;
                     }
                     // Not from the server: keep waiting for the one that is.
                     Err(_) => continue,
@@ -320,6 +411,8 @@ impl Ntp {
                     b"DENY" | b"RSTR" => s.refused = true,
                     _ => {}
                 }
+                s.no_use();
+                self.decide(now);
                 return true;
             }
             let unsynchronised = r.leap == 3 || r.stratum >= 16;
@@ -328,6 +421,13 @@ impl Ntp {
                 || r.receive == 0
                 || r.root_distance_ns > MAX_ROOT_DISTANCE_NS
             {
+                s.no_use();
+                self.decide(now);
+                return true;
+            }
+            if asked.clock != self.moved || self.adjustment.is_some() {
+                // Half of it is about the clock as it was: a step in between would read as half
+                // a step more.
                 return true;
             }
             // T1 and T4 ours, T2 and T3 the server's.
@@ -337,79 +437,145 @@ impl Ntp {
             let t3 = ntp::to_unix_ns(r.transmit, t4);
             let delay = (t4 - t1) - (t3 - t2);
             let offset = ((t2 - t1) + (t3 - t4)) / 2;
-            if !(0..=10_000_000_000).contains(&delay) {
+            if !(0..=10_000_000_000).contains(&delay) || t3 < self.earliest_ns {
+                s.no_use();
+                self.decide(now);
                 return true;
             }
+            s.useless = false;
             s.wait = RETRY;
             if s.samples.len() == SAMPLES {
                 s.samples.pop_front();
             }
-            s.samples.push_back(Sample { offset: clamp(offset), delay: clamp(delay) });
+            s.samples.push_back(Sample { offset: clamp(offset), delay: clamp(delay), at: now });
             self.decide(now);
             return true;
         }
         true
     }
 
-    /// Looks at every server's best sample; decides on an adjustment once the first bursts
-    /// are over.
+    /// Whether to wait a little for servers whose first bursts aren't over. Plain ones aren't
+    /// waited for when two proved ones have spoken, nor anyone for longer than [`GATHER`].
+    fn wait_for_more(&mut self, now: Time) -> bool {
+        let spoken = self.servers.iter().filter(|s| s.proof.is_some() && !s.samples.is_empty());
+        let enough = spoken.count() >= 2;
+        let waiting = self.servers.iter().any(|s| s.starting() && (s.proof.is_some() || !enough));
+        if !waiting {
+            self.gathering = None;
+            return false;
+        }
+        now < *self.gathering.get_or_insert(now + GATHER)
+    }
+
+    /// Everyone's votes, in order of offset, and how many votes there are to be had. An address
+    /// has one voice: a server we hold keys for may be named by DHCP or the pool as well.
+    fn votes(&mut self, now: Time) -> (Vec<Vote>, u32) {
+        for s in &mut self.servers {
+            s.samples.retain(|x| now - x.at < KEPT);
+        }
+        let proved: Vec<IpAddr> =
+            self.servers.iter().filter(|s| s.proof.is_some()).map(|s| s.addr).collect();
+        let (mut votes, mut all) = (Vec::new(), 0);
+        for s in &self.servers {
+            if s.proof.is_none() && proved.contains(&s.addr) {
+                continue;
+            }
+            // Of its samples, the quickest there and back.
+            let best = s.samples.iter().min_by_key(|x| x.delay);
+            votes.extend(best.map(|x| (x.offset, s.votes())));
+            if best.is_some() || s.answering() {
+                all += s.votes();
+            }
+        }
+        votes.sort_unstable();
+        (votes, all)
+    }
+
+    /// Decides on an adjustment, if enough servers agree on one.
     fn decide(&mut self, now: Time) {
-        if self.servers.iter().any(Server::starting) {
+        if self.adjustment.is_some() || self.wait_for_more(now) {
             return;
         }
-        // Each server's best offset, and its votes; in order, for finding who agrees.
-        let proved = |group: &[(i64, u32)]| group.iter().any(|g| g.1 == PROVED_VOTES);
-        let mut offsets: Vec<(i64, u32)> = self
-            .servers
-            .iter()
-            .filter_map(|s| {
-                let votes = if s.proof.is_some() { PROVED_VOTES } else { PLAIN_VOTES };
-                s.samples.iter().min_by_key(|x| x.delay).map(|x| (x.offset, votes))
-            })
-            .collect();
-        offsets.sort_unstable();
-        let Some(middle) = middle_of(&offsets) else { return };
-        let adjustment = if middle.unsigned_abs() < SLEW_LIMIT_NS as u64 {
+        let (votes, all) = self.votes(now);
+        let Some(group) = agreeing(&votes, self.proved) else { return };
+        let has = count(group);
+        let proofs = group.iter().filter(|v| v.1 == PROVED_VOTES).count();
+        if has * 2 <= all && proofs < 2 {
+            return;
+        }
+        let Some(mut offset_ns) = middle_of(group) else { return };
+        let step = offset_ns.unsigned_abs() >= SLEW_LIMIT_NS as u64;
+        if step {
+            let allowed = proofs > 0 || !(self.proved || self.expecting_proof);
+            if has < STEP_VOTES || !allowed {
+                return;
+            }
+        } else {
             // At most one slew an interval: the last may still be happening.
             if self.last_adjusted.is_some_and(|t| now - t < POLL) {
                 return;
             }
-            Some(Adjustment { offset_ns: middle, step: false, proved: proved(&offsets) })
-        } else {
-            // The servers agreeing within AGREE_NS with the most votes between them. If proof is
-            // needed, only those among whom somebody has some.
-            let votes = |group: &[(i64, u32)]| group.iter().map(|g| g.1).sum::<u32>();
-            let mut best: &[(i64, u32)] = &[];
-            for start in 0..offsets.len() {
-                let near = |o: &&(i64, u32)| o.0.saturating_sub(offsets[start].0) <= AGREE_NS;
-                let end = start + offsets[start..].iter().take_while(near).count();
-                let group = &offsets[start..end];
-                let allowed = proved(group) || !(self.proved || self.expecting_proof);
-                if allowed && votes(group) > votes(best) {
-                    best = group;
+            if self.proved && proofs == 0 {
+                // Not while there is a proved server to ask, and then only so far.
+                if self.servers.iter().any(|s| s.proof.is_some() && s.answering()) {
+                    return;
                 }
+                let left = UNPROVED_NS - self.unproved_ns;
+                offset_ns = offset_ns.clamp(-left, left);
+                if left == 0 {
+                    return;
+                }
+                self.unproved_ns += offset_ns.abs();
             }
-            (votes(best) >= STEP_VOTES)
-                .then(|| middle_of(best))
-                .flatten()
-                .map(|offset_ns| Adjustment { offset_ns, step: true, proved: proved(best) })
-        };
-        if let Some(a) = adjustment {
-            self.adjustment = Some(a);
-            self.last_adjusted = Some(now);
-            // The samples were against the old clock.
-            for s in &mut self.servers {
-                s.samples.clear();
-            }
+        }
+        if proofs > 0 {
+            self.unproved_ns = 0;
+        }
+        self.adjustment = Some(Adjustment { offset_ns, step, proved: proofs > 0 });
+        self.last_adjusted = Some(now);
+        // The samples were against the old clock.
+        for s in &mut self.servers {
+            s.samples.clear();
         }
     }
 }
 
-/// The middle offset of `offsets` (in order): of the proved ones, if there are any.
-fn middle_of(offsets: &[(i64, u32)]) -> Option<i64> {
-    let most = offsets.iter().map(|o| o.1).max()?;
-    let trusted: Vec<i64> = offsets.iter().filter(|o| o.1 == most).map(|o| o.0).collect();
-    trusted.get(trusted.len() / 2).copied()
+fn count(group: &[Vote]) -> u32 {
+    group.iter().map(|v| v.1).sum()
+}
+
+/// The servers agreeing to within [`AGREE_NS`] that have the most votes between them, of
+/// `votes` (in order). If proof has ever been seen, groups with some are looked at first, and
+/// the others only if no server that can prove anything has voted. `None` if two separate groups
+/// are equally large.
+fn agreeing(votes: &[Vote], need_proof: bool) -> Option<&[Vote]> {
+    let proved = |g: &[Vote]| g.iter().any(|v| v.1 == PROVED_VOTES);
+    let need_proof = need_proof && proved(votes);
+    // (Where the best group starts and ends, and whether another is as large.)
+    let (mut best, mut tie) = (0..0, false);
+    for start in 0..votes.len() {
+        let near = |v: &&Vote| v.0.saturating_sub(votes[start].0) <= AGREE_NS;
+        let group = start..start + votes[start..].iter().take_while(near).count();
+        if need_proof && !proved(&votes[group.clone()]) {
+            continue;
+        }
+        let (this, most) = (count(&votes[group.clone()]), count(&votes[best.clone()]));
+        if this > most {
+            (best, tie) = (group, false);
+        } else if this == most && group.start >= best.end {
+            tie = true;
+        }
+    }
+    (!best.is_empty() && !tie).then(|| &votes[best])
+}
+
+/// The middle offset of `group` (in order): of the proved ones, if there are any. Of two in the
+/// middle, the one that moves the clock less.
+fn middle_of(group: &[Vote]) -> Option<i64> {
+    let most = group.iter().map(|v| v.1).max()?;
+    let trusted: Vec<i64> = group.iter().filter(|v| v.1 == most).map(|v| v.0).collect();
+    let (low, high) = (trusted[(trusted.len() - 1) / 2], trusted[trusted.len() / 2]);
+    Some(if low.unsigned_abs() < high.unsigned_abs() { low } else { high })
 }
 
 fn clamp(x: i128) -> i64 {

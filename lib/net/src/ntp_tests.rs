@@ -29,7 +29,13 @@ struct Server {
     dead: bool,
     /// We hold keys for it, and it proves its answers.
     proof: Option<Proved>,
+    /// What it does with its nth question, asked at a time when the client's
+    /// clock is so far out: nothing, or an answer with this offset, this much later.
+    script: Option<Script>,
+    questions: usize,
 }
+
+type Script = Box<dyn FnMut(usize, Time, i128) -> Option<(i128, Duration)>>;
 
 /// What a server that should prove its answers does.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +45,8 @@ enum Proved {
     Changed,
     /// It has forgotten its keys, and says so.
     Forgotten,
+    /// Honest, but someone listening says "I can't read your cookie" first.
+    NakFirst,
 }
 
 struct Bus {
@@ -50,6 +58,11 @@ struct Bus {
     /// How far the client's clock is from the truth.
     client_error_ns: i128,
     asked: usize,
+    /// Whether adjustments are made to the client's clock, as the service
+    /// makes them; the adjustments made; and answers on their way.
+    apply: bool,
+    made: Vec<(Time, Adjustment)>,
+    late: Vec<(Time, usize, IpAddr, u16, Vec<u8>)>,
 }
 
 fn ip(n: u8) -> Ipv4Addr {
@@ -78,6 +91,8 @@ impl Bus {
                 forge: false,
                 dead: false,
                 proof: None,
+                script: None,
+                questions: 0,
             });
         }
         let mut b = Bus {
@@ -88,6 +103,9 @@ impl Bus {
             now: T0,
             client_error_ns: 0,
             asked: 0,
+            apply: false,
+            made: Vec::new(),
+            late: Vec::new(),
         };
         let addrs: Vec<IpAddr> = (0..offsets.len()).map(|i| IpAddr::V4(ip(10 + i as u8))).collect();
         b.ntp.set_servers(&mut b.client, &addrs, T0);
@@ -104,7 +122,7 @@ impl Bus {
 
     /// Runs until `until`, delivering every frame to every other stack instantly.
     fn run(&mut self, until: Time) {
-        for _ in 0..100_000 {
+        for _ in 0..10_000_000 {
             let mut frames: Vec<(usize, Vec<u8>)> = Vec::new();
             while let Some((_, f)) = self.client.transmit() {
                 frames.push((usize::MAX, f));
@@ -129,14 +147,29 @@ impl Bus {
             while let Some(e) = self.client.event() {
                 self.ntp.handle(&mut self.client, &e, wall, self.now);
             }
+            if self.apply
+                && let Some(a) = self.ntp.take_adjustment()
+            {
+                self.client_error_ns += i128::from(a.offset_ns);
+                self.made.push((self.now, a));
+            }
             let truth = self.truth();
-            for s in &mut self.servers {
+            let error = self.client_error_ns;
+            for (n, s) in self.servers.iter_mut().enumerate() {
                 while let Some(e) = s.stack.event() {
                     if let Event::UdpReadable(sock) = e {
                         while let Some(d) = s.stack.udp_receive(sock) {
                             self.asked += 1;
                             if s.dead {
                                 continue;
+                            }
+                            s.questions += 1;
+                            let mut delay = Duration::ZERO;
+                            if let Some(script) = &mut s.script {
+                                match script(s.questions, self.now, error) {
+                                    None => continue,
+                                    Some((o, d)) => (s.offset_ns, delay) = (o, d),
+                                }
                             }
                             let mut r = d.data.clone();
                             r[0] = 0x24;
@@ -153,13 +186,35 @@ impl Bus {
                                 r[1] = 0;
                                 r[12..16].copy_from_slice(code);
                             }
-                            if let Some(proof) = s.proof {
+                            if let Some(proof) = s.proof
+                                && d.data.len() > 48
+                            {
+                                if proof == Proved::NakFirst {
+                                    let nak = proved_answer(&d.data, &r, Proved::Forgotten);
+                                    s.stack
+                                        .udp_send(s.socket, d.from, d.port, &nak, None, self.now)
+                                        .unwrap();
+                                }
                                 r = proved_answer(&d.data, &r, proof);
+                            }
+                            if delay != Duration::ZERO {
+                                self.late.push((self.now + delay, n, d.from, d.port, r));
+                                continue;
                             }
                             s.stack.udp_send(s.socket, d.from, d.port, &r, None, self.now).unwrap();
                         }
                     }
                 }
+            }
+            let now = self.now;
+            let mut sent_late = false;
+            for (_, n, to, port, r) in self.late.extract_if(.., |l| l.0 <= now) {
+                let s = &mut self.servers[n];
+                s.stack.udp_send(s.socket, to, port, &r, None, now).unwrap();
+                sent_late = true;
+            }
+            if sent_late {
+                continue;
             }
             if quiet {
                 let wall = self.client_wall();
@@ -168,6 +223,7 @@ impl Bus {
                         .into_iter()
                         .flatten()
                         .chain(self.servers.iter_mut().filter_map(|s| s.stack.poll(self.now)))
+                        .chain(self.late.iter().map(|l| l.0))
                         .min();
                 // What polling just sent is delivered before any time passes.
                 let sent =
@@ -318,11 +374,10 @@ fn proved_servers_have_two_votes() {
 
 #[test]
 fn plain_liars_cant_outvote_proof() {
-    // Four plain servers an hour out, against one that proves the clock is right: nothing moves
-    // it more than nothing.
+    // Four plain servers an hour out, against one that proves the clock is right, and which
+    // could itself be the liar: nothing moves it.
     let mut b = with_proof(&[0, HOUR, HOUR, HOUR, HOUR], 1);
-    let a = b.adjustment_within(20).unwrap();
-    assert!(!a.step && near(a.offset_ns, 0), "{a:?}");
+    assert_eq!(b.adjustment_within(20), None);
     // And they can't by blocking it afterwards: plain servers never step the clock again.
     b.servers[0].dead = true;
     for _ in 0..20 {
@@ -332,13 +387,14 @@ fn plain_liars_cant_outvote_proof() {
     }
     assert_eq!(b.ntp.take_lost(), Some(0), "its keys are given up in the end");
     assert_eq!(b.ntp.take_lost(), None, "once");
-    // Back, and now three hours ahead: still not enough alone, but it is once a plain one says
-    // the same (which shows when its older answers, the last eight, have been forgotten).
+    // Back, and now three hours ahead: still not enough alone, but it is once two plain
+    // ones say the same (which shows when their older answers, the last eight, are forgotten).
     b.servers[0].dead = false;
     b.servers[0].offset_ns = 3 * HOUR;
     b.join(0);
     assert_eq!(b.adjustment_within(20), None);
     b.servers[1].offset_ns = 3 * HOUR;
+    b.servers[2].offset_ns = 3 * HOUR;
     let a = b.adjustment_within(4 * 3600).unwrap();
     assert!(a.step && near(a.offset_ns, 3 * HOUR as i64), "{a:?}");
 }
@@ -385,3 +441,6 @@ fn a_server_that_never_answers_doesnt_hold_up_the_others() {
     b.servers[1].dead = true;
     assert!(b.adjustment_within(20).is_some());
 }
+
+#[path = "ntp_hostile_tests.rs"]
+mod hostile;

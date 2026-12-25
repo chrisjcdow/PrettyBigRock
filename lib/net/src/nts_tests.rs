@@ -103,3 +103,24 @@ fn addresses_that_dont_answer_are_given_up_one_after_another() {
     assert_eq!(s.tcp_count(), 0, "no connection is left behind");
     assert!(n.take_news().is_none() && n.take_agreed().is_none());
 }
+
+/// RFC 8915, 4.2: "Clients MUST NOT reset the retry interval
+/// until they have performed a successful key establishment ... followed by a successful use" of
+/// it. Someone who only listens and sends forged NAKs would otherwise have every machine that
+/// can hear them agree on keys afresh every minute, for ever.
+#[test]
+fn keys_that_never_work_are_asked_for_less_and_less_often() {
+    let mut n = nts(&["a.example"]);
+    let mut now = T0;
+    let mut waits = Vec::new();
+    for _ in 0..6 {
+        let keys = crate::wire::nts::tests::association(8);
+        let addr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        n.succeed(Agreed { host: 0, addr, port: 123, keys });
+        n.renew(0, now);
+        let Stage::Waiting(at) = n.hosts[0].stage else { panic!("not waiting") };
+        waits.push((at - now).as_ms() / 1000);
+        now = at;
+    }
+    assert!(waits[5] > waits[0], "{waits:?} seconds");
+}

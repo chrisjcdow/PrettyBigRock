@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Christopher Cameron-Dow
 
 //! The stack's random numbers: ChaCha20 with fast key erasure (`pbr_crypto::chacha20`), seeded
-//! once by the service from the kernel's generator (note 0036). The stack needs unpredictable
+//! by the service from the kernel's generator (note 0036), and again every so often, so that two
+//! copies of one virtual machine soon differ. The stack needs unpredictable
 //! numbers wherever an attacker guessing one would let them forge a packet we'd accept: DHCP
 //! and DNS transaction IDs and ports (RFC 5452), the secret behind TCP's first sequence
 //! numbers (RFC 6528) and IPv6's private addresses (RFC 7217, RFC 8981).
@@ -10,6 +11,8 @@
 //! Tests seed it with a fixed value, so a test run is the same every time.
 
 use pbr_crypto::chacha20::{RUN, fast_key_erasure};
+use pbr_crypto::sha2::Sha256;
+use pbr_crypto::wipe::wipe;
 
 /// How many bytes are made at once.
 const BUFFER: usize = 256;
@@ -26,6 +29,18 @@ impl Rng {
     /// A generator from a 32-byte seed, which must itself be random (except in tests).
     pub fn new(seed: [u8; 32]) -> Rng {
         Rng { key: seed, buf: [0; BUFFER], used: BUFFER }
+    }
+
+    /// Mixes in 32 more random bytes. What it gives from now on depends on them and on all it had
+    /// before, so it can only be made better.
+    pub fn add(&mut self, seed: &[u8; 32]) {
+        let mut h = Sha256::new();
+        h.update(&self.key);
+        h.update(seed);
+        self.key = h.finish();
+        // The rest of the last run came from the old key alone.
+        wipe(&mut self.buf);
+        self.used = BUFFER;
     }
 
     /// Fills `out` with random bytes.
@@ -96,6 +111,15 @@ mod tests {
         let zs: Vec<u32> = (0..100).map(|_| c.u32()).collect();
         assert_eq!(xs, ys);
         assert_ne!(xs, zs);
+    }
+
+    #[test]
+    fn copies_given_different_seeds_part_ways() {
+        let (mut a, mut b) = (Rng::new([1; 32]), Rng::new([1; 32]));
+        assert_eq!(a.u64(), b.u64());
+        a.add(&[2; 32]);
+        b.add(&[3; 32]);
+        assert_ne!(a.u64(), b.u64());
     }
 
     #[test]

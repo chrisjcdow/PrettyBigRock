@@ -18,7 +18,7 @@ use pbr_socket::{Connection, Error as SocketError, Network};
 
 /// When this program's source was last changed, in seconds since 1970 (0 if the build didn't
 /// say).
-fn built() -> i64 {
+pub fn built() -> i64 {
     option_env!("PBR_BUILT").and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 

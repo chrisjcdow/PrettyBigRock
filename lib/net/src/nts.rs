@@ -91,6 +91,9 @@ enum Stage {
 struct Host {
     name: String,
     stage: Stage,
+    /// How long to wait after the next failure. It grows until keys have been not only agreed on
+    /// but used with success (RFC 8915, 4.2), or a server whose keys never work, or someone
+    /// pretending they don't, would have us agree on new ones every minute.
     wait: Duration,
     /// Whether the first try has ended, well or badly.
     tried: bool,
@@ -136,12 +139,20 @@ impl Nts {
     }
 
     /// The NTP client has no more use for `host`'s keys (the server refuses them, or has
-    /// stopped answering): agree on new ones, in a minute.
+    /// stopped answering): agree on new ones, in a while.
     pub fn renew(&mut self, host: usize, now: Time) {
         if let Some(h) = self.hosts.get_mut(host)
             && matches!(h.stage, Stage::Agreed)
         {
-            h.stage = Stage::Waiting(now + RETRY);
+            h.stage = Stage::Waiting(now + h.wait);
+            h.wait = h.wait.doubled(LONGEST_WAIT);
+        }
+    }
+
+    /// `host`'s keys have been used with success.
+    pub fn working(&mut self, host: usize) {
+        if let Some(h) = self.hosts.get_mut(host) {
+            h.wait = RETRY;
         }
     }
 
@@ -326,7 +337,6 @@ impl Nts {
     fn succeed(&mut self, agreed: Agreed) {
         let h = &mut self.hosts[agreed.host];
         h.stage = Stage::Agreed;
-        h.wait = RETRY;
         h.tried = true;
         self.news.push_back((h.name.clone(), Ok(())));
         self.agreed.push_back(agreed);

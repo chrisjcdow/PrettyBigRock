@@ -424,6 +424,11 @@ impl Stack {
         self.rng.u16()
     }
 
+    /// Mixes more random bytes into the generator ([`Rng::add`]).
+    pub fn add_random(&mut self, seed: &[u8; 32]) {
+        self.rng.add(seed);
+    }
+
     /// Fills `out` with random bytes from the same generator.
     pub fn random_bytes(&mut self, out: &mut [u8]) {
         self.rng.fill(out);

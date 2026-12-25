@@ -85,6 +85,8 @@ const NTS_SERVERS: &[&str] = &["time.cloudflare.com", "nts.netnod.se"];
 /// How long after the network comes up plain servers must wait for those before they may step
 /// the clock themselves. (Longer than a server's first try can take, addresses and all.)
 const NTS_FIRST: pbr_net::time::Duration = pbr_net::time::Duration::secs(20);
+/// How often the stack's random numbers are seeded afresh.
+const RESEED: pbr_net::time::Duration = pbr_net::time::Duration::secs(300);
 
 // A TLS handshake's post-quantum key exchange works on arrays of tens of kilobytes, more than
 // the usual 256 KiB leaves room for beside everything else.
@@ -270,6 +272,8 @@ struct Service {
     ntp_lookup_at: Option<Time>,
     /// A frame's worth of buffer, for receiving.
     frame: Vec<u8>,
+    /// When to seed the stack's random numbers afresh.
+    reseed_at: Time,
     /// Something is left over (frames from a busy card): don't sleep.
     again: bool,
 }
@@ -283,10 +287,12 @@ impl Service {
         clock: Option<Handle>,
         nts: Nts,
     ) -> Service {
+        let mut ntp = Ntp::default();
+        ntp.built(i128::from(pbr_tls::stream::built()) * 1_000_000_000);
         Service {
             stack,
             resolver: Resolver::default(),
-            ntp: Ntp::default(),
+            ntp,
             nts,
             nts_first_until: None,
             dns: Vec::new(),
@@ -313,6 +319,7 @@ impl Service {
             ntp_lookup_at: None,
             frame: vec![0u8; pbr_netdev::MAX_SLOT_SIZE],
             again: false,
+            reseed_at: Self::now(),
         }
     }
 
@@ -350,6 +357,7 @@ impl Service {
     /// Does everything that is ready, and answers when something is next due.
     fn work(&mut self) -> Option<Time> {
         self.again = false;
+        self.reseed(Self::now());
         self.messages();
         self.receive_frames();
         let mut due;
@@ -371,11 +379,26 @@ impl Service {
                 break;
             }
         }
-        self.adjust_clock();
+        if self.adjust_clock() {
+            due = Some(Self::now());
+        }
         self.wake_apps();
         due = earliest(due, self.timers.first().map(|t| t.0));
         due = earliest(due, self.ntp_lookup_at);
         due
+    }
+
+    /// Mixes fresh random bytes into the stack's generator every so often, whenever there is work
+    /// to do anyway: two copies of a virtual machine would otherwise go on choosing the same ports
+    /// and numbers for ever (note 0036, decision 7).
+    fn reseed(&mut self, now: Time) {
+        if now < self.reseed_at {
+            return;
+        }
+        self.reseed_at = now + RESEED;
+        let mut seed = [0u8; 32];
+        granite::random::fill(&mut seed);
+        self.stack.add_random(&seed);
     }
 
     /// Handles what the card threads queued.
@@ -631,7 +654,9 @@ impl Service {
         if changed && !self.dns.is_empty() {
             self.nts.retry(now);
         }
-        if changed && self.nts_first_until.is_none() {
+        // (Counted from when they can be looked up, or the time would be over before they were
+        // asked: a link's own IPv6 address comes well before any DNS server.)
+        if !self.dns.is_empty() && self.nts_first_until.is_none() {
             self.nts_first_until = Some(now + NTS_FIRST);
         }
 
@@ -655,6 +680,9 @@ impl Service {
         while let Some(host) = self.ntp.take_lost() {
             granite::info!("net: a time server no longer accepts our NTS keys; asking for new.");
             self.nts.renew(host, now);
+        }
+        while let Some(host) = self.ntp.take_working() {
+            self.nts.working(host);
         }
         let due = self.nts.poll(&mut self.stack, now);
         while let Some((host, name)) = self.nts.take_lookup() {
@@ -732,10 +760,11 @@ impl Service {
         Ok(())
     }
 
-    /// Makes the adjustment NTP decided on, if any.
-    fn adjust_clock(&mut self) {
-        let Some(a) = self.ntp.take_adjustment() else { return };
-        let Some(clock) = &self.clock else { return };
+    /// Makes the adjustment NTP decided on, if any. Answers whether there was one: NTP then has to
+    /// be polled again, with the clock as it is now.
+    fn adjust_clock(&mut self) -> bool {
+        let Some(a) = self.ntp.take_adjustment() else { return false };
+        let Some(clock) = &self.clock else { return true };
         let how = if a.step { "stepped" } else { "slewed" };
         match sys::clock_adjust(clock.raw(), a.offset_ns, a.step) {
             // The sign is written separately: half a second back is -0 whole seconds, and
@@ -753,6 +782,7 @@ impl Service {
             // A certificate that looked expired, or not valid yet, may be good after all.
             self.nts.retry(Self::now());
         }
+        true
     }
 
     /// Wakes the apps whose rings asked for it.

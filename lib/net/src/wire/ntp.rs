@@ -21,6 +21,8 @@ use alloc::vec::Vec;
 pub const PORT: u16 = 123;
 /// A packet's length without extensions.
 pub const LEN: usize = 48;
+/// A time that has passed (1 December 2026, in nanoseconds since 1970): no clock should say less.
+const PAST: i128 = 1_796_083_200_000_000_000;
 /// Seconds from 1900 to 1970.
 const UNIX_OFFSET: i128 = 2_208_988_800;
 
@@ -84,8 +86,11 @@ pub fn from_unix_ns(ns: i128) -> u64 {
 }
 
 /// An NTP timestamp as nanoseconds since 1970, in whichever 136-year era puts it nearest
-/// `near` (also nanoseconds since 1970): so a clock decades wrong still reads it right.
+/// `near` (also nanoseconds since 1970): so a clock decades wrong still reads it right. A clock
+/// that is before this was written is no guide at all (many start at 1970, from which 2040 is
+/// farther than 1904).
 pub fn to_unix_ns(ts: u64, near: i128) -> i128 {
+    let near = near.max(PAST);
     let secs = i128::from(ts >> 32);
     let frac = i128::from(((ts & 0xffff_ffff) * 1_000_000_000) >> 32);
     let era_len = 1i128 << 32;

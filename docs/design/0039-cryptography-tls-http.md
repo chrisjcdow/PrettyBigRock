@@ -202,19 +202,33 @@ who might lie. The list is short because an operator must be willing: TimeNL's t
 forbid building its servers into a widely distributed product. A list of our own, or an
 arrangement with an operator, is wanted before 2.0 has many users (open questions).
 
-**What moves the clock.**
+**What moves the clock.** (Rewritten 25 December 2026, after the review showed that the first
+rules let one dishonest operator walk the clock away; see Changes.)
 
-1. A step (128 ms or more) needs **three votes** agreeing within 100 ms. A plain server has one
-   vote and a proved one two. So two proved servers are enough, as are one and a plain one that
-   agrees with it, but one server alone never is: a proved server is honest about who it is, not
-   necessarily right.
-2. **Once any proved answer has arrived, a step needs one**: from then until the service
-   restarts, plain servers alone can never step the clock, however many agree. Someone who blocks
-   NTS later gains nothing by it.
-3. Until every NTS server has had its first try (at most 10 seconds each), plain servers can't
-   step the clock either.
-4. Small corrections follow the proved servers' middle offset while there are any, and otherwise
-   the plain ones', as before.
+1. **A group is followed, not a server**: the servers whose answers agree to within 100 ms. A
+   plain server has one vote and a proved one two, and an address has one voice however many
+   lists it is on. The clock follows the largest group only if it has **more than half of all
+   the votes, or two proved servers**. Otherwise it is left alone. So a liar has to agree with
+   somebody honest, which is then as far as it can lead the clock; and someone who forges every
+   plain server still can't outvote two that prove what they say.
+2. **A step** (128 ms or more) also needs **three votes**: two proved servers, or one and a plain
+   one that agrees with it, but never one server alone. A proved server is honest about who it
+   is, not necessarily right.
+3. **Once any proved answer has arrived**, until the service restarts, plain servers alone can
+   never step the clock, and can slew it by at most **half a second in all**, and that only while
+   no proved server answers. Someone who blocks NTS later gains hardly anything; if it stays
+   blocked, the clock runs on by itself (a second or so a day, at worst a few).
+4. Until every NTS server has had its first try (at most 20 seconds, from when there is a DNS
+   server to find them with), plain servers can't step the clock.
+5. **Nobody holds up the others**: servers' first answers are waited for at most 12 seconds, and
+   plain ones not at all once two proved ones have spoken.
+6. **Nothing asked before the clock was moved counts after it**, and no answer from before this
+   system was built counts at all.
+
+**What one dishonest operator can still do**: with the other one unreachable and no plain server
+answering either, there is nobody to contradict it, and it can slew the clock, about ten
+seconds a day. With the two disagreeing and nobody else to ask, the clock is left alone. It could
+also be in `pool.ntp.org` under another address, and so agree with itself.
 
 **A clock too wrong to check a certificate** (a flat battery, years out). NTS then fails, because
 the certificate seems not yet valid or long expired, and rule 2 isn't in force yet: three plain
@@ -297,6 +311,15 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     come within one 30 s wait. `fetch` reads URLs with `lib/http` alone: its own reader sent
     `#fragments`, which may hold secrets. Only 200 and 203 are saved: 206 is part of a page, and
     204 nothing.
+  - **The clock** (section 7, whose rules are rewritten). The middle of two proved servers was
+    whichever was *later*, and nobody had to agree with it for small corrections: one dishonest
+    operator could move the clock ten seconds a day, or hold a wrong one where it was. Also: an
+    address on two lists had three votes and could step the clock alone; blocking NTS handed small
+    corrections to whoever forged the plain servers; an answer to a question asked before a step
+    was read as half a step more; and one server saying "ask less often" held up all the others
+    for an hour and three quarters. A forged "I don't know your keys" no longer beats the real
+    answer, keys that never work are asked for less and less often, and 2040 isn't read as 1904
+    by a clock that starts at 1970. The attacks are `lib/net/src/ntp_hostile_tests.rs`.
   - **Decided along the way**: the constraints policies put on paths (`policyConstraints`,
     `inhibitAnyPolicy`) are ignored even when critical, as browsers do; "any purpose" counts as
     "for servers", as RFC 5280 allows; there is no list of public suffixes, so `*.co.uk` would
