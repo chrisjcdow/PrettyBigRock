@@ -78,7 +78,7 @@ fn drain(s: &mut Stack, card: CardId, now: Time, held: &mut Vec<SharedBuffers>) 
                 while let Some(id) = s.tcp_accept(l) {
                     let b = SharedBuffers::new(4096, 4096);
                     b.0.borrow_mut().write(b"hello from the fuzzer's server");
-                    let _ = s.tcp_attach(id, b.boxed(), now);
+                    let _ = s.tcp_attach(0, id, b.boxed(), now);
                     if held.len() < 64 {
                         held.push(b);
                     }
