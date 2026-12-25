@@ -31,6 +31,8 @@ pub mod kind {
     pub const ECHO_REPLY: u8 = 129;
     /// An MLD query, from a router.
     pub const MLD_QUERY: u8 = 130;
+    /// An MLDv1 report: one group this machine listens to.
+    pub const MLD1_REPORT: u8 = 131;
     /// Router solicitation: "routers, announce yourselves".
     pub const ROUTER_SOLICITATION: u8 = 133;
     /// Router advertisement.
@@ -145,7 +147,10 @@ pub enum Message<'a> {
         override_: bool,
     },
     /// An MLD query: report the groups we're in.
-    MldQuery,
+    MldQuery {
+        /// From a router that knows only the first version of MLD (RFC 2710).
+        version1: bool,
+    },
 }
 
 /// Reads an ICMPv6 message that arrived from `src` to `dst` with `hop_limit`.
@@ -194,7 +199,8 @@ pub fn parse<'a>(
             if hop_limit != 1 || !is_link_local(src) || body.len() < 20 {
                 return Err(Discard::Forbidden);
             }
-            Ok(Message::MldQuery)
+            // Section 8.1: a query of exactly 24 bytes is the first version's.
+            Ok(Message::MldQuery { version1: p.len() == 24 })
         }
         kind::ROUTER_SOLICITATION
         | kind::ROUTER_ADVERTISEMENT
@@ -492,6 +498,18 @@ pub fn write_mld_report(out: &mut Vec<u8>, src: Ipv6Addr, groups: &[Ipv6Addr]) {
     }
     finish(out, start, src, MLD_ROUTERS);
 }
+
+/// Appends an MLDv1 report that we listen to `group` (RFC 2710, section 3), which is sent to the
+/// group itself. Always [`MLD1_REPORT_LEN`] bytes.
+pub fn write_mld1_report(out: &mut Vec<u8>, src: Ipv6Addr, group: Ipv6Addr) {
+    let start = out.len();
+    out.extend_from_slice(&[kind::MLD1_REPORT, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&group.octets());
+    finish(out, start, src, group);
+}
+
+/// The length of an MLDv1 report.
+pub const MLD1_REPORT_LEN: usize = 24;
 
 /// The length [`write_mld_report`] makes.
 pub fn mld_report_len(groups: usize) -> usize {

@@ -17,7 +17,7 @@ use super::ip::{Route, write_nd_header};
 use super::{AddressState, CardId, Error, Event, Limit, Stack, ip};
 use crate::time::{Duration, Time};
 use crate::wire::{ethernet, icmp, icmpv6, ipv4, ipv6, protocol};
-use crate::{Discard, IpAddr, Ipv4Addr, Ipv6Addr, Mac, be16};
+use crate::{Discard, IpAddr, Ipv4Addr, Ipv6Addr, Mac, be16, be32};
 use alloc::collections::BTreeMap;
 
 /// A ping we sent, as named to the service.
@@ -40,11 +40,20 @@ pub(super) struct Bucket {
 impl Bucket {
     pub(super) fn take(&mut self, now: Time, rate: u64, burst: u64) -> bool {
         let full = burst * 1000;
+        // `rate` tokens a second is one thousandth of a token each `step` nanoseconds. Only whole
+        // steps count, and the clock moves on by just those: what is left of one counts next
+        // time, or calls close together would never earn anything.
+        let step = 1_000_000 / rate.max(1);
+        let steps = (now - self.last).0 / step;
         let have = match self.milli {
             None => full,
-            Some(m) => (m + (now - self.last).as_ms() * rate).min(full),
+            Some(m) => m.saturating_add(steps).min(full),
         };
-        self.last = now;
+        self.last = if self.milli.is_none() || have == full {
+            now
+        } else {
+            self.last + Duration(steps * step)
+        };
         if have >= 1000 {
             self.milli = Some(have - 1000);
             true
@@ -61,6 +70,15 @@ struct Ping {
     seq: u16,
     sent: Time,
     deadline: Time,
+}
+
+/// The packet an ICMP error quotes, as far as it says: ours, or so the error claims.
+struct Sent<'a> {
+    protocol: u8,
+    from: IpAddr,
+    to: IpAddr,
+    /// The first bytes after its IP header.
+    start: &'a [u8],
 }
 
 /// ICMP's state in the stack.
@@ -121,7 +139,13 @@ impl Stack {
                 Ok(())
             }
             icmp::Message::Error { kind, code, mtu, quoted } => {
-                if !self.is_ours(card, quoted.src.into()) {
+                let q = Sent {
+                    protocol: quoted.protocol,
+                    from: quoted.src.into(),
+                    to: quoted.dst.into(),
+                    start: quoted.transport,
+                };
+                if !self.sent_that(card, &q) {
                     return Err(Discard::NotForUs);
                 }
                 if (kind, code)
@@ -132,11 +156,8 @@ impl Stack {
                     }
                     return Ok(());
                 }
-                // Every other error says the datagram didn't get there.
-                if quoted.protocol == protocol::UDP {
-                    let port = be16(quoted.transport, 0);
-                    self.udp_error(port, quoted.dst.into(), Error::Unreachable);
-                }
+                // Every other error says the packet didn't get there.
+                self.didnt_get_there(&q, now);
                 Ok(())
             }
         }
@@ -163,6 +184,11 @@ impl Stack {
                 .first()
                 .is_some_and(|t| !matches!(*t, icmp::kind::ECHO_REQUEST | icmp::kind::ECHO_REPLY));
         if about_error || p.fragment_offset != 0 || to.is_unspecified() {
+            return;
+        }
+        // Nor about a packet sent to a group: one with a forged sender would have every machine
+        // on the network answer the victim.
+        if !self.is_ours(card, p.dst.into()) {
             return;
         }
         if !self.icmp.errors.take(now, 10, 10) {
@@ -197,7 +223,8 @@ impl Stack {
         let (src, dst) = (pkt.src, pkt.dst);
         match icmpv6::parse(pkt.payload, src, dst, pkt.hop_limit)? {
             icmpv6::Message::Echo { reply: false, ident, seq, data } => {
-                if group || src.is_unspecified() {
+                // (Nor for an address still being checked, RFC 4862, section 5.4.)
+                if group || src.is_unspecified() || !self.is_ours(card, dst.into()) {
                     return Ok(());
                 }
                 if !self.icmp.echoes.take(now, 100, 100) {
@@ -229,20 +256,27 @@ impl Stack {
                 }
                 let mut a = [0; 16];
                 a.copy_from_slice(&quoted[8..24]);
-                if !self.is_ours(card, Ipv6Addr::from(a).into()) {
-                    return Err(Discard::NotForUs);
-                }
+                let from = Ipv6Addr::from(a);
                 a.copy_from_slice(&quoted[24..40]);
                 let about = Ipv6Addr::from(a);
+                // We send no extension headers but a fragment header, whose first piece holds the
+                // start of what was sent.
+                let (protocol, start) = match quoted[6] {
+                    protocol::FRAGMENT => match quoted.get(ipv6::HEADER..ipv6::HEADER + 8) {
+                        Some(f) if be16(f, 2) & 0xfff8 == 0 => (f[0], ipv6::HEADER + 8),
+                        _ => return Err(Discard::NotForUs),
+                    },
+                    p => (p, ipv6::HEADER),
+                };
+                let start = quoted.get(start..).unwrap_or(&[]);
+                let q = Sent { protocol, from: from.into(), to: about.into(), start };
+                if !self.sent_that(card, &q) {
+                    return Err(Discard::NotForUs);
+                }
                 if kind == icmpv6::kind::PACKET_TOO_BIG {
                     self.learn_path_mtu(about.into(), value as usize, now);
-                    return Ok(());
-                }
-                // The ports, when the quoted packet is UDP with no extension headers (all we
-                // send).
-                if quoted[6] == protocol::UDP && quoted.len() >= ipv6::HEADER + 4 {
-                    let port = be16(quoted, ipv6::HEADER);
-                    self.udp_error(port, about.into(), Error::Unreachable);
+                } else {
+                    self.didnt_get_there(&q, now);
                 }
                 Ok(())
             }
@@ -252,9 +286,9 @@ impl Stack {
             icmpv6::Message::NeighbourAdvertisement {
                 target,
                 target_mac,
+                router,
                 solicited,
                 override_,
-                ..
             } => {
                 let c = self.card(card);
                 if self.is_tentative(card, target) {
@@ -278,14 +312,21 @@ impl Stack {
                         self.send_frame_to(card, to, f);
                     }
                 }
+                // A neighbour we know that says it isn't a router any more isn't one (RFC 4861,
+                // section 7.2.5).
+                let c = self.card_mut(card);
+                let known = c.neighbours.mac(target.into());
+                if !router && known.is_some() && target_mac.is_none_or(|m| known == Some(m)) {
+                    c.routers_v6.retain(|(r, _)| *r != target);
+                }
                 Ok(())
             }
             icmpv6::Message::RouterAdvertisement(ra) => {
                 self.slaac_advertisement(card, src, &ra, now);
                 Ok(())
             }
-            icmpv6::Message::MldQuery => {
-                self.mld_query(card, now);
+            icmpv6::Message::MldQuery { version1 } => {
+                self.mld_query(card, version1, now);
                 Ok(())
             }
             // Hosts don't answer router solicitations.
@@ -356,13 +397,23 @@ impl Stack {
         if packet[6] == protocol::ICMPV6 && packet.get(ipv6::HEADER).is_some_and(|t| *t < 128) {
             return;
         }
+        let mut d = [0; 16];
+        d.copy_from_slice(&packet[24..40]);
+        let about = Ipv6Addr::from(d);
+        // Nor about a packet to a group, which could have every machine on the network answer a
+        // forged sender, or one that isn't for us. The one exception is an option that asks to be
+        // answered (code 2), to a group we are in.
+        let option = kind == icmpv6::kind::PARAMETER_PROBLEM && code == ipv6::problem::OPTION;
+        let joined = about == ip::ALL_NODES
+            || self.card(card).ipv6.iter().any(|a| icmpv6::solicited_node(a.addr) == about);
+        if !(self.is_ours(card, about.into()) || option && joined) {
+            return;
+        }
         if !self.icmp.errors.take(now, 10, 10) {
             self.limit(Limit::IcmpRate);
             return;
         }
-        let mut d = [0; 16];
-        d.copy_from_slice(&packet[24..40]);
-        let Ok(route) = self.route_back(card, to.into(), Ipv6Addr::from(d).into()) else { return };
+        let Ok(route) = self.route_back(card, to.into(), about.into()) else { return };
         let IpAddr::V6(from) = route.src else { return };
         let len = icmpv6::error_len(packet);
         let _ = self.send_ip(
@@ -395,18 +446,67 @@ impl Stack {
         if self.is_ours(card, local) {
             r.src = local;
         }
+        r.answering = true;
         Ok(r)
+    }
+
+    // ---- errors about what we sent
+
+    /// Whether a packet quoted in an ICMP error is one we may have sent: from our address, and
+    /// belonging to a socket, connection or ping we have. For TCP its sequence number must be
+    /// among those on their way, which a stranger can only guess (RFC 5927, section 4).
+    fn sent_that(&self, card: CardId, q: &Sent<'_>) -> bool {
+        if !self.is_ours(card, q.from) || q.start.len() < 8 {
+            return false;
+        }
+        let (a, b) = (be16(q.start, 0), be16(q.start, 2));
+        match q.protocol {
+            protocol::UDP => self.udp_has_port(a),
+            protocol::TCP => self.tcp_sent((q.from, a, q.to, b), be32(q.start, 4)).is_some(),
+            // A ping: type, code and checksum, then its identifier.
+            protocol::ICMP | protocol::ICMPV6 => {
+                self.icmp.pings.get(&be16(q.start, 4)).is_some_and(|p| p.dst == q.to)
+            }
+            _ => false,
+        }
+    }
+
+    /// Tells whoever sent `q` (checked by [`Stack::sent_that`]) that it didn't arrive.
+    fn didnt_get_there(&mut self, q: &Sent<'_>, now: Time) {
+        match q.protocol {
+            protocol::UDP => self.udp_error(be16(q.start, 0), q.to, Error::Unreachable),
+            protocol::TCP => {
+                let key = (q.from, be16(q.start, 0), q.to, be16(q.start, 2));
+                if let Some(id) = self.tcp_sent(key, be32(q.start, 4)) {
+                    self.tcp_unreachable(id, now);
+                }
+            }
+            // A ping waits for its time to run out: another router may find a way.
+            _ => {}
+        }
     }
 
     // ---- our own pings
 
     /// Sends a ping to `dst`; [`Event::Ping`] says how it went, within `timeout`.
     pub fn ping(&mut self, dst: IpAddr, timeout: Duration, now: Time) -> Result<PingId, Error> {
+        self.ping_on(None, dst, timeout, now)
+    }
+
+    /// The same, from card `only` if given: for a link-local address, which means something
+    /// on one card only.
+    pub fn ping_on(
+        &mut self,
+        only: Option<CardId>,
+        dst: IpAddr,
+        timeout: Duration,
+        now: Time,
+    ) -> Result<PingId, Error> {
         if self.icmp.pings.len() >= MAX_PINGS {
             self.limit(Limit::Pings);
             return Err(Error::TooMany);
         }
-        let route = self.route(dst, None)?;
+        let route = self.route(dst, only)?;
         let ident = loop {
             let i = self.rng.u16();
             if !self.icmp.pings.contains_key(&i) {

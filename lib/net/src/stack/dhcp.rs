@@ -40,6 +40,12 @@ const AFTER_DECLINE: Duration = Duration::secs(10);
 const REQUEST_TRIES: u32 = 4;
 /// The shortest lease believed: a server saying less would make us renew in a frenzy.
 const MIN_LEASE: u32 = 60;
+/// The soonest renewal believed, for the same reason: as for the shortest lease.
+const MIN_RENEWAL: u32 = MIN_LEASE / 2;
+/// After this many addresses in a row were found taken, wait [`RATE_LIMIT`] between tries (RFC
+/// 5227, section 2.1.1): a neighbour may be claiming every one, and each costs the server's stock.
+const MAX_CONFLICTS: u32 = 10;
+const RATE_LIMIT: Duration = Duration::secs(60);
 
 /// What the client knows from its lease.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,8 +88,8 @@ enum Phase {
     Rebinding { sent: Time },
     /// After a reconnection: asking to keep `lease`'s address.
     Rebooting { sent: Time },
-    /// Waiting after declining an address.
-    Declined,
+    /// Waiting before starting again: after declining an address, or being refused one again.
+    Waiting,
 }
 
 /// One card's DHCP client.
@@ -97,11 +103,23 @@ pub(super) struct Client {
     lease: Option<Lease>,
     /// When we last defended our address against another machine claiming it.
     defended: Option<Time>,
+    /// Refusals, and addresses found taken, since the last address we got.
+    refusals: u32,
+    conflicts: u32,
 }
 
 impl Default for Client {
     fn default() -> Client {
-        Client { phase: Phase::Idle, xid: 0, deadline: None, tries: 0, lease: None, defended: None }
+        Client {
+            phase: Phase::Idle,
+            xid: 0,
+            deadline: None,
+            tries: 0,
+            lease: None,
+            defended: None,
+            refusals: 0,
+            conflicts: 0,
+        }
     }
 }
 
@@ -111,6 +129,11 @@ const DEFEND_INTERVAL: Duration = Duration::secs(10);
 impl Client {
     pub fn next_deadline(&self) -> Option<Time> {
         self.deadline
+    }
+
+    /// Whether answers may come for an address that isn't the card's yet.
+    pub fn asking(&self) -> bool {
+        matches!(self.phase, Phase::Selecting | Phase::Requesting { .. } | Phase::Rebooting { .. })
     }
 
     pub fn lease(&self) -> Option<&Lease> {
@@ -130,15 +153,19 @@ impl Stack {
     /// The card's link came up: start (or resume) asking for an address.
     pub(super) fn dhcp_start(&mut self, card: CardId, now: Time) {
         let xid = self.rng.u32();
+        let lease = self.card(card).dhcp.lease.as_ref();
+        let rebooting = lease.is_some_and(|l| l.ends.is_none_or(|e| e > now));
+        if !rebooting && lease.is_some() {
+            // It ended while the link was down.
+            self.dhcp_lose(card, now);
+        }
         let c = &mut self.card_mut(card).dhcp;
         c.xid = xid;
         c.tries = 0;
-        let rebooting = c.lease.as_ref().is_some_and(|l| l.ends.is_none_or(|e| e > now));
         if rebooting {
             c.phase = Phase::Rebooting { sent: now };
             self.dhcp_send(card, dhcp::kind::REQUEST, now);
         } else {
-            c.lease = None;
             c.phase = Phase::Selecting;
             self.dhcp_send(card, dhcp::kind::DISCOVER, now);
         }
@@ -179,7 +206,7 @@ impl Stack {
             Phase::Rebinding { .. } | Phase::Bound { .. } => {
                 (lease_addr.unwrap_or(Ipv4Addr::UNSPECIFIED), None, None, None)
             }
-            Phase::Idle | Phase::Declined => return,
+            Phase::Idle | Phase::Waiting => return,
         };
         let msg = dhcp::Request { kind, xid: c.xid, mac, ciaddr, requested, server };
         let mut body = self.buffer();
@@ -300,14 +327,37 @@ impl Stack {
                 dhcp::kind::NAK,
             ) => {
                 // Only the server asked may refuse (or any, when rebinding or rebooting).
+                let asked = match &c.phase {
+                    Phase::Requesting { offer, .. } => offer.server,
+                    Phase::Renewing { .. } => c.lease.as_ref().map(|l| l.server),
+                    _ => None,
+                };
+                if asked.is_some() && r.server.is_some_and(|s| Some(s) != asked) {
+                    return Err(Discard::NotForUs);
+                }
                 self.dhcp_lose(card, now);
-                let c = &mut self.card_mut(card).dhcp;
-                c.lease = None;
-                self.dhcp_start(card, now);
+                let refusals = self.card(card).dhcp.refusals;
+                self.card_mut(card).dhcp.refusals = refusals + 1;
+                if refusals == 0 {
+                    // The usual reason is that the machine has moved to another network: ask for
+                    // an address there at once.
+                    self.dhcp_start(card, now);
+                } else {
+                    // A server that refuses what it offers would have us ask without end.
+                    let wait = self.dhcp_backoff(refusals - 1);
+                    self.dhcp_wait(card, now + wait);
+                }
                 Ok(())
             }
             _ => Err(Discard::Unsupported),
         }
+    }
+
+    /// Starts again at `at`.
+    fn dhcp_wait(&mut self, card: CardId, at: Time) {
+        let c = &mut self.card_mut(card).dhcp;
+        c.phase = Phase::Waiting;
+        c.deadline = Some(at);
     }
 
     /// Takes the lease in `r`, which began when the request was `sent`.
@@ -325,8 +375,10 @@ impl Stack {
         } else {
             let lease = lease_s.max(MIN_LEASE);
             // T1 and T2 as the server said, if sensible, else half and seven eighths.
-            let t2 = r.rebinding.filter(|t| *t < lease).unwrap_or(lease / 8 * 7);
-            let t1 = r.renewal.filter(|t| *t < t2).unwrap_or(lease / 2);
+            let t2 =
+                r.rebinding.filter(|t| *t < lease && *t > MIN_RENEWAL).unwrap_or(lease / 8 * 7);
+            let t1 = r.renewal.filter(|t| *t < t2 && *t >= MIN_RENEWAL);
+            let t1 = t1.unwrap_or(if lease / 2 < t2 { lease / 2 } else { t2 / 2 });
             let at = |s: u32| Some(sent + Duration::secs(u64::from(s)));
             (at(t1), at(t2), at(lease))
         };
@@ -335,8 +387,11 @@ impl Stack {
             self.card(card).dhcp.lease.as_ref().map_or(Ipv4Addr::UNSPECIFIED, |l| l.server)
         });
         let config = Ipv4Config { addr: r.yiaddr, prefix_len, router: None };
-        // A router not on our network can't be reached directly: it is ignored.
-        let router = r.router.filter(|g| config.on_link(*g) && *g != r.yiaddr);
+        // A router not on our network can't be reached directly: it is ignored. But with a mask of
+        // 32 bits, as some clouds give, nothing is on our network, and the router is on the link
+        // all the same.
+        let direct = |g: &Ipv4Addr| config.on_link(*g) || prefix_len == 32 && dhcp::is_unicast(*g);
+        let router = r.router.filter(|g| direct(g) && *g != r.yiaddr);
         let lease = Lease {
             addr: r.yiaddr,
             prefix_len,
@@ -358,6 +413,8 @@ impl Stack {
         self.set_ipv4(card, Some(Ipv4Config { router, ..config }));
         let c = &mut self.card_mut(card).dhcp;
         c.lease = Some(lease);
+        c.refusals = 0;
+        c.conflicts = 0;
         c.phase = Phase::Bound { announcements };
         c.tries = 0;
         c.deadline = if announcements > 0 { Some(now) } else { t1 };
@@ -369,7 +426,6 @@ impl Stack {
         }
     }
 
-    /// The address is gone (expired, refused, or replaced).
     /// The lease's address is gone (expired, refused, or replaced). Only DHCP's own address is
     /// taken away; then link-local addressing gets its ten seconds again.
     fn dhcp_lose(&mut self, card: CardId, now: Time) {
@@ -379,7 +435,11 @@ impl Stack {
             self.events.push_back(Event::AddressesChanged(card));
         }
         self.card_mut(card).dhcp.lease = None;
-        self.linklocal_restart(card, now);
+        // (Not without a lease to lose: link-local addressing is at work already, and a server that
+        // goes on refusing would keep putting it off.)
+        if leased.is_some() {
+            self.linklocal_restart(card, now);
+        }
     }
 
     /// Looks at an ARP message for conflicts with an address being probed (RFC 5227,
@@ -396,8 +456,9 @@ impl Stack {
         if conflict {
             self.dhcp_send(card, dhcp::kind::DECLINE, now);
             let c = &mut self.card_mut(card).dhcp;
-            c.phase = Phase::Declined;
-            c.deadline = Some(now + AFTER_DECLINE);
+            c.conflicts += 1;
+            let wait = if c.conflicts >= MAX_CONFLICTS { RATE_LIMIT } else { AFTER_DECLINE };
+            self.dhcp_wait(card, now + wait);
         }
     }
 
@@ -442,7 +503,6 @@ impl Stack {
             Phase::Rebooting { .. } => {
                 if c.tries >= REQUEST_TRIES {
                     // No server answers about our old address: start afresh.
-                    self.card_mut(card).dhcp.lease = None;
                     self.dhcp_lose(card, now);
                     self.dhcp_start(card, now);
                 } else {
@@ -505,7 +565,7 @@ impl Stack {
                     self.card_mut(card).dhcp.deadline = l.t1;
                 }
             }
-            Phase::Declined => self.dhcp_start(card, now),
+            Phase::Waiting => self.dhcp_start(card, now),
         }
     }
 

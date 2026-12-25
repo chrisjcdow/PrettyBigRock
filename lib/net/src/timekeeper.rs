@@ -200,7 +200,7 @@ impl Timekeeper {
             }
         }
         // (In order, so that being told of them in another order isn't a change.)
-        let mut dns = stack.dns_servers();
+        let mut dns: Vec<IpAddr> = stack.dns_servers().into_iter().map(|s| s.0).collect();
         dns.sort_unstable();
         addresses.sort_unstable();
         let network = (dns, addresses);

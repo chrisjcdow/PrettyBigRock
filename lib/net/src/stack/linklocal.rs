@@ -91,6 +91,21 @@ impl Stack {
         ll.deadline = None;
     }
 
+    /// The link went down: the address goes with it, to be checked again when the link is back
+    /// (RFC 3927, section 2.2), as someone else may have it by then.
+    pub(super) fn linklocal_down(&mut self, card: CardId) {
+        if self.ipv4(card).is_some_and(|i| self.linklocal_holds(card, i.addr)) {
+            self.set_ipv4(card, None);
+        }
+        self.linklocal_stop(card);
+    }
+
+    /// Whether `addr` is an address chosen here. (DHCP may hand out one of this range too.)
+    pub(super) fn linklocal_holds(&self, card: CardId, addr: Ipv4Addr) -> bool {
+        let ll = &self.card(card).linklocal;
+        matches!(ll.phase, Phase::Bound { .. }) && ll.candidate == addr
+    }
+
     /// DHCP lost its address: wait ten seconds again, then take one of our own.
     pub(super) fn linklocal_restart(&mut self, card: CardId, now: Time) {
         let ll = &mut self.card_mut(card).linklocal;
@@ -206,7 +221,8 @@ impl Stack {
             ll.defended = None;
             ll.conflicts += 1;
             ll.phase = Phase::Waiting;
-            ll.deadline = Some(now);
+            let wait = if ll.conflicts >= MAX_CONFLICTS { RATE_LIMIT } else { Duration::ZERO };
+            ll.deadline = Some(now + wait);
         } else {
             self.card_mut(card).linklocal.defended = Some(now);
             self.arp_probe(card, addr, addr);

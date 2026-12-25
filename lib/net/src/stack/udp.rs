@@ -42,6 +42,9 @@ pub const MAX_SOCKETS: usize = 16384;
 pub const MAX_QUEUE: usize = 64;
 /// The most bytes waiting in one socket.
 pub const MAX_QUEUE_BYTES: usize = 256 * 1024;
+/// The most bytes waiting in all the sockets of one owner. A socket's own limit isn't enough:
+/// an app may have hundreds, and the memory is the network service's.
+pub const MAX_UNREAD_EACH: usize = 4 * 1024 * 1024;
 /// The largest datagram (65,535 less the IPv4 and UDP headers).
 pub const MAX_DATAGRAM: usize = 65507;
 /// Where ports the stack chooses come from.
@@ -49,6 +52,7 @@ const DYNAMIC: core::ops::RangeInclusive<u16> = 49152..=65535;
 
 struct Socket {
     port: u16,
+    owner: u64,
     queue: VecDeque<Datagram>,
     bytes: usize,
     /// Whether [`Event::UdpReadable`] was sent and the queue not emptied since.
@@ -59,12 +63,32 @@ struct Socket {
 pub(super) struct Udp {
     sockets: BTreeMap<UdpId, Socket>,
     ports: BTreeMap<u16, UdpId>,
+    /// The bytes waiting, by owner.
+    unread: BTreeMap<u64, usize>,
     next: u32,
 }
 
+impl Udp {
+    /// `bytes` of `owner`'s were read, or thrown away.
+    fn freed(&mut self, owner: u64, bytes: usize) {
+        if let Some(n) = self.unread.get_mut(&owner) {
+            *n -= bytes;
+            if *n == 0 {
+                self.unread.remove(&owner);
+            }
+        }
+    }
+}
+
 impl Stack {
-    /// Opens a UDP socket on `port` (0: one the stack chooses).
+    /// Opens a UDP socket of the service's own on `port` (0: one the stack chooses).
     pub fn udp_open(&mut self, port: u16) -> Result<UdpId, Error> {
+        self.udp_open_for(0, port)
+    }
+
+    /// The same for `owner`, any number that tells one app from another: what waits unread in
+    /// all of an owner's sockets has a limit ([`MAX_UNREAD_EACH`]).
+    pub fn udp_open_for(&mut self, owner: u64, port: u16) -> Result<UdpId, Error> {
         if self.udp.sockets.len() >= MAX_SOCKETS {
             self.limit(Limit::Sockets);
             return Err(Error::TooMany);
@@ -90,7 +114,9 @@ impl Stack {
         self.udp.next = self.udp.next.wrapping_add(1);
         let id = UdpId(self.udp.next);
         self.udp.ports.insert(port, id);
-        self.udp.sockets.insert(id, Socket { port, queue: VecDeque::new(), bytes: 0, told: false });
+        self.udp
+            .sockets
+            .insert(id, Socket { port, owner, queue: VecDeque::new(), bytes: 0, told: false });
         Ok(id)
     }
 
@@ -98,6 +124,7 @@ impl Stack {
     pub fn udp_close(&mut self, id: UdpId) {
         if let Some(s) = self.udp.sockets.remove(&id) {
             self.udp.ports.remove(&s.port);
+            self.udp.freed(s.owner, s.bytes);
         }
     }
 
@@ -145,6 +172,8 @@ impl Stack {
         if s.queue.is_empty() {
             s.told = false;
         }
+        let owner = s.owner;
+        self.udp.freed(owner, d.data.len());
         Some(d)
     }
 
@@ -191,11 +220,18 @@ impl Stack {
             return Err(Discard::NotForUs);
         };
         let s = self.udp.sockets.get_mut(&id).expect("ports and sockets agree");
-        if s.queue.len() >= MAX_QUEUE || s.bytes + d.payload.len() > MAX_QUEUE_BYTES {
+        let unread = self.udp.unread.get(&s.owner).copied().unwrap_or(0) + d.payload.len();
+        if s.queue.len() >= MAX_QUEUE
+            || s.bytes + d.payload.len() > MAX_QUEUE_BYTES
+            || unread > MAX_UNREAD_EACH
+        {
             self.limit(Limit::SocketQueue);
             return Err(Discard::Limit);
         }
         s.bytes += d.payload.len();
+        if unread > 0 {
+            self.udp.unread.insert(s.owner, unread);
+        }
         s.queue.push_back(Datagram {
             from: src,
             port: d.src_port,
@@ -208,6 +244,11 @@ impl Stack {
             self.events.push_back(Event::UdpReadable(id));
         }
         Ok(())
+    }
+
+    /// Whether a socket has `port`.
+    pub(super) fn udp_has_port(&self, port: u16) -> bool {
+        self.udp.ports.contains_key(&port)
     }
 
     /// Passes an ICMP error to the socket on `port`.

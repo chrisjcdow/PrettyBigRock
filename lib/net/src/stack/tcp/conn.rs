@@ -1149,6 +1149,18 @@ impl Conn {
         self.close(None, out);
     }
 
+    /// Whether `seq` is a sequence number we have sent and not had acknowledged.
+    pub fn on_its_way(&self, seq: Seq) -> bool {
+        self.snd_una.le(seq) && seq.lt(self.snd_max)
+    }
+
+    /// The network says our segments can't be delivered.
+    pub fn unreachable(&mut self, out: &mut Out) {
+        if self.state == State::SynSent {
+            self.close(Some(Error::Unreachable), out);
+        }
+    }
+
     fn close(&mut self, error: Option<Error>, out: &mut Out) {
         self.state = State::Closed;
         self.rto_at = None;

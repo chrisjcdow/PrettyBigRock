@@ -780,8 +780,13 @@ impl control::Server for ControlCalls<'_> {
             })
             .collect();
         addresses.truncate(64);
-        let dns: Vec<control::Address> =
-            s.stack.dns_servers().into_iter().take(16).map(|a| control_address(a, None)).collect();
+        let dns: Vec<control::Address> = s
+            .stack
+            .dns_servers()
+            .into_iter()
+            .take(16)
+            .map(|(a, card)| control_address(a, card))
+            .collect();
         let _ = reply.ok(&cards, &addresses, &routes, &dns);
     }
 }
@@ -902,7 +907,7 @@ impl network::Server for NetworkCalls<'_> {
             return;
         }
         let s = &mut *self.0;
-        let id = match s.stack.udp_open(port) {
+        let id = match s.stack.udp_open_for(grant, port) {
             Ok(id) => id,
             Err(e) => {
                 let _ = reply.err(network_error(e));
@@ -956,7 +961,7 @@ impl network::Server for NetworkCalls<'_> {
             let _ = reply.err(NetworkError::Gone);
             return;
         };
-        let Some((a, _card)) = from_app(address.v6, address.bytes, address.scope) else {
+        let Some((a, card)) = from_app(address.v6, address.bytes, address.scope) else {
             let _ = reply.err(NetworkError::BadArgument);
             return;
         };
@@ -966,7 +971,7 @@ impl network::Server for NetworkCalls<'_> {
         }
         let s = &mut *self.0;
         let wait = Duration::ms(u64::from(timeout_ms.min(MAX_WAIT_MS)));
-        match s.stack.ping(a, wait, Service::now()) {
+        match s.stack.ping_on(card, a, wait, Service::now()) {
             Ok(id) => {
                 s.pings.insert(id, reply);
             }

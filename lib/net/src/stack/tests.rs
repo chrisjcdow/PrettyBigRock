@@ -492,20 +492,51 @@ fn overlapping_fragments_abandon_the_packet() {
 #[test]
 fn reassembly_is_bounded_in_packets_and_memory() {
     let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
-    // Pieces far into a packet cost what they hold: four at 60 KiB fill the 256 KiB.
+    // Pieces far into a packet cost what they hold: two at 60 KiB fill one sender's 128 KiB, and
+    // four the 256 KiB there are. The oldest make room for the newest.
     let piece = [0u8; 8];
+    let from = |f: Vec<u8>, i: u8| from_sender(f, Ipv4Addr::new(10, 0, 0, i));
     for i in 0..8u16 {
-        s.receive(c, &fragment_v4(100 + i, 60000, true, &piece), T0);
+        s.receive(c, &fragment_v4(100 + i, 60000, true, &piece), T0 + Duration::ms(i.into()));
+    }
+    assert_eq!(s.reassembly.held(), 2 * 60008);
+    for i in 0..8u8 {
+        s.receive(c, &from(fragment_v4(100, 60000, true, &piece), i), T0 + Duration::ms(9));
     }
     assert!(s.reassembly.held() <= reassembly::MAX_BYTES);
     assert_eq!(s.reassembly.held(), 4 * 60008);
     assert!(events(&mut s).contains(&Event::Limit(Limit::Fragments)));
-    // And at most 64 packets, however small.
+    // And at most 16 packets from one sender, and 64 in all, however small.
     let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
     for i in 0..100u16 {
         s.receive(c, &fragment_v4(i, 8, true, &piece), T0);
     }
+    assert_eq!(s.reassembly.packets(), reassembly::MAX_PACKETS_EACH);
+    for i in 0..100u8 {
+        s.receive(c, &from(fragment_v4(1, 8, true, &piece), i), T0);
+    }
     assert_eq!(s.reassembly.packets(), reassembly::MAX_PACKETS);
+}
+
+/// A packet in no end of pieces is given up: each new piece is compared with all the rest.
+#[test]
+fn a_packet_has_only_so_many_pieces() {
+    let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
+    for i in 1..=reassembly::MAX_PIECES {
+        s.receive(c, &fragment_v4(9, i * 16, true, &[0; 8]), T0);
+    }
+    assert_eq!(s.reassembly.packets(), 1);
+    s.receive(c, &fragment_v4(9, 16 * 200, true, &[0; 8]), T0);
+    assert_eq!(s.reassembly.packets(), 0);
+}
+
+/// `f`, an IPv4 frame, as if `src` had sent it (its header's checksum put right).
+fn from_sender(mut f: Vec<u8>, src: Ipv4Addr) -> Vec<u8> {
+    f[14 + 12..14 + 16].copy_from_slice(&src.octets());
+    f[14 + 10..14 + 12].fill(0);
+    let k = Sum::new().add_bytes(&f[14..34]).finish();
+    f[14 + 10..14 + 12].copy_from_slice(&k.to_be_bytes());
+    f
 }
 
 #[test]
@@ -1033,7 +1064,7 @@ fn a_router_advertisement_gives_addresses_routes_dns_and_mtu() {
     let (_, now) = run_until(&mut s, now, now + Duration::secs(3));
     assert!(addresses(&s, c).iter().all(|a| a.1 == AddressState::Preferred));
     assert!(events(&mut s).contains(&Event::AddressesChanged(c)));
-    assert_eq!(s.dns_servers(), [IpAddr::V6(DNS6)]);
+    assert_eq!(s.dns_servers(), [(IpAddr::V6(DNS6), None)]);
     // Others under the prefix are on the link; anything else goes to the router.
     let on = s.route(Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 0x99).into(), None).unwrap();
     assert_eq!(on.next, ip::Next::Neighbour(Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 0x99).into()));
@@ -1450,3 +1481,9 @@ fn temporaries_in_real_time() {
         }
     }
 }
+
+#[path = "ip_review_tests.rs"]
+mod ip_review;
+
+#[path = "link_review_tests.rs"]
+mod link_review;

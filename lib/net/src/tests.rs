@@ -544,7 +544,7 @@ fn mld_reports_and_queries() {
     );
     let all = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
     let q = nd(icmpv6::kind::MLD_QUERY, &[0; 24], LL_B, all);
-    assert_eq!(icmpv6::parse(&q, LL_B, all, 1), Ok(icmpv6::Message::MldQuery));
+    assert_eq!(icmpv6::parse(&q, LL_B, all, 1), Ok(icmpv6::Message::MldQuery { version1: false }));
     assert_eq!(icmpv6::parse(&q, LL_B, all, 2), Err(Discard::Forbidden));
 }
 

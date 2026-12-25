@@ -392,11 +392,11 @@ impl Stack {
 
     /// Turns `e` into a packet from `c`.
     fn tcp_send(&mut self, c: &Conn, e: &Emit, now: Time) {
-        let Ok(route) = self.route(c.remote.0, c.only) else { return };
-        if route.src != c.local.0 {
-            // Our address is gone (a lease ended): nothing can be sent from it.
-            return;
-        }
+        // Always from the address the connection has, though a new one might start from another
+        // (IPv6's temporary addresses are replaced every day, and the old one goes on working for
+        // the connections that have it). If it is gone (a lease ended), nothing can be sent.
+        let Ok(mut route) = self.route_from(c.local.0, c.remote.0, c.only) else { return };
+        route.answering = c.half_open;
         let mut data = self.buffer();
         data.resize(e.len, 0);
         let n = c.buffers.send_read(e.data_at, &mut data);
@@ -437,7 +437,8 @@ impl Stack {
         if !self.tcp.resets.take(now, 100, 100) {
             return;
         }
-        let Ok(route) = self.route(remote.0, only) else { return };
+        let Ok(mut route) = self.route_from(local.0, remote.0, only) else { return };
+        route.answering = true;
         let flags = tcp::flag::RST | if with_ack { tcp::flag::ACK } else { 0 };
         let h = tcp::Header {
             src_port: local.1,
@@ -450,10 +451,14 @@ impl Stack {
         let o = tcp::Options::default();
         let len = tcp::segment_len(&o, 0);
         let ps = pseudo(local.0, remote.0, protocol::TCP, len);
-        let mut r = route;
-        r.src = local.0;
-        let _ =
-            self.send_ip(&r, remote.0, protocol::TCP, len, |f| tcp::write(f, &h, &o, &[], ps), now);
+        let _ = self.send_ip(
+            &route,
+            remote.0,
+            protocol::TCP,
+            len,
+            |f| tcp::write(f, &h, &o, &[], ps),
+            now,
+        );
     }
 
     /// A segment arrived.
@@ -486,21 +491,21 @@ impl Stack {
             return self.tcp_listener(l, card, key, &seg, now);
         }
         // Nobody here: a reset, unless it is one (RFC 9293, section 3.10.7.1).
-        self.tcp_refuse(key, &seg, now);
+        self.tcp_refuse(key, scope(&key, card), &seg, now);
         Err(Discard::NotForUs)
     }
 
     /// Answers a segment for no connection with a reset.
-    fn tcp_refuse(&mut self, key: Key, seg: &tcp::Segment<'_>, now: Time) {
+    fn tcp_refuse(&mut self, key: Key, only: Option<CardId>, seg: &tcp::Segment<'_>, now: Time) {
         if seg.has(tcp::flag::RST) {
             return;
         }
         let (local, remote) = ((key.0, key.1), (key.2, key.3));
         if seg.has(tcp::flag::ACK) {
-            self.tcp_reset_to(local, remote, None, Seq(seg.ack), Seq(0), false, now);
+            self.tcp_reset_to(local, remote, only, Seq(seg.ack), Seq(0), false, now);
         } else {
             let ack = Seq(seg.seq).add(seg.seq_len());
-            self.tcp_reset_to(local, remote, None, Seq(0), ack, true, now);
+            self.tcp_reset_to(local, remote, only, Seq(0), ack, true, now);
         }
     }
 
@@ -516,17 +521,13 @@ impl Stack {
         if seg.has(tcp::flag::RST) {
             return Ok(());
         }
-        // A link-local peer is reached only through the card it came in on.
-        let only = match key.2 {
-            IpAddr::V6(a) if crate::wire::icmpv6::is_link_local(a) => Some(card),
-            _ => None,
-        };
+        let only = scope(&key, card);
         if seg.has(tcp::flag::ACK) && !seg.has(tcp::flag::SYN) {
             // Perhaps the end of a handshake we answered with a cookie.
             if self.tcp_cookie(l, key, only, seg, now).is_some() {
                 return Ok(());
             }
-            self.tcp_refuse(key, seg, now);
+            self.tcp_refuse(key, only, seg, now);
             return Err(Discard::NotForUs);
         }
         if !seg.has(tcp::flag::SYN) {
@@ -537,7 +538,9 @@ impl Stack {
             self.limit(Limit::Sockets);
             return Err(Discard::Limit);
         }
-        let Ok(route) = self.route(key.2, only) else { return Err(Discard::Unsupported) };
+        let Ok(route) = self.route_from(key.0, key.2, only) else {
+            return Err(Discard::Unsupported);
+        };
         let mss = path_mss(route.mtu, key.2);
         if self.tcp.half_open >= MAX_HALF_OPEN {
             self.tcp_syn_cookie(key, only, seg, mss, now);
@@ -612,8 +615,8 @@ impl Stack {
             flags: tcp::flag::SYN | tcp::flag::ACK,
             window: 0,
         };
-        let Ok(mut route) = self.route(key.2, only) else { return };
-        route.src = key.0;
+        let Ok(mut route) = self.route_from(key.0, key.2, only) else { return };
+        route.answering = true;
         let len = tcp::segment_len(&o, 0);
         let ps = pseudo(key.0, key.2, protocol::TCP, len);
         let _ = self.send_ip(
@@ -660,7 +663,7 @@ impl Stack {
             }
             None => (None, false),
         };
-        let route = self.route(key.2, only).ok()?;
+        let route = self.route_from(key.0, key.2, only).ok()?;
         let mss = path_mss(route.mtu, key.2);
         let ts = self.tcp.ts_offset(&key);
         let peer_mss = u32::from(COOKIE_MSS[index as usize]);
@@ -697,12 +700,35 @@ impl Stack {
         }
     }
 
+    /// The connection an ICMP error's quoted segment belongs to, if its sequence number is one of
+    /// those on their way.
+    pub(super) fn tcp_sent(&self, key: Key, seq: u32) -> Option<TcpId> {
+        let id = *self.tcp.by_key.get(&key)?;
+        self.tcp.conns.get(&id)?.on_its_way(Seq(seq)).then_some(id)
+    }
+
+    /// A segment of connection `id` couldn't be delivered. One being opened gives up at once, so
+    /// that the app can try the name's next address (RFC 5461, section 4.1); one that is open
+    /// goes on trying, since the way may come back.
+    pub(super) fn tcp_unreachable(&mut self, id: TcpId, now: Time) {
+        self.tcp_with(id, now, |c, _, out| c.unreachable(out));
+    }
+
     /// A path's MTU became smaller: connections to it send smaller segments.
     pub(super) fn tcp_path_mtu(&mut self, dst: IpAddr, mtu: usize) {
         let mss = path_mss(mtu, dst);
         for c in self.tcp.conns.values_mut().filter(|c| c.remote.0 == dst) {
             c.set_path_mss(mss);
         }
+    }
+}
+
+/// The card an answer to `key`'s other end must leave by, having come in on `card`: that one if
+/// the other end's address is link-local, and means something there only.
+fn scope(key: &Key, card: CardId) -> Option<CardId> {
+    match key.2 {
+        IpAddr::V6(a) if crate::wire::icmpv6::is_link_local(a) => Some(card),
+        _ => None,
     }
 }
 

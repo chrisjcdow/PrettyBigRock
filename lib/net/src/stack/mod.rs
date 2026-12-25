@@ -47,7 +47,12 @@ pub use udp::{Datagram, UdpId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CardId(pub u16);
 
-/// The loopback card, which every stack has: 127.0.0.1 (all of 127.0.0.0/8) and ::1. What is
+/// A DNS server, and the card to ask it on when its address means something on that card only
+/// (an IPv6 link-local address, `fe80::1` say, which many home routers announce).
+pub type DnsServer = (IpAddr, Option<CardId>);
+
+/// The loopback card, which every stack has: 127.0.0.1 (all of 127.0.0.0/8) and ::1, and what
+/// this machine sends to any other address of its own. What is
 /// sent to it comes straight back in, through the same code as everything else, when the
 /// service takes frames with [`Stack::transmit`]. It is never one of the service's cards.
 pub const LOOPBACK: CardId = CardId(u16::MAX);
@@ -141,10 +146,15 @@ pub enum Limit {
     Pings,
     /// Remembered path MTUs.
     PathMtus,
+    /// A card's IPv6 addresses.
+    Addresses,
 }
 
 /// How many [`Limit`]s there are.
-const LIMITS: usize = 8;
+const LIMITS: usize = 9;
+
+/// The most IPv6 routers remembered on a card.
+const MAX_ROUTERS: usize = 8;
 
 /// The most frames waiting to be taken by [`Stack::transmit`]. The service takes them all
 /// after every call, so this is only reached if it stops doing so.
@@ -182,11 +192,12 @@ impl Ipv4Config {
         prefix_v4(self.addr, self.prefix_len) == prefix_v4(a, self.prefix_len)
     }
 
-    /// This network's broadcast address.
-    pub fn broadcast(&self) -> Ipv4Addr {
+    /// Whether `a` is this network's broadcast address, the last one it has. A network of two
+    /// addresses, or of one, has none (RFC 3021): both are machines.
+    pub fn is_broadcast(&self, a: Ipv4Addr) -> bool {
         let host_bits = 32 - u32::from(self.prefix_len.min(32));
         let mask = if host_bits == 32 { u32::MAX } else { (1u32 << host_bits) - 1 };
-        Ipv4Addr::from(u32::from(self.addr) | mask)
+        host_bits > 1 && u32::from(a) == u32::from(self.addr) | mask
     }
 }
 
@@ -242,6 +253,24 @@ struct Card {
     linklocal: linklocal::LinkLocal,
 }
 
+impl Card {
+    /// Whether `a` is reached on this card directly, not through a router: when a router said so
+    /// of its prefix, or it is under an address set by hand. An address we made ourselves under
+    /// an announced prefix says nothing about its neighbours (RFC 5942, section 4): where
+    /// machines are kept apart, each reaches the others only through the router.
+    fn on_link_v6(&self, a: Ipv6Addr) -> bool {
+        let by_hand = |x: &&Ipv6Address| !x.temporary && !self.slaac.made(x.addr);
+        self.slaac.on_link(a)
+            || self.ipv6.iter().filter(by_hand).any(|x| same_prefix_v6(x.addr, a, x.prefix_len))
+    }
+
+    /// The IPv6 router to send through: the first of those that seem to work best.
+    fn router_v6(&self) -> Option<Ipv6Addr> {
+        let routers = self.routers_v6.iter().map(|(r, _)| *r);
+        routers.min_by_key(|r| self.neighbours.router_rank((*r).into()))
+    }
+}
+
 /// The whole stack.
 pub struct Stack {
     cards: Vec<Card>,
@@ -256,8 +285,6 @@ pub struct Stack {
     udp: udp::Udp,
     /// Path MTUs learnt from ICMP, by destination, and until when (RFC 1191, RFC 8201).
     path_mtu: BTreeMap<IpAddr, (usize, Time)>,
-    /// The next IPv4 identification (RFC 6864), started at random.
-    ident_v4: u16,
     /// The secret stable IPv6 addresses are made from (RFC 7217).
     stable_secret: [u8; 32],
     tcp: tcp::Tcp,
@@ -273,7 +300,6 @@ impl Stack {
     /// tests.
     pub fn new(seed: [u8; 32]) -> Stack {
         let mut rng = Rng::new(seed);
-        let ident_v4 = rng.u16();
         let stable_secret = rng.secret();
         let tcp = tcp::Tcp::new(rng.secret());
         Stack {
@@ -288,7 +314,6 @@ impl Stack {
             icmp: icmp::Icmp::default(),
             udp: udp::Udp::default(),
             path_mtu: BTreeMap::new(),
-            ident_v4,
             stable_secret,
             tcp,
             fixed_dns: Vec::new(),
@@ -355,7 +380,7 @@ impl Stack {
                 self.card_mut(card).neighbours.forget();
                 self.dhcp_stop(card);
                 self.slaac_stop(card);
-                self.linklocal_stop(card);
+                self.linklocal_down(card);
                 // Its addresses and servers no longer count, and whoever uses them should know.
                 self.events.push_back(Event::AddressesChanged(card));
             }
@@ -408,10 +433,23 @@ impl Stack {
     /// Adds an IPv6 default router on `card` until `until` (router advertisements do this).
     pub fn add_ipv6_router(&mut self, card: CardId, router: Ipv6Addr, until: Time) {
         if let Some(c) = self.cards.get_mut(usize::from(card.0)) {
-            c.routers_v6.retain(|(r, _)| *r != router);
-            if c.routers_v6.len() < 8 {
-                c.routers_v6.push((router, until));
+            // (In its place, if it is there: the first is the one used, and changing over at each
+            // advertisement would send one connection's packets now this way, now that.)
+            if let Some(known) = c.routers_v6.iter_mut().find(|(r, _)| *r == router) {
+                known.1 = until;
+                return;
             }
+            if c.routers_v6.len() >= MAX_ROUTERS {
+                // The one that seems to work least, or was going to be forgotten first, goes.
+                let rank = |(r, t): &(Ipv6Addr, Time)| {
+                    (core::cmp::Reverse(c.neighbours.router_rank((*r).into())), *t)
+                };
+                let worst = c.routers_v6.iter().enumerate().min_by_key(|(_, r)| rank(r));
+                if let Some((i, _)) = worst {
+                    c.routers_v6.remove(i);
+                }
+            }
+            c.routers_v6.push((router, until));
         }
     }
 
@@ -470,10 +508,7 @@ impl Stack {
                     || linklocal::is_link_local(v4)
                     || (o[0], o[1], o[2]) == (224, 0, 0)
                     || self.cards.iter().any(|c| {
-                        c.up && c
-                            .ipv4
-                            .as_ref()
-                            .is_some_and(|i| i.on_link(v4) || i.broadcast() == v4)
+                        c.up && c.ipv4.as_ref().is_some_and(|i| i.on_link(v4) || i.is_broadcast(v4))
                     })
             }
             IpAddr::V6(v6) => {
@@ -482,10 +517,7 @@ impl Stack {
                 let o = v6.octets();
                 (o[0] == 0xff && o[1] & 0x0f <= 2)
                     || crate::wire::icmpv6::is_link_local(v6)
-                    || self.cards.iter().any(|c| {
-                        c.up && (c.slaac.on_link(v6)
-                            || c.ipv6.iter().any(|x| same_prefix_v6(x.addr, v6, x.prefix_len)))
-                    })
+                    || self.cards.iter().any(|c| c.up && c.on_link_v6(v6))
             }
         }
     }
@@ -552,6 +584,11 @@ impl Stack {
             return;
         }
         let c = self.card(card);
+        // Frames may still be waiting from before the link went down; what they would start (an
+        // address from a router's advertisement, say) has no business on a card that is down.
+        if !c.up {
+            return self.discard(Discard::NotForUs);
+        }
         let f = match ethernet::parse(frame) {
             Ok(f) => f,
             Err(d) => return self.discard(d),
@@ -562,11 +599,17 @@ impl Stack {
         if f.dst != c.mac && !f.dst.is_group() {
             return self.discard(Discard::NotForUs);
         }
+        // Our own frame, sent back to us by cabling in a loop or an access point that repeats what
+        // it hears: taken for a neighbour's, our own check for a duplicate address would say
+        // there is one.
+        if f.src == c.mac && card != LOOPBACK {
+            return self.discard(Discard::Martian);
+        }
         let result = match f.ethertype {
             ethernet::ethertype::ARP => self.receive_arp(card, f.payload, now),
             ethernet::ethertype::IPV4 => self.receive_ipv4(card, f.dst.is_group(), f.payload, now),
             ethernet::ethertype::IPV6 => {
-                self.receive_ipv6(card, f.src, f.dst.is_group(), f.payload, now)
+                self.receive_ipv6(card, f.src, f.dst.is_group(), f.payload, false, now)
             }
             _ => Err(Discard::Unsupported),
         };
@@ -588,7 +631,7 @@ impl Stack {
         self.poll_tcp(now);
         self.path_mtu.retain(|_, (_, until)| *until > now);
         let mut next = None;
-        for c in &self.cards {
+        for c in self.cards.iter().filter(|c| c.up) {
             next = earliest(next, c.neighbours.next_deadline());
             next = earliest(next, c.dhcp.next_deadline());
             next = earliest(next, c.slaac.next_deadline(now));
@@ -640,11 +683,18 @@ impl Stack {
         self.outbox.push_back((card, frame));
     }
 
+    /// The card that is up and has address `a` (only `only`, if given).
+    fn card_with(&self, a: IpAddr, only: Option<CardId>) -> Option<CardId> {
+        let mut up = (0..self.cards.len()).map(|i| CardId(i as u16));
+        up.find(|c| only.is_none_or(|o| o == *c) && self.card(*c).up && self.is_ours(*c, a))
+    }
+
     /// Whether `a` is one of `card`'s addresses (IPv6 ones only when no longer tentative).
     fn is_ours(&self, card: CardId, a: IpAddr) -> bool {
-        // On the loopback card, every loopback address (all of 127.0.0.0/8).
+        // On the loopback card, every loopback address (all of 127.0.0.0/8), and any card's, since
+        // that is how this machine reaches itself.
         if card == LOOPBACK {
-            return a.is_loopback();
+            return a.is_loopback() || self.card_with(a, None).is_some();
         }
         let c = self.card(card);
         match a {

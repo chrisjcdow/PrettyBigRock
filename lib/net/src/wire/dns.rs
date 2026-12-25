@@ -38,10 +38,14 @@ pub mod kind {
 pub mod rcode {
     /// No error.
     pub const OK: u8 = 0;
+    /// The server couldn't read the question.
+    pub const FORMERR: u8 = 1;
     /// The server failed.
     pub const SERVFAIL: u8 = 2;
     /// No such name.
     pub const NXDOMAIN: u8 = 3;
+    /// The server doesn't do what was asked.
+    pub const NOTIMP: u8 = 4;
     /// The server refuses to answer.
     pub const REFUSED: u8 = 5;
 }
@@ -292,15 +296,19 @@ fn read_record(m: &[u8], at: usize) -> Result<(Record, usize), Discard> {
     Ok((Record { name, kind, ttl, data }, start + len))
 }
 
-/// Appends a query for `name` of type `kind` with `id`, asking for recursion and offering
-/// EDNS with [`EDNS_SIZE`] (RFC 6891).
-pub fn write_query(out: &mut Vec<u8>, id: u16, name: &Name, kind: u16) {
+/// Appends a query for `name` of type `kind` with `id`, asking for recursion and, with `edns`,
+/// offering EDNS with [`EDNS_SIZE`] (RFC 6891).
+pub fn write_query(out: &mut Vec<u8>, id: u16, name: &Name, kind: u16, edns: bool) {
     out.extend_from_slice(&id.to_be_bytes());
     out.extend_from_slice(&[0x01, 0x00]); // recursion desired
-    out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 1]); // one question, one additional (OPT)
+    // One question and, with EDNS, one additional record (OPT).
+    out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, u8::from(edns)]);
     out.extend_from_slice(name.wire());
     out.extend_from_slice(&kind.to_be_bytes());
     out.extend_from_slice(&[0, 1]); // class IN
+    if !edns {
+        return;
+    }
     // OPT: the root name, type 41, our UDP size as its class, no extended flags, no data.
     out.push(0);
     out.extend_from_slice(&kind::OPT.to_be_bytes());

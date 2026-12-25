@@ -25,6 +25,11 @@ pub const MAX_ENTRIES: usize = 256;
 const MAX_WAITING: usize = 64;
 /// The most bytes waiting on one card, for all its neighbours together.
 pub const MAX_WAITING_BYTES: usize = 256 * 1024;
+/// The most entries, and bytes waiting, for neighbours looked for only to *answer* them (a ping, a
+/// connection not yet made): whoever sends us something chooses the address it says it is from,
+/// so these can be made up by the thousand, and may not crowd out those we have business with.
+const MAX_ANSWERING: usize = MAX_ENTRIES / 4;
+const MAX_ANSWERING_BYTES: usize = MAX_WAITING_BYTES / 4;
 /// How many times to ask before giving up (RFC 4861's MAX_MULTICAST_SOLICIT and
 /// MAX_UNICAST_SOLICIT).
 const MAX_SOLICIT: u8 = 3;
@@ -55,6 +60,10 @@ struct Entry {
     deadline: Time,
     /// Solicitations sent in this state.
     asked: u8,
+    /// Only answers have been sent to it so far.
+    answering: bool,
+    /// When it was made.
+    made: Time,
     /// Frames waiting for the address (whole frames, their destination not yet filled in).
     waiting: Vec<Vec<u8>>,
 }
@@ -89,6 +98,8 @@ pub struct Neighbours {
     reachable: Option<Duration>,
     /// Bytes in frames waiting, over every entry.
     waiting_bytes: usize,
+    /// A neighbour still being asked for had to make room, since this was last looked at.
+    pub crowded: bool,
 }
 
 impl Neighbours {
@@ -108,8 +119,18 @@ impl Neighbours {
     }
 
     /// The address for `ip` if it is known; otherwise `frame` waits and we may need to ask.
-    pub fn lookup(&mut self, ip: IpAddr, frame: Vec<u8>, now: Time) -> Lookup {
+    /// `answering` says the frame answers something from `ip`; `router` says which neighbours are
+    /// routers we use, whose entries never make room for others.
+    pub fn lookup(
+        &mut self,
+        ip: IpAddr,
+        frame: Vec<u8>,
+        answering: bool,
+        router: impl Fn(IpAddr) -> bool,
+        now: Time,
+    ) -> Lookup {
         if let Some(e) = self.map.get_mut(&ip) {
+            e.answering &= answering;
             match (e.state, e.mac) {
                 (State::Stale, Some(mac)) => {
                     // Using a stale entry: wait a little for the connection to confirm it,
@@ -120,9 +141,10 @@ impl Neighbours {
                 }
                 (_, Some(mac)) => return Lookup::Send(mac, frame),
                 (_, None) => {
-                    if self.waiting_bytes + frame.len() > MAX_WAITING_BYTES {
+                    if !self.make_room(Some(ip), 0, frame.len(), answering, &router) {
                         return Lookup::Full(frame);
                     }
+                    let Some(e) = self.map.get_mut(&ip) else { return Lookup::Full(frame) };
                     if e.waiting.len() >= MAX_WAITING {
                         // RFC 4861: the oldest waiting packet makes room for the newest.
                         let old = e.waiting.remove(0);
@@ -134,9 +156,7 @@ impl Neighbours {
                 }
             }
         }
-        if (self.map.len() >= MAX_ENTRIES && !self.evict(now))
-            || self.waiting_bytes + frame.len() > MAX_WAITING_BYTES
-        {
+        if !self.make_room(None, 1, frame.len(), answering, &router) {
             return Lookup::Full(frame);
         }
         self.waiting_bytes += frame.len();
@@ -148,27 +168,81 @@ impl Neighbours {
                 state: State::Incomplete,
                 deadline: now + RETRANS,
                 asked: 1,
+                answering,
+                made: now,
                 waiting,
             },
         );
         Lookup::Waiting { ask: true }
     }
 
-    /// Makes room by forgetting the stale entry unused longest. Entries in use stay.
-    fn evict(&mut self, _now: Time) -> bool {
-        let victim = self
-            .map
-            .iter()
-            .filter(|(_, e)| e.state == State::Stale)
-            .min_by_key(|(_, e)| e.deadline)
-            .map(|(ip, _)| *ip);
-        match victim {
-            Some(ip) => {
-                self.map.remove(&ip);
-                true
+    /// Makes room for `entries` more and `bytes` more waiting, by forgetting other neighbours, but
+    /// never `keep` or a router. First to go are those we only ever answered, the oldest first;
+    /// then the one unused longest; then the one asked about longest without an answer. Answers
+    /// make room only among answers.
+    fn make_room(
+        &mut self,
+        keep: Option<IpAddr>,
+        entries: usize,
+        bytes: usize,
+        answering: bool,
+        router: &impl Fn(IpAddr) -> bool,
+    ) -> bool {
+        loop {
+            let (mut count, mut held) = (0, 0);
+            for e in self.map.values().filter(|e| e.answering) {
+                count += 1;
+                held += e.waiting.iter().map(Vec::len).sum::<usize>();
             }
-            None => false,
+            let share_full = answering
+                && (count + entries > MAX_ANSWERING || held + bytes > MAX_ANSWERING_BYTES);
+            let full = self.map.len() + entries > MAX_ENTRIES
+                || self.waiting_bytes + bytes > MAX_WAITING_BYTES;
+            if !share_full && !full {
+                return true;
+            }
+            let short_of_bytes = self.waiting_bytes + bytes > MAX_WAITING_BYTES
+                || answering && held + bytes > MAX_ANSWERING_BYTES;
+            let victim = self
+                .map
+                .iter()
+                .filter(|(ip, _)| Some(**ip) != keep && !router(**ip))
+                // (When it is bytes that are short, only an entry with some helps.)
+                .filter(|(_, e)| !short_of_bytes || !e.waiting.is_empty())
+                .filter_map(|(ip, e)| {
+                    let rank = match (e.answering, e.state) {
+                        (true, _) => (0, e.made),
+                        _ if answering => return None,
+                        (_, State::Stale) => (1, e.deadline),
+                        (_, State::Incomplete) => (2, e.made),
+                        // In use.
+                        _ => return None,
+                    };
+                    Some((rank, *ip))
+                })
+                .min();
+            let Some((_, ip)) = victim else { return false };
+            if let Some(e) = self.map.remove(&ip) {
+                self.waiting_bytes -= e.waiting.iter().map(Vec::len).sum::<usize>();
+                self.crowded |= e.state == State::Incomplete;
+            }
         }
+    }
+
+    /// How promising a router `ip` is (RFC 4861, section 6.3.6), the best being 0: known and not
+    /// silent when probed, then never tried, then asked for without an answer.
+    pub fn router_rank(&self, ip: IpAddr) -> u8 {
+        match self.map.get(&ip) {
+            Some(e) if e.state == State::Incomplete => 2,
+            Some(e) if e.state == State::Probe && e.asked > 1 => 1,
+            Some(_) => 0,
+            None => 1,
+        }
+    }
+
+    /// The hardware address we have for `ip`.
+    pub fn mac(&self, ip: IpAddr) -> Option<Mac> {
+        self.map.get(&ip)?.mac
     }
 
     /// Takes in what a neighbour said about itself (RFC 4861, section 7.2.5): its address

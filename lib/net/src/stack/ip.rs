@@ -13,7 +13,7 @@
 //! (RFC 1122, section 3.3.6): it is how some attacks reach machines behind a router.
 
 use super::neighbour::{Action, Lookup};
-use super::{AddressState, Card, CardId, Error, LOOPBACK, Stack, same_prefix_v6};
+use super::{AddressState, Card, CardId, Error, LOOPBACK, Stack};
 use crate::time::{Duration, Time};
 use crate::wire::{arp, ethernet, icmp, icmpv6, ipv4, ipv6, protocol};
 use crate::{Discard, IpAddr, Ipv4Addr, Ipv6Addr, Mac};
@@ -50,6 +50,8 @@ pub(super) struct Route {
     pub next: Next,
     /// The largest IP packet for this path.
     pub mtu: usize,
+    /// It is for an answer to something that came unasked (see `neighbour.rs`).
+    pub answering: bool,
 }
 
 impl Stack {
@@ -70,7 +72,7 @@ impl Stack {
         if Some(a.sender_ip) == ours && a.sender_mac != mac {
             // Someone else using our address: defend it, or give it up (RFC 5227, section 2.4;
             // RFC 3927, section 2.5).
-            if super::linklocal::is_link_local(a.sender_ip) {
+            if self.linklocal_holds(card, a.sender_ip) {
                 self.linklocal_defend(card, now);
             } else {
                 self.dhcp_defend(card, now);
@@ -134,18 +136,21 @@ impl Stack {
             && (src.is_loopback()
                 || src.is_unspecified()
                 || src.octets()[0] >= 240
-                || config.is_some_and(|i| src == i.addr || src == i.broadcast()))
+                || config.is_some_and(|i| i.is_broadcast(src))
+                || self.card_with(src.into(), None).is_some())
         {
             return Err(Discard::Martian);
         }
         let group =
-            dst.is_broadcast() || dst == ALL_HOSTS || config.is_some_and(|i| dst == i.broadcast());
-        let ours = config.is_some_and(|i| dst == i.addr) || (looped && dst.is_loopback());
-        // Before DHCP has given an address, DHCP's own answers may come addressed to the
-        // address being offered; the DHCP client checks they are its own.
-        let unconfigured_dhcp = config.is_none() && pkt.protocol == protocol::UDP && !link_group;
+            dst.is_broadcast() || dst == ALL_HOSTS || config.is_some_and(|i| i.is_broadcast(dst));
+        let ours =
+            config.is_some_and(|i| dst == i.addr) || (looped && self.is_ours(card, dst.into()));
+        // While DHCP is asking for an address, its answers may come addressed to the one being
+        // offered (RFC 2131, section 4.1), whatever address the card has meanwhile (one it made for
+        // itself, or an old network's); the DHCP client checks they are its own.
+        let for_dhcp = c.dhcp.asking() && pkt.protocol == protocol::UDP && !link_group;
         // Not ours (perhaps another card's: the strong host model refuses that too).
-        if !(ours || group || unconfigured_dhcp) {
+        if !(ours || group || for_dhcp) {
             return Err(Discard::NotForUs);
         }
         if ours && link_group {
@@ -160,12 +165,14 @@ impl Stack {
         self.deliver(card, src.into(), dst.into(), pkt.protocol, pkt.payload, p, group, now)
     }
 
+    /// `rebuilt` says the packet arrived in fragments.
     pub(super) fn receive_ipv6(
         &mut self,
         card: CardId,
         src_mac: Mac,
         link_group: bool,
         p: &[u8],
+        rebuilt: bool,
         now: Time,
     ) -> Result<(), Discard> {
         let pkt = match ipv6::parse(p) {
@@ -196,8 +203,7 @@ impl Stack {
         };
         let (src, dst) = (pkt.src, pkt.dst);
         let c = self.card(card);
-        let from_ourselves = src.is_loopback()
-            || c.ipv6.iter().any(|a| a.addr == src && a.state != AddressState::Tentative);
+        let from_ourselves = src.is_loopback() || self.card_with(src.into(), None).is_some();
         if (from_ourselves && card != LOOPBACK) || src.to_ipv4_mapped().is_some() {
             return Err(Discard::Martian);
         }
@@ -205,7 +211,8 @@ impl Stack {
         if src.is_unspecified() && pkt.next_header != protocol::ICMPV6 {
             return Err(Discard::Martian);
         }
-        let ours = c.ipv6.iter().any(|a| a.addr == dst);
+        let ours = c.ipv6.iter().any(|a| a.addr == dst)
+            || (card == LOOPBACK && self.is_ours(card, dst.into()));
         let group = dst == ALL_NODES
             || (icmpv6::is_solicited_node(dst)
                 && c.ipv6.iter().any(|a| icmpv6::solicited_node(a.addr) == dst));
@@ -224,11 +231,19 @@ impl Stack {
         }
         if let Some(frag) = pkt.fragment {
             let Some(whole) = self.reassemble_v6(&pkt, frag, card, now)? else { return Ok(()) };
-            let r = self.receive_ipv6(card, src_mac, false, &whole, now);
+            let r = self.receive_ipv6(card, src_mac, false, &whole, true, now);
             self.recycle(whole);
             return r;
         }
         match pkt.next_header {
+            // Neighbour discovery never needs fragments; hiding it in them is how a forged router
+            // advertisement gets past the switch that would stop it (RFC 6980, section 5).
+            protocol::ICMPV6
+                if (rebuilt || pkt.fragment_header)
+                    && pkt.payload.first().is_some_and(|t| (133..=137).contains(t)) =>
+            {
+                Err(Discard::Forbidden)
+            }
             protocol::ICMPV6 => self.receive_icmpv6(card, src_mac, &pkt, group, now),
             protocol::UDP | protocol::TCP => self.deliver(
                 card,
@@ -312,12 +327,55 @@ impl Stack {
                 IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
                 IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
             };
-            return Ok(Route { card: LOOPBACK, src, next: Next::Loop, mtu: self.loopback.mtu });
+            return Ok(Route {
+                card: LOOPBACK,
+                src,
+                next: Next::Loop,
+                mtu: self.loopback.mtu,
+                answering: false,
+            });
+        }
+        // To ourselves: no cable would bring it back.
+        if self.card_with(dst, only.filter(|c| *c != LOOPBACK)).is_some() {
+            return Ok(Route {
+                card: LOOPBACK,
+                src: dst,
+                next: Next::Loop,
+                mtu: self.loopback.mtu,
+                answering: false,
+            });
         }
         match dst {
             IpAddr::V4(d) => self.route_v4(d, only),
             IpAddr::V6(d) => self.route_v6(d, only),
         }
+    }
+
+    /// How to reach `remote` from `local`, for an exchange already under way: whichever address
+    /// [`Stack::route`] would start a new one from, this one goes on from the address it has, for
+    /// as long as that is ours.
+    pub(super) fn route_from(
+        &self,
+        local: IpAddr,
+        remote: IpAddr,
+        only: Option<CardId>,
+    ) -> Result<Route, Error> {
+        // (`only` may be the loopback card, for a link-local address of our own.)
+        let only = only.filter(|c| *c != LOOPBACK);
+        let route = if local.is_loopback() {
+            self.route(remote, None)?
+        } else {
+            let card = self.card_with(local, only).ok_or(Error::NoNetwork)?;
+            // (`remote` may be an address of ours on another card.)
+            let own = self.card_with(remote, only).is_some();
+            self.route(remote, if own { None } else { Some(card) })?
+        };
+        Ok(Route { src: local, ..route })
+    }
+
+    /// The address and card a packet for `to` would go from now: where its answer will come.
+    pub fn source_for(&self, to: IpAddr, only: Option<CardId>) -> Option<(IpAddr, CardId)> {
+        self.route(to, only).ok().map(|r| (r.src, r.card))
     }
 
     fn cards(&self) -> impl Iterator<Item = (CardId, &Card)> {
@@ -328,30 +386,30 @@ impl Stack {
         if d.is_loopback() || d.is_unspecified() {
             return Err(Error::Unreachable);
         }
+        let link_local = super::linklocal::is_link_local(d);
         let mut any = false;
-        let mut via_router = None;
+        let mut fallback = None;
         for (id, c) in self.cards().filter(|(id, _)| only.is_none_or(|o| o == *id)) {
             let Some(i) = &c.ipv4 else { continue };
             any = true;
             let src = IpAddr::V4(i.addr);
             let mtu = self.mtu_for(c, d.into());
-            if d.is_broadcast() || d == i.broadcast() {
-                return Ok(Route { card: id, src, next: Next::Group(Mac::BROADCAST), mtu });
+            let route = |next| Route { card: id, src, next, mtu, answering: false };
+            if d.is_broadcast() || i.is_broadcast(d) {
+                return Ok(route(Next::Group(Mac::BROADCAST)));
             }
             if d.is_multicast() {
-                let next = Next::Group(Mac::for_ipv4_multicast(d));
-                return Ok(Route { card: id, src, next, mtu });
+                return Ok(route(Next::Group(Mac::for_ipv4_multicast(d))));
             }
             if i.on_link(d) {
-                return Ok(Route { card: id, src, next: Next::Neighbour(d.into()), mtu });
+                return Ok(route(Next::Neighbour(d.into())));
             }
-            if via_router.is_none()
-                && let Some(r) = i.router
-            {
-                via_router = Some(Route { card: id, src, next: Next::Neighbour(r.into()), mtu });
-            }
+            // 169.254.0.0/16 is on every link and beyond none: straight to it, never through a
+            // router (RFC 3927, section 2.6.2), by a card with such an address if there is one.
+            let next = if link_local { Some(d) } else { i.router };
+            fallback = fallback.or(next.map(|n| route(Next::Neighbour(n.into()))));
         }
-        via_router.ok_or(if any { Error::Unreachable } else { Error::NoNetwork })
+        fallback.ok_or(if any { Error::Unreachable } else { Error::NoNetwork })
     }
 
     fn route_v6(&self, d: Ipv6Addr, only: Option<CardId>) -> Result<Route, Error> {
@@ -360,26 +418,27 @@ impl Stack {
         }
         let link_scope =
             icmpv6::is_link_local(d) || (d.is_multicast() && d.segments()[0] & 0xf == 2);
-        let mut fallback = None;
+        let mut fallback: Option<Route> = None;
         let mut any = false;
         for (id, c) in self.cards().filter(|(id, _)| only.is_none_or(|o| o == *id)) {
             let Some(src) = select_source(c, d) else { continue };
             any = true;
             let mtu = self.mtu_for(c, d.into());
-            let route = |next| Route { card: id, src: IpAddr::V6(src), next, mtu };
+            let route =
+                |next| Route { card: id, src: IpAddr::V6(src), next, mtu, answering: false };
             if d.is_multicast() {
                 return Ok(route(Next::Group(Mac::for_ipv6_multicast(d))));
             }
-            let on_link = link_scope
-                || c.slaac.on_link(d)
-                || c.ipv6.iter().any(|a| !a.temporary && same_prefix_v6(a.addr, d, a.prefix_len));
-            if on_link {
+            if link_scope || c.on_link_v6(d) {
                 return Ok(route(Next::Neighbour(d.into())));
             }
-            if fallback.is_none()
-                && let Some((r, _)) = c.routers_v6.first()
+            // Through a router: of the first card with an address that means something beyond its
+            // link, or failing that of the first with any.
+            let global = |s: IpAddr| matches!(s, IpAddr::V6(a) if !icmpv6::is_link_local(a));
+            if fallback.is_none_or(|f| !global(f.src) && global(src.into()))
+                && let Some(r) = c.router_v6()
             {
-                fallback = Some(route(Next::Neighbour((*r).into())));
+                fallback = Some(route(Next::Neighbour(r.into())));
             }
         }
         fallback.ok_or(if any { Error::Unreachable } else { Error::NoNetwork })
@@ -395,13 +454,16 @@ impl Stack {
     }
 
     /// Remembers a smaller MTU for `dst` from an ICMP error (never below the floor, never
-    /// above what we already use).
+    /// above what we already use). The caller has checked that the error is about something
+    /// we sent.
     pub(super) fn learn_path_mtu(&mut self, dst: IpAddr, mtu: usize, now: Time) {
         let floor = if dst.is_ipv6() { ipv6::MIN_MTU } else { MIN_PATH_MTU_V4 };
         let mtu = mtu.max(floor);
         if self.path_mtu.len() >= MAX_PATH_MTUS && !self.path_mtu.contains_key(&dst) {
+            // The one learnt longest ago makes room.
             self.limit(super::Limit::PathMtus);
-            return;
+            let oldest = self.path_mtu.iter().min_by_key(|(_, (_, until))| *until).map(|e| *e.0);
+            self.path_mtu.remove(&oldest.unwrap_or(dst));
         }
         let e = self.path_mtu.entry(dst).or_insert((usize::MAX, now));
         e.0 = e.0.min(mtu);
@@ -467,15 +529,17 @@ impl Stack {
         match (src, dst) {
             (IpAddr::V4(s), IpAddr::V4(d)) => {
                 // TCP finds the path's MTU by forbidding fragmentation; other protocols let
-                // routers fragment, with a fresh identification each (RFC 6864).
-                let ident = self.next_ident_v4();
+                // routers fragment, with a fresh identification each (RFC 6864). It is random: a
+                // counter would let any stranger count what we send to everyone else.
+                let dont_fragment = proto == protocol::TCP;
+                let ident = if dont_fragment { 0 } else { self.rng.u16() };
                 let h = ipv4::Header {
                     src: s,
                     dst: d,
                     protocol: proto,
                     ttl: ipv4::DEFAULT_TTL,
                     ident,
-                    dont_fragment: proto == protocol::TCP,
+                    dont_fragment,
                     payload_len: len,
                 };
                 ipv4::write(f, &h);
@@ -495,24 +559,35 @@ impl Stack {
         }
     }
 
-    fn next_ident_v4(&mut self) -> u16 {
-        self.ident_v4 = self.ident_v4.wrapping_add(1);
-        self.ident_v4
-    }
-
     /// Sends a finished frame along `route`: straight out for a group, or to the neighbour
     /// once its hardware address is known.
     pub(super) fn send_on(&mut self, route: &Route, f: Vec<u8>, now: Time) {
         match route.next {
             Next::Group(mac) => self.send_frame_to(route.card, mac, f),
-            Next::Neighbour(ip) => self.send_to_neighbour(route.card, ip, f, now),
+            Next::Neighbour(ip) => self.send_to_neighbour(route.card, ip, f, route.answering, now),
             Next::Loop => self.send_frame_to(LOOPBACK, Mac([0; 6]), f),
         }
     }
 
     /// Sends `f` to neighbour `ip` on `card`, asking for its address first if need be.
-    pub(super) fn send_to_neighbour(&mut self, card: CardId, ip: IpAddr, f: Vec<u8>, now: Time) {
-        let lookup = self.card_mut(card).neighbours.lookup(ip, f, now);
+    fn send_to_neighbour(
+        &mut self,
+        card: CardId,
+        ip: IpAddr,
+        f: Vec<u8>,
+        answering: bool,
+        now: Time,
+    ) {
+        // (Each field borrowed on its own, so that one can change while the others are read.)
+        let Card { neighbours, routers_v6, ipv4, .. } = self.card_mut(card);
+        let router = |a: IpAddr| match a {
+            IpAddr::V4(a) => ipv4.as_ref().is_some_and(|i| i.router == Some(a)),
+            IpAddr::V6(a) => routers_v6.iter().any(|(r, _)| *r == a),
+        };
+        let lookup = neighbours.lookup(ip, f, answering, router, now);
+        if core::mem::take(&mut neighbours.crowded) {
+            self.limit(super::Limit::Neighbours);
+        }
         match lookup {
             Lookup::Send(mac, f) => self.send_frame_to(card, mac, f),
             Lookup::Waiting { ask } => {
@@ -541,6 +616,9 @@ impl Stack {
         match ip {
             IpAddr::V4(target) => {
                 let sender_ip = c.ipv4.as_ref().map_or(Ipv4Addr::UNSPECIFIED, |i| i.addr);
+                // (From a link-local address always by broadcast, so that anyone else using it
+                // hears; RFC 3927, section 2.5.)
+                let mac = mac.filter(|_| !super::linklocal::is_link_local(sender_ip));
                 let a = arp::Arp {
                     op: arp::REQUEST,
                     sender_mac: ours,
@@ -602,7 +680,7 @@ impl Stack {
             (IpAddr::V4(s), IpAddr::V4(d)) => {
                 // Pieces are multiples of 8 bytes, each with its own header.
                 let room = (route.mtu - ipv4::HEADER) & !7;
-                let ident = self.next_ident_v4();
+                let ident = self.rng.u16();
                 for (i, piece) in whole.chunks(room).enumerate() {
                     let offset = i * room;
                     let more = offset + piece.len() < whole.len();

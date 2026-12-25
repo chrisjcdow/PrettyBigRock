@@ -134,7 +134,7 @@ fn compression_pointers_must_point_back() {
 #[test]
 fn queries_carry_edns() {
     let mut q = Vec::new();
-    dns::write_query(&mut q, 0xbeef, &Name::parse("www.test.pbr").unwrap(), kind::AAAA);
+    dns::write_query(&mut q, 0xbeef, &Name::parse("www.test.pbr").unwrap(), kind::AAAA, true);
     assert_eq!(&q[..4], &[0xbe, 0xef, 1, 0]);
     assert_eq!(&q[10..12], &[0, 1], "one additional record");
     assert_eq!(&q[q.len() - 11..q.len() - 8], &[0, 0, 41]);
@@ -449,7 +449,7 @@ fn answers_from_the_wrong_port_or_with_the_wrong_id_are_ignored() {
     n.wrong_port = true;
     assert_eq!(n.lookup("www.test.pbr"), Err(NameError::TimedOut));
     // Every try went unanswered as far as the resolver could tell.
-    assert!(n.asked >= 2 * 4);
+    assert!(n.asked >= 2 * 3);
     let mut n = Net::new();
     n.answer("www.test.pbr", kind::A, |id| {
         response(
@@ -615,3 +615,6 @@ fn one_question_doesnt_open_connections_without_end() {
     }
     assert!(n.r.tcps.len() <= 1, "{} connections, each with 64 KiB to receive in", n.r.tcps.len());
 }
+
+#[path = "dns_review_tests.rs"]
+mod review;

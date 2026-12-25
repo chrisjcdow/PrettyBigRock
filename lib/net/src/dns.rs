@@ -15,15 +15,22 @@
 //! else a server adds is ignored (the "bailiwick" rule), so a server can't plant addresses for
 //! other names in the cache.
 //!
-//! **The cache** keeps answers for their lifetime, at most a day, and "no such name" as long as
-//! the zone says (RFC 2308), for at most [`MAX_CACHE`] names, the least recently used going
-//! first.
+//! And a name is asked for once however many ask for it at the same time: with many questions out
+//! for one answer, a forger needs to match only any one of them (RFC 5452, section 5).
+//!
+//! **The cache** keeps answers for their lifetime, at most a day, "no such name" as long as
+//! the zone says (RFC 2308), and a failure for a few seconds (RFC 9520), for at most
+//! [`MAX_CACHE`] names, the least recently used going first. It belongs to the network it was
+//! filled on: when an address, a link or the list of DNS servers changes it is emptied, since
+//! names may mean something else there, and the last network's server may have been lying.
 //!
 //! Each name is asked for both IPv4 (A) and IPv6 (AAAA) addresses at once, and the result
 //! interleaves the two, the preferred family first (RFC 6724, RFC 8305), for connecting.
-//! An answer too long for UDP is asked again over TCP (RFC 7766).
+//! Once one family's addresses are in, the other's are waited for only [`GRACE`]: some home
+//! routers never answer questions about IPv6. An answer too long for UDP is asked again over
+//! TCP (RFC 7766).
 
-use crate::stack::{Event, SharedBuffers, Stack, TcpId, UdpId};
+use crate::stack::{CardId, DnsServer, Event, SharedBuffers, Stack, TcpId, UdpId};
 use crate::time::{Duration, Time, earliest};
 use crate::wire::dns::{self, Data, Name, kind, rcode};
 use crate::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -34,12 +41,24 @@ use alloc::vec::Vec;
 pub const MAX_CACHE: usize = 4096;
 /// The longest an answer is kept (note 0038, section 4).
 const MAX_TTL: u32 = 24 * 3600;
-/// The most questions in progress.
+/// How long a failure is remembered, so that a name whose servers are out of order isn't asked
+/// about again at once (RFC 9520 asks for at least a second, and at most five minutes).
+const FAILURE_TTL: u32 = 5;
+/// The most names being asked about.
 pub const MAX_QUERIES: usize = 256;
+/// The most lookups waiting for them, several of which may be for one name.
+const MAX_ASKERS: usize = 4096;
+/// How long the second family's answer is waited for once the first's is in. RFC 8305 suggests
+/// 50 ms to start connecting; this answer is the only one the app gets, so it waits a little
+/// longer for a distant server.
+const GRACE: Duration = Duration::ms(250);
 /// The DNS port.
 const PORT: u16 = 53;
-/// How many times a question is sent, in all, before giving up.
+/// How many times a question is sent, in all, before giving up, with several servers (or once
+/// to each, if there are more).
 const ATTEMPTS: u32 = 4;
+/// The same with one server, which may be asked no more than this (RFC 9520, section 3.1).
+const ATTEMPTS_ONE_SERVER: u32 = 3;
 /// How many aliases are followed.
 const MAX_CHAIN: usize = 8;
 
@@ -73,7 +92,7 @@ enum Found {
     NoData(u32),
     /// No such name, for this many seconds.
     NoName(u32),
-    /// A failure, not cached.
+    /// A failure, cached only for [`FAILURE_TTL`].
     Failed(NameError),
 }
 
@@ -86,13 +105,18 @@ struct CacheEntry {
 /// One record type's question.
 struct Sub {
     kind: u16,
-    /// The socket it was sent from, the ID, the server, and how many times it went.
+    /// The socket it was sent from, the ID, the server, our address and card it went from, and
+    /// how many times it went.
     socket: Option<UdpId>,
     id: u16,
-    server: Option<IpAddr>,
+    server: Option<DnsServer>,
+    from: Option<(IpAddr, CardId)>,
     attempts: u32,
     deadline: Option<Time>,
-    /// The TCP connection asking again, its buffers, and what of the answer has come.
+    /// Asked without EDNS, since a server didn't understand it.
+    plain: bool,
+    /// The TCP connection asking the same server again, its buffers, and what of the answer has
+    /// come. There is at most one for each time the question is sent.
     tcp: Option<(TcpId, SharedBuffers)>,
     tcp_pending: Vec<u8>,
     /// A server answered with a failure (so running out of tries is "server failed", not
@@ -104,6 +128,24 @@ struct Sub {
 struct Query {
     name: Name,
     subs: Vec<Sub>,
+    /// The lookups waiting for it. Empty once they have been answered with one family's
+    /// addresses: then only the other's answer is awaited, for the cache.
+    askers: Vec<QueryId>,
+    /// When to answer with what there is.
+    grace: Option<Time>,
+    /// Which filling of the cache it belongs to ([`Resolver::forget`]).
+    era: u32,
+}
+
+impl Query {
+    /// Whether there is enough to answer with.
+    fn ready(&self, now: Time) -> bool {
+        self.complete() || self.grace.is_some_and(|g| g <= now)
+    }
+
+    fn complete(&self) -> bool {
+        self.subs.iter().all(|s| s.found.is_some())
+    }
 }
 
 /// The resolver.
@@ -111,11 +153,15 @@ struct Query {
 pub struct Resolver {
     cache: BTreeMap<(Name, u16), CacheEntry>,
     uses: u64,
+    /// The names being asked about, by the first lookup that asked.
     queries: BTreeMap<QueryId, Query>,
     sockets: BTreeMap<UdpId, QueryId>,
     tcps: BTreeMap<TcpId, QueryId>,
     done: VecDeque<(QueryId, Result<Vec<IpAddr>, NameError>)>,
     next: u32,
+    /// The servers the cache was filled from, and how often it was emptied.
+    servers: Vec<DnsServer>,
+    era: u32,
 }
 
 impl Resolver {
@@ -141,11 +187,37 @@ impl Resolver {
             self.done.push_back((id, Ok(both)));
             return Ok(id);
         }
+        if lower == "onion" || lower.ends_with(".onion") {
+            // Tor's names, which mean nothing to DNS; asking would tell its servers which hidden
+            // service someone is after (RFC 7686, section 2).
+            self.done.push_back((id, Err(NameError::NotFound)));
+            return Ok(id);
+        }
         let name = Name::parse(name).ok_or(NameError::BadName)?;
-        if self.queries.len() >= MAX_QUERIES {
+        self.check_servers(stack);
+        if self.queries.values().map(|q| q.askers.len()).sum::<usize>() >= MAX_ASKERS {
             return Err(NameError::TooMany);
         }
-        let mut q = Query { name: name.clone(), subs: Vec::new() };
+        let era = self.era;
+        let same = self.queries.iter_mut().find(|(_, q)| q.name == name && q.era == era);
+        if let Some((first, q)) = same {
+            q.askers.push(id);
+            let first = *first;
+            self.check_done(stack, first, now);
+            return Ok(id);
+        }
+        if self.queries.len() >= MAX_QUERIES {
+            // One whose lookups are all answered can go; its late half is only for the cache.
+            let spare = self.queries.iter().find(|(_, q)| q.askers.is_empty()).map(|(i, _)| *i);
+            self.drop_query(stack, spare.ok_or(NameError::TooMany)?, now);
+        }
+        let mut q = Query {
+            name: name.clone(),
+            subs: Vec::new(),
+            askers: alloc::vec![id],
+            grace: None,
+            era: self.era,
+        };
         for k in [kind::AAAA, kind::A] {
             let cached = self.cached(&name, k, now);
             q.subs.push(Sub {
@@ -153,8 +225,10 @@ impl Resolver {
                 socket: None,
                 id: 0,
                 server: None,
+                from: None,
                 attempts: 0,
                 deadline: None,
+                plain: false,
                 tcp: None,
                 tcp_pending: Vec::new(),
                 refused: false,
@@ -167,7 +241,7 @@ impl Resolver {
                 self.send(stack, id, i, now);
             }
         }
-        self.check_done(stack, id);
+        self.check_done(stack, id, now);
         Ok(id)
     }
 
@@ -178,10 +252,37 @@ impl Resolver {
 
     /// Gives up on a lookup (the app went away).
     pub fn cancel(&mut self, stack: &mut Stack, id: QueryId, now: Time) {
+        self.done.retain(|(d, _)| *d != id);
+        let asked = self.queries.iter_mut().find(|(_, q)| q.askers.contains(&id));
+        let Some((first, q)) = asked else { return };
+        q.askers.retain(|a| *a != id);
+        if q.askers.is_empty() {
+            let first = *first;
+            self.drop_query(stack, first, now);
+        }
+    }
+
+    fn drop_query(&mut self, stack: &mut Stack, id: QueryId, now: Time) {
         if let Some(q) = self.queries.remove(&id) {
             for s in q.subs {
                 self.close_sub(stack, s, now);
             }
+        }
+    }
+
+    /// Empties the cache: this machine may be on another network now. Answers to questions
+    /// already asked are still given to whoever asked, but not kept.
+    fn forget(&mut self) {
+        self.cache.clear();
+        self.era = self.era.wrapping_add(1);
+    }
+
+    /// Empties the cache if the DNS servers have changed.
+    fn check_servers(&mut self, stack: &Stack) {
+        let servers = stack.dns_servers();
+        if servers != self.servers {
+            self.servers = servers;
+            self.forget();
         }
     }
 
@@ -206,6 +307,7 @@ impl Resolver {
     fn store(&mut self, name: &Name, k: u16, found: &Found, now: Time) {
         let ttl = match found {
             Found::Addresses(_, t) | Found::NoData(t) | Found::NoName(t) => (*t).min(MAX_TTL),
+            Found::Failed(NameError::TimedOut | NameError::ServerFailed) => FAILURE_TTL,
             Found::Failed(_) => return,
         };
         if ttl == 0 {
@@ -226,15 +328,20 @@ impl Resolver {
     /// Sends (or sends again) sub-question `i` of `id`, to the next server in turn.
     fn send(&mut self, stack: &mut Stack, id: QueryId, i: usize, now: Time) {
         let servers = stack.dns_servers();
+        self.end_tcp(stack, id, i, now);
         let Some(q) = self.queries.get_mut(&id) else { return };
         let sub = &mut q.subs[i];
         if servers.is_empty() {
             sub.found = Some(Found::Failed(NameError::NoServers));
             return;
         }
-        if sub.attempts >= ATTEMPTS.max(servers.len() as u32) {
+        let most = match servers.len() {
+            1 => ATTEMPTS_ONE_SERVER,
+            n => ATTEMPTS.max(n as u32),
+        };
+        if sub.attempts >= most {
             let e = if sub.refused { NameError::ServerFailed } else { NameError::TimedOut };
-            sub.found = Some(Found::Failed(e));
+            self.found(id, i, Found::Failed(e), now);
             return;
         }
         // A fresh socket, port and ID for every attempt (RFC 5452).
@@ -249,8 +356,10 @@ impl Resolver {
         let server = servers[sub.attempts as usize % servers.len()];
         let qid = stack.random_u16();
         let mut msg = Vec::new();
-        dns::write_query(&mut msg, qid, &q.name, sub.kind);
-        let _ = stack.udp_send(socket, server, PORT, &msg, None, now);
+        dns::write_query(&mut msg, qid, &q.name, sub.kind, !sub.plain);
+        // Where the answer must come back to (RFC 5452, section 9.1).
+        sub.from = stack.source_for(server.0, server.1);
+        let _ = stack.udp_send(socket, server.0, PORT, &msg, server.1, now);
         // A second for each try through the servers, doubling each round, at most four.
         let round = sub.attempts / servers.len() as u32;
         let wait = Duration::secs(1 << round.min(2));
@@ -260,6 +369,36 @@ impl Resolver {
         sub.server = Some(server);
         sub.deadline = Some(now + wait);
         self.sockets.insert(socket, id);
+    }
+
+    /// Sub-question `i` of `id` is settled: `found` goes in the cache, if the network is still
+    /// the one it was asked on.
+    fn found(&mut self, id: QueryId, i: usize, found: Found, now: Time) {
+        let Some(q) = self.queries.get_mut(&id) else { return };
+        let (name, k, era) = (q.name.clone(), q.subs[i].kind, q.era);
+        q.subs[i].found = Some(found.clone());
+        if era == self.era {
+            self.store(&name, k, &found, now);
+        }
+    }
+
+    /// Ends sub-question `i`'s TCP connection, if it has one, and forgets what came over it.
+    fn end_tcp(&mut self, stack: &mut Stack, id: QueryId, i: usize, now: Time) {
+        let Some(q) = self.queries.get_mut(&id) else { return };
+        q.subs[i].tcp_pending.clear();
+        if let Some((t, _)) = q.subs[i].tcp.take() {
+            self.tcps.remove(&t);
+            stack.tcp_abort(t, now);
+        }
+    }
+
+    /// The server asked is no use: sub-question `i` goes to the next.
+    fn next_server(&mut self, stack: &mut Stack, id: QueryId, i: usize, now: Time) {
+        if let Some(q) = self.queries.get_mut(&id) {
+            q.subs[i].refused = true;
+        }
+        self.send(stack, id, i, now);
+        self.check_done(stack, id, now);
     }
 
     /// Takes an event from the stack; answers whether it was the resolver's.
@@ -287,11 +426,15 @@ impl Resolver {
                 {
                     q.subs[i].tcp = None;
                     if q.subs[i].found.is_none() {
-                        self.send(stack, id, i, now);
+                        self.next_server(stack, id, i, now);
                     }
                 }
-                self.check_done(stack, id);
                 true
+            }
+            Event::AddressesChanged(_) => {
+                self.forget();
+                // (Not only the resolver's.)
+                false
             }
             _ => false,
         }
@@ -308,8 +451,16 @@ impl Resolver {
         let Some(q) = self.queries.get(&id) else { return };
         let Some(i) = q.subs.iter().position(|s| s.socket == Some(socket)) else { return };
         let sub = &q.subs[i];
+        // Settled already (another answer to the same question, say).
+        if sub.found.is_some() {
+            return;
+        }
         // From the server asked, from its DNS port.
-        if Some(d.from) != sub.server || d.port != PORT {
+        if Some(d.from) != sub.server.map(|s| s.0) || d.port != PORT {
+            return;
+        }
+        // To the address asked from, on its card.
+        if sub.from != Some((d.to, d.card)) {
             return;
         }
         let Ok(r) = dns::parse(&d.data) else { return };
@@ -327,29 +478,28 @@ impl Resolver {
     fn ask_over_tcp(&mut self, stack: &mut Stack, id: QueryId, i: usize, now: Time) {
         let Some(q) = self.queries.get_mut(&id) else { return };
         let sub = &mut q.subs[i];
-        // Once: whoever answers could say "too long" again and again, each time for another
-        // connection and more time.
+        // Once for each time the question is sent: whoever answers could say "too long" again
+        // and again, each time for another connection and more time.
         if sub.tcp.is_some() || sub.found.is_some() {
             return;
         }
         let Some(server) = sub.server else { return };
         let mut msg = Vec::new();
-        dns::write_query(&mut msg, sub.id, &q.name, sub.kind);
+        dns::write_query(&mut msg, sub.id, &q.name, sub.kind, !sub.plain);
         let b = SharedBuffers::new(msg.len() + 2, 64 * 1024 + 2);
         {
             let mut v = b.0.borrow_mut();
             v.write(&(msg.len() as u16).to_be_bytes());
             v.write(&msg);
         }
-        match stack.tcp_connect(server, PORT, None, b.boxed(), now) {
+        match stack.tcp_connect(server.0, PORT, server.1, b.boxed(), now) {
             Ok(t) => {
                 sub.tcp = Some((t, b));
                 sub.deadline = Some(now + Duration::secs(5));
                 self.tcps.insert(t, id);
             }
-            Err(_) => sub.found = Some(Found::Failed(NameError::ServerFailed)),
+            Err(_) => self.next_server(stack, id, i, now),
         }
-        self.check_done(stack, id);
     }
 
     fn tcp_answer(&mut self, stack: &mut Stack, id: QueryId, t: TcpId, now: Time) {
@@ -361,6 +511,9 @@ impl Resolver {
         let sub = &mut q.subs[i];
         let Some(b) = sub.tcp.as_ref().map(|x| x.1.clone()) else { return };
         let got = b.0.borrow_mut().read_all();
+        if sub.found.is_some() {
+            return;
+        }
         sub.tcp_pending.extend_from_slice(&got);
         stack.tcp_ready(t, now);
         let p = &sub.tcp_pending;
@@ -369,8 +522,7 @@ impl Resolver {
         if !whole {
             // More to come, unless the server has finished or sent more than a message.
             if stack.tcp_peer_finished(t) || p.len() > 2 + 65535 {
-                sub.found = Some(Found::Failed(NameError::ServerFailed));
-                self.check_done(stack, id);
+                self.next_server(stack, id, i, now);
             }
             return;
         }
@@ -379,10 +531,7 @@ impl Resolver {
             dns::parse(&p[2..w]).ok().filter(|r| r.id == sub.id && r.question == (name, sub.kind));
         match r {
             Some(r) => self.take_response(stack, id, i, &r, now),
-            None => {
-                sub.found = Some(Found::Failed(NameError::ServerFailed));
-                self.check_done(stack, id);
-            }
+            None => self.next_server(stack, id, i, now),
         }
     }
 
@@ -432,72 +581,37 @@ impl Resolver {
                 }
             }
             rcode::NXDOMAIN => Found::NoName(negative_ttl(r)),
-            rcode::SERVFAIL | rcode::REFUSED => {
-                // Try the next server.
-                if let Some(q) = self.queries.get_mut(&id) {
-                    q.subs[i].refused = true;
+            code => {
+                // An old server that doesn't know EDNS says the question is malformed (RFC 6891,
+                // section 7): from now on, ask in the old way.
+                if let (rcode::FORMERR | rcode::NOTIMP, Some(q)) = (code, self.queries.get_mut(&id))
+                {
+                    q.subs[i].plain = true;
                 }
-                self.send(stack, id, i, now);
-                self.check_done(stack, id);
-                return;
+                return self.next_server(stack, id, i, now);
             }
-            _ => Found::Failed(NameError::ServerFailed),
         };
-        let name = q.name.clone();
-        self.store(&name, k, &found, now);
-        if let Some(q) = self.queries.get_mut(&id) {
-            q.subs[i].found = Some(found);
-        }
-        self.check_done(stack, id);
+        self.found(id, i, found, now);
+        self.check_done(stack, id, now);
     }
 
-    /// If both halves of a lookup are in, finishes it.
-    fn check_done(&mut self, stack: &mut Stack, id: QueryId) {
-        let Some(q) = self.queries.get(&id) else { return };
-        if q.subs.iter().any(|s| s.found.is_none()) {
-            return;
+    /// Answers a query's lookups if both halves are in, or one half with addresses and the
+    /// other has been waited for long enough. The query itself goes once both are in.
+    fn check_done(&mut self, stack: &mut Stack, id: QueryId, now: Time) {
+        let Some(q) = self.queries.get_mut(&id) else { return };
+        if q.grace.is_none() && q.subs.iter().any(|s| matches!(s.found, Some(Found::Addresses(..))))
+        {
+            q.grace = Some(now + GRACE);
         }
-        let q = self.queries.remove(&id).expect("present");
-        let mut v6 = Vec::new();
-        let mut v4 = Vec::new();
-        let mut errors = Vec::new();
-        for s in q.subs {
-            match s.found.clone() {
-                Some(Found::Addresses(a, _)) => {
-                    for x in a {
-                        if x.is_ipv6() { v6.push(x) } else { v4.push(x) }
-                    }
-                }
-                Some(Found::NoData(_)) | Some(Found::NoName(_)) => errors.push(NameError::NotFound),
-                Some(Found::Failed(e)) => errors.push(e),
-                None => {}
+        if q.ready(now) {
+            let result = answer(&q.subs, stack.has_ipv6_beyond_link());
+            for a in core::mem::take(&mut q.askers) {
+                self.done.push_back((a, result.clone()));
             }
-            self.close_sub(stack, s, Time(0));
         }
-        let result = if v6.is_empty() && v4.is_empty() {
-            // Prefer the most telling reason: a failure over "not found" only if no server said
-            // the name doesn't exist.
-            let e = if errors.contains(&NameError::NotFound) {
-                NameError::NotFound
-            } else {
-                errors.first().copied().unwrap_or(NameError::NotFound)
-            };
-            Err(e)
-        } else {
-            // IPv6 first when this machine can reach beyond its link over it (RFC 6724's
-            // rules, simplified); then the families alternate (RFC 8305, section 4).
-            let (first, second) = if stack.has_ipv6_beyond_link() { (v6, v4) } else { (v4, v6) };
-            let mut out = Vec::new();
-            let (mut a, mut b) = (first.into_iter(), second.into_iter());
-            loop {
-                match (a.next(), b.next()) {
-                    (None, None) => break,
-                    (x, y) => out.extend(x.into_iter().chain(y)),
-                }
-            }
-            Ok(out)
-        };
-        self.done.push_back((id, result));
+        if q.complete() {
+            self.drop_query(stack, id, now);
+        }
     }
 
     fn close_sub(&mut self, stack: &mut Stack, s: Sub, now: Time) {
@@ -513,6 +627,7 @@ impl Resolver {
 
     /// Runs the timers: questions not answered in time go to the next server, or give up.
     pub fn poll(&mut self, stack: &mut Stack, now: Time) -> Option<Time> {
+        self.check_servers(stack);
         let due: Vec<(QueryId, usize)> = self
             .queries
             .iter()
@@ -525,17 +640,58 @@ impl Resolver {
             })
             .collect();
         for (id, i) in due {
-            let tcp = self.queries.get_mut(&id).and_then(|q| q.subs[i].tcp.take());
-            if let Some((t, _)) = tcp {
-                self.tcps.remove(&t);
-                stack.tcp_abort(t, now);
-            }
             self.send(stack, id, i, now);
-            self.check_done(stack, id);
+            self.check_done(stack, id, now);
+        }
+        // Lookups that have waited long enough for the second half.
+        let over = |q: &Query| !q.askers.is_empty() && q.grace.is_some_and(|g| g <= now);
+        let ready: Vec<QueryId> =
+            self.queries.iter().filter(|(_, q)| over(q)).map(|(id, _)| *id).collect();
+        for id in ready {
+            self.check_done(stack, id, now);
         }
         // (Not of the halves already answered, whose time may be past.)
         let waiting = self.queries.values().flat_map(|q| &q.subs).filter(|s| s.found.is_none());
-        waiting.map(|s| s.deadline).fold(None, earliest)
+        let next = waiting.map(|s| s.deadline).fold(None, earliest);
+        let graces = self.queries.values().filter(|q| !q.askers.is_empty()).map(|q| q.grace);
+        graces.fold(next, earliest)
+    }
+}
+
+/// What a lookup answers, from what was found of each family so far.
+fn answer(subs: &[Sub], ipv6_first: bool) -> Result<Vec<IpAddr>, NameError> {
+    let mut v6 = Vec::new();
+    let mut v4 = Vec::new();
+    let mut failure = None;
+    let mut no_name = false;
+    for s in subs {
+        match &s.found {
+            Some(Found::Addresses(a, _)) => {
+                for x in a {
+                    if x.is_ipv6() { v6.push(*x) } else { v4.push(*x) }
+                }
+            }
+            Some(Found::NoName(_)) => no_name = true,
+            Some(Found::Failed(e)) => failure = failure.or(Some(*e)),
+            Some(Found::NoData(_)) | None => {}
+        }
+    }
+    if v6.is_empty() && v4.is_empty() {
+        // "No such name" settles both families. "None of this kind" doesn't: if the other kind
+        // couldn't be asked, that failure is the truth.
+        let e = if no_name { None } else { failure };
+        return Err(e.unwrap_or(NameError::NotFound));
+    }
+    // IPv6 first when this machine can reach beyond its link over it (RFC 6724's rules,
+    // simplified); then the families alternate (RFC 8305, section 4).
+    let (first, second) = if ipv6_first { (v6, v4) } else { (v4, v6) };
+    let mut out = Vec::new();
+    let (mut a, mut b) = (first.into_iter(), second.into_iter());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ok(out),
+            (x, y) => out.extend(x.into_iter().chain(y)),
+        }
     }
 }
 

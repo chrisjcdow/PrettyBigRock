@@ -63,6 +63,9 @@ pub struct Packet<'a> {
     /// Set when the packet is a fragment; then `payload` is this piece, and `next_header` is
     /// [`protocol::FRAGMENT`].
     pub fragment: Option<Fragment>,
+    /// Whether it has a fragment header, though it may be the whole packet (an "atomic"
+    /// fragment, RFC 6946).
+    pub fragment_header: bool,
     /// The whole packet, cut to its stated length (ICMPv6 errors quote it).
     pub packet: &'a [u8],
     /// Where in `packet` the payload starts.
@@ -127,6 +130,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
     let mut next_at = 6;
     let mut at = HEADER;
     let mut fragment = None;
+    let mut fragment_header = false;
     for n in 0..=MAX_EXTENSIONS {
         match next {
             protocol::HOP_BY_HOP | protocol::DEST_OPTIONS | protocol::ROUTING
@@ -138,7 +142,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
                 // Hop-by-hop options may only come straight after the fixed header.
                 return Err(Refused {
                     reason: Discard::Malformed,
-                    problem: Some((problem::NEXT_HEADER, previous_next_header_at(at))),
+                    problem: Some((problem::NEXT_HEADER, next_at as u32)),
                 });
             }
             protocol::HOP_BY_HOP | protocol::DEST_OPTIONS => {
@@ -192,6 +196,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
                 }
                 // A fragment that is in fact the whole packet (offset 0, no more): RFC 8200
                 // says to treat it as reassembled at once.
+                fragment_header = true;
                 next_at = at;
                 at += 8;
                 if f.offset == 0 && !f.more {
@@ -212,6 +217,7 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
         traffic_class: ((be16(p, 0) >> 4) & 0xff) as u8,
         next_header: next,
         fragment,
+        fragment_header,
         packet: p,
         payload_start: at,
         next_header_at: next_at,
@@ -219,11 +225,26 @@ pub fn parse(p: &[u8]) -> Result<Packet<'_>, Refused> {
     })
 }
 
-/// Where the "next header" field that named the header at `at` is (for a parameter problem):
-/// the fixed header's is byte 6; an extension header's is its first byte. Only used for the
-/// hop-by-hop rule, where the naming header is the one just before.
-fn previous_next_header_at(at: usize) -> u32 {
-    if at == HEADER { 6 } else { at as u32 }
+/// Whether a first fragment's piece `p`, whose first header is of kind `next`, holds every header
+/// up to and including the payload's own (RFC 8200, section 4.5; RFC 7112). One that doesn't
+/// hides what it carries from a firewall that looks at first fragments, which is all it is for.
+pub fn whole_header_chain(mut next: u8, p: &[u8]) -> bool {
+    let mut at = 0;
+    for _ in 0..=MAX_EXTENSIONS {
+        let own = match next {
+            protocol::HOP_BY_HOP | protocol::DEST_OPTIONS | protocol::ROUTING => {
+                let Ok(len) = extension_len(p, at) else { return false };
+                next = p[at];
+                at += len;
+                continue;
+            }
+            protocol::TCP => crate::wire::tcp::HEADER,
+            protocol::UDP | protocol::ICMPV6 => 8,
+            _ => 0,
+        };
+        return p.len() - at >= own;
+    }
+    false
 }
 
 /// The length of the extension header at `at` (8 bytes per unit, the first 8 not counted).
