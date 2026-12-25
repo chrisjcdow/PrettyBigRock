@@ -34,14 +34,16 @@ don't follow, with the reason.
 | UDP sockets, TCP connections | 16,384 each | `stack/udp.rs`, `stack/tcp/mod.rs` |
 | Half-open TCP connections | 1024, then SYN cookies | `stack/tcp/mod.rs` |
 | Connections waiting to be accepted | 64 a listener | `stack/tcp/mod.rs` |
-| Fragments being reassembled | 64 packets, 256 KiB held, 30 s | `stack/reassembly.rs` |
-| Neighbour caches | 256 a card; 64 frames a neighbour and 256 KiB a card waiting | `stack/neighbour.rs` |
+| Fragments being reassembled | 64 packets, 256 KiB held, 30 s; 16 and 128 KiB from one sender; 128 pieces a packet | `stack/reassembly.rs` |
+| Neighbour caches | 256 a card, 64 of them only to answer; 64 frames a neighbour and 256 KiB a card waiting | `stack/neighbour.rs` |
+| Lookups, pings, unread datagrams an app | 32, 8, 4 MiB | `dns.rs`, `stack/icmp.rs`, `stack/udp.rs` |
+| SACK pieces remembered | 128 a connection | `stack/tcp/conn.rs` |
 | Out-of-order TCP data | 32 pieces a connection, in the app's own ring | `stack/tcp/conn.rs` |
 | DNS cache | 4096 names | `dns.rs` |
-| ICMP errors, echo replies, TCP resets, challenge ACKs | 10, 100, 100 and 100 a second | `stack/icmp.rs`, `stack/tcp/mod.rs` |
+| ICMP errors, echo replies, TCP resets; challenge ACKs | 10, 100 and 100 a second; 2 a second a connection | `stack/icmp.rs`, `stack/tcp/mod.rs` |
 | Prefixes, routers, DNS servers from routers | 16, 8 and 4 a card | `stack/slaac.rs` |
 | Path MTUs remembered | 256, ten minutes each | `stack/ip.rs` |
-| Frames waiting to be sent | 4096 | `stack/mod.rs` |
+| Frames waiting to be sent | 4096, 8 MiB | `stack/mod.rs` |
 
 Each limit reached is counted, and reported once as `Event::Limit`.
 

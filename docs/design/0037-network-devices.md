@@ -287,6 +287,11 @@ firmware.
 - Several queues and cores for one card, at speeds beyond a gigabit (M14).
 
 ## Changes
+- 25 December 2026 (the network stack's review): the service asks about a card's link after opening
+  it, not before, so a change between the two isn't lost; the RTL8168's interrupts come back on
+  after a broken ring; the virtio queue reads a used entry only after the index that covers it (a
+  fence ARM64 needs); a card that can't be attached is tried again; and a card is known by its
+  hardware address, since the device manager numbers its devices afresh when it restarts.
 
 - 16 December 2026: **release images carry the RTL8168E's PHY patch** (Chris's decision, on my
   recommendation, after Roxy's visit 1b, `docs/roxy/m8-visit-1.md`). Twenty starts, ten with

@@ -56,8 +56,8 @@ has bits set. It returns a **kind**:
 - `3` (gone, from interface version 1.2): every capability carrying a watched badge has gone;
   the result is the badge (note 0013, section 1).
 
-If several are ready, notification bits are delivered first, so events from drivers aren't
-starved by a flood of requests, then gone notices, then calls.
+If several are ready, they take turns: after bits, gone notices are looked for first, then calls,
+then bits again. So none of them can be starved by a flood of another (Changes, 25 December 2026).
 
 **`endpoint_reply(reply h)`.** Sends the receiver's message page back as the reply, and
 consumes the reply handle (it becomes invalid, whatever the outcome). If the caller has gone
@@ -402,6 +402,10 @@ GPL-3.0-or-later, with a statement that its output is MIT-licensed.
 - Moving a reply capability to another process (for a service that passes work to a helper).
 
 ## Changes
+- 25 December 2026 (M8, the network stack's review): **what a receive brings takes turns.** Bits used
+  to come first always. But a program that rings a service's doorbell without pause then keeps the
+  service from every call, and from the gone notice that says the program has lost its right to
+  ring, so taking the network back from such a program never took effect.
 - 18 December 2026 (M8 stage 7): the ring protocol says where a full fence is needed: between
   storing `head` or `tail` and reading the other side's flag, and between setting one's own flag
   and looking again. Without them a wake-up could be lost; `testnet.py`'s hostile mode found it

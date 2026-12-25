@@ -2258,3 +2258,24 @@ question: fiat-crypto's proven field arithmetic, vendored, and the rest ours.
   of writing a "—", `read_to_string` refused the whole file, and the log seemed empty.
 - The self-test's clock check had a fixed limit of 1,000 ns, too little for an emulated machine that
   is slow between two calls; it now works out how much is right.
+
+25 December, the network stack's own review, round 1 (Chris agreed to it before stage 9): four
+sessions, on the local network, IP and names, TCP, and the service with its cards.
+- About ninety findings, listed in note 0038's Changes. This code had 130 host tests, a cross-check
+  against `testnet.py`, fuzzers and a hostile mode, and still lost connections every day the
+  temporary address changed. **What the tests had in common**: one card, one address of each kind,
+  a server that broadcasts, a reader that keeps up, and runs of a few minutes.
+- The simulation of whole connections (seeded loss, reordering, slow readers) was the reviewer's idea
+  and found a fault between two honest stacks in seconds. It stays, 60 connections with the tests.
+- **Two findings only made sense together**: the service heard that an app had lost the network
+  through the same endpoint the app's doorbell led to, and the kernel always brought rings first.
+  Kernel receives now take turns (note 0008).
+- A connection we open is `held` until the service has heard that it is open: whoever drives
+  `lib/net` must call `tcp_ready` on `TcpConnected`, or nothing is sent.
+- The logic of `services/net` still has no host tests. The limits per app went into `lib/net` so
+  that they do.
+
+25 December, stage 9 begun while the reviewers worked (note 0042): builds are **reproducible**. Two
+release builds on Impala, in different folders with different toolchain and Cargo folders, time
+zone, language and umask, are the same in every file (`cargo xtask compare A B`). The data disk's
+clock and ID were the only things in the way. `lib/release` reads and checks signed manifests.

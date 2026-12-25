@@ -58,8 +58,7 @@ capability carrying it is gone.
   | 2 | Notification bits (note 0008) | The bits |
   | 3 | **Gone**: every capability carrying a watched badge has gone | The badge |
 
-  When several are ready, notification bits come first, then gone notices, then messages, so a
-  service frees records before it takes on more work.
+  When several are ready they take turns (note 0008, Changes, 25 December 2026).
 - **Each notice is delivered once.** A badge minted twice with `endpoint_mint_watched` has two
   records and gives two notices. Services should never reuse a badge value while a record for
   it may still exist; the library's object table (note 0014) puts a generation number in every
@@ -187,6 +186,8 @@ wall-clock field. No new error codes or rights.
 - Whether a supervisor should be able to tie a process to someone other than its creator.
 
 ## Changes
+- 25 December 2026: gone notices, notification bits and messages take turns, instead of bits always
+  first (note 0008, Changes).
 - 2 November 2026: first draft, for discussion with Chris; accepted by Chris the same day.
 - 2 November 2026, built (M5 stage 1): badge 0 is refused for watched and derived badges; the
   wall-clock field is the loader's reading, not adjusted; a badge record's count is kept by the

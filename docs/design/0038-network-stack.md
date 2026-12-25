@@ -117,10 +117,17 @@ The table goes into `lib/net`'s README with, for each protocol, every "should" w
   is accepted only from the server asked, to the port and ID used, for the question asked; any
   records in it outside what was asked are ignored ("bailiwick" checks).
 - **The cache**: answers kept for their stated lifetime, at most a day; "no such name" kept as
-  RFC 2308 says; at most 4096 entries, the least recently used going first.
+  RFC 2308 says, a failure for five seconds (RFC 9520); at most 4096 entries, the least recently
+  used going first. It is emptied whenever an address, a link or the list of servers changes: it
+  belongs to the network it was filled on.
+- **One question for everyone** who asks for a name at the same time, and once one family's
+  addresses are in, a quarter of a second for the other's (some home routers never answer about
+  IPv6).
 - **Names an app may look up**: with `network internet`, any; with `network local` only, only
   names that stay on the local network: `localhost`, and `.local` names once multicast DNS comes
-  (an open question). So a `local` app can't leak data out through DNS questions.
+  (an open question). Nor may it send to ports 53 and 853 itself, except on its own machine: the
+  home router's DNS server is on the local network, and passes questions on. (What else a
+  router's own services would pass on for it, such as a web proxy, isn't stopped.)
 - DNSSEC validation and encrypted DNS (DNS over TLS, RFC 7858, or HTTPS) are open questions for
   after note 0039.
 
@@ -135,6 +142,10 @@ which**, as it does for files (note 0017):
 | `network internet` | Connect to and send to any address; look up any name. Includes `local` |
 | `network listen PORT` | Accept connections, or receive datagrams, on that TCP or UDP port (one line each). System apps only in M8 |
 
+A UDP socket on a port the stack chose, which needs no `listen`, hears only from addresses it has
+sent to (or, having sent to a group, from this network); over loopback, only from its own app or
+one that may listen.
+
 - The rules file (note 0017, section 5) gains `allow APP network local|internet`, `deny APP
   network`, `allow APP listen PORT`. A system app's manifest is granted unless a rule denies it,
   as for places.
@@ -146,7 +157,9 @@ which**, as it does for files (note 0017):
   reach no other app over loopback: apps still don't talk to each other unless connected
   (DESIGN.md section 7.1).
 - **Taking it back** (the permissions viewer's revoke, or the app ending): the badge is revoked,
-  the service is told (a watched badge) and closes every socket made through it, at once.
+  the service is told (a watched badge) and closes every socket made through it, at once:
+  connections are reset, whatever was still to be sent, and lookups, pings and connections being
+  made are given up.
 - **The permissions viewer** shows each app's network level, and how many connections it has
   open; **`pbr.sysinfo`** gains the addresses, routes and DNS servers.
 - **Coming later on the same capability**: narrower grants ("only api.example.com"), a per-app
@@ -201,14 +214,16 @@ Both sides check the other's indexes (note 0008's rules); a broken ring closes t
 
 | What | Limit |
 |------|-------|
-| Sockets per app | 256 (all of an app's capabilities together) |
-| Connections in all | 16,384 in M8 |
+| Sockets per app | 256 (all of an app's capabilities together, connections being made included) |
+| Lookups, pings and unread datagrams per app | 32, 8 and 4 MiB |
+| Connections in all | 16,384 in M8; when full, the one longest in TIME-WAIT makes room, or the one whose app let go of it longest ago |
 | Half-open TCP connections | 1024; beyond that, SYN cookies (no state kept until the handshake completes) |
-| Fragments being reassembled | 64 packets, 256 KiB in all, 30 seconds each (RFC 8900's advice) |
-| Neighbour caches | 256 entries a card, entries only for addresses we asked about |
+| Fragments being reassembled | 64 packets, 256 KiB in all, 30 seconds each (RFC 8900's advice), 16 packets and 128 KiB from one sender, 128 pieces a packet; the oldest makes room |
+| Neighbour caches | 256 entries a card, entries only for addresses we asked about; at most 64 of them only to answer someone; never at a router's expense |
 | DNS cache | 4096 entries |
 | ICMP errors sent | 10 a second, then dropped (RFC 1812's token bucket, also for IPv6's 4443) |
-| Router advertisements | 16 prefixes and 8 routers a card; more are ignored |
+| Router advertisements | 16 prefixes, 8 routers and 4 DNS servers a card; a new one takes the place of the stalest |
+| IPv6 addresses | 64 a card, 3 temporary ones a prefix |
 
 Every hash table is keyed with a secret from note 0036, made at the service's start, so nobody can
 choose packets that land in one bucket. Each limit reached is logged once, at `warning`, and
@@ -292,9 +307,13 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Open questions
 
-- **A review whose only job is to break this stack**, as note 0039's work has had: neighbours,
-  multicast, reassembly, TCP, DNS and DHCP. That one only touched it, and found the three faults
-  above ("Changes", 25 December 2026).
+- Smaller things the stack's review left ("Changes", 25 December 2026): a new connection that reuses a
+  port in TIME-WAIT waits about a second (RFC 6191 would let it in); segments made small after two
+  timeouts stay small for the connection's life; an app can't turn off Nagle's algorithm; a UDP
+  app isn't told of "port unreachable"; MLD says nothing when a group is left; RFC 4191's router
+  preferences are ignored; a lease of under a minute is used for a minute.
+- Names that lead to addresses on this machine or network (DNS rebinding) are answered as they are,
+  and questions don't mix capitals to be harder to forge ("0x20").
 - A network where every DNS answer takes more than two seconds never resolves a name, if it has
   more than one DNS server: each try gives up the one before. (A satellite link might.)
 - Multicast DNS and service discovery (`.local` names, printers, M12's printing).
@@ -305,6 +324,30 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 - Several threads, by connection (section 9), if Roxy's measurement says so.
 
 ## Changes
+
+- 25 December 2026 (M8, **the stack's own review**, round 1, four sessions with nothing to do but
+  break it): about ninety findings, nearly all with a test that failed before. What mattered most:
+  - **With nobody attacking.** IPv6 connections stalled when the day's temporary address was
+    replaced, and a machine with one never answered at its stable address: a connection now goes
+    on from the address it has. DHCP never recovered once the card had made itself a 169.254
+    address (a power cut, with the router slower to start). A connection whose receiver shut
+    its window with data on its way died after five minutes. After exactly 4 GiB a connection
+    could put every later byte one place out. A home router that ignores questions about IPv6
+    made every lookup take 11 seconds. An app that had read everything often wasn't told the
+    other end had finished.
+  - **From an app.** Taking the network back let a connection go on sending for as long as the app
+    kept its ring full, and never took effect at all on an app that rang its doorbell without pause
+    (note 0008, Changes). 64 MiB of unread datagrams ended the service. Two apps without `listen`
+    could talk over loopback, and a `local` app could ask the router's DNS server anything.
+  - **From the network.** A hundred pings a second from made-up neighbours cut the machine off; one
+    advertisement shut out the real router for good, or left the service spinning; sixty-four
+    small fragments stopped all reassembly; "packet too big" was believed about anything;
+    quick connections filled the table with TIME-WAIT; what one connection's challenge ACKs did
+    showed on another (CVE-2016-5696).
+  - **Congestion control** follows RFC 6675 with SACK, grows only while the window is what holds a
+    connection back, cuts from what was on its way, and starts again gently after a pause.
+  - A simulation of whole connections over bad paths runs with the tests (60 of them; 1,500 by
+    hand). It found the shut window between two honest stacks.
 
 - 25 December 2026 (M8 stage 8b, the review of note 0039's work, which reached here): **three
   faults in the stack, fixed.**
