@@ -644,6 +644,11 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
             other => return Err(format!("{what} under a local grant answered {other:?}")),
         }
     }
+    match Connection::connect(&local, "169.254.1.1", 53, 1_000) {
+        Err(pbr_socket::Error::Network(NetworkError::NotAllowed)) => {}
+        Err(e) => return Err(format!("asking a DNS server under a local grant answered {e:?}")),
+        Ok(_) => return Err("a local grant reached a DNS server".into()),
+    }
     local.resolve("localhost").map_err(|e| format!("localhost under a local grant: {e}"))?;
     let counts = ctl.counts().map_err(|e| format!("counts: {e}"))?;
     // Two grants; two UDP sockets, a listener and both ends of a connection.
@@ -657,7 +662,22 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
         other => return Err(format!("the internet grant's sockets: {other:?}")),
     }
 
-    // Taking the internet grant back: its sockets go with it, in the kernel and the service.
+    // Taking the internet grant back: its sockets go with it, in the kernel and the service. Even
+    // from an app that rings the service's doorbell without pause, which must not keep the
+    // service from anything else, least of all from hearing of this.
+    let rings = tcp.1.socket().rings().map_err(|e| format!("a connection's doorbells: {e}"))?;
+    let ringer = granite::thread::spawn(move || {
+        let end = time::after_ms(10_000);
+        while time::now() < end && rings.to_service.signal(u64::MAX >> 4).is_ok() {}
+    })
+    .map_err(|e| format!("starting a thread: {e}"))?;
+    time::sleep_ms(50);
+    let asked = time::now();
+    ctl.counts().map_err(|e| format!("counts, with a doorbell ringing: {e}"))?;
+    let waited = (time::now() - asked) / 1_000_000;
+    if waited > 2_000 {
+        return Err(format!("a call waited {waited} ms for another app's doorbell"));
+    }
     kept.0.revoke().map_err(|e| format!("revoking: {e}"))?;
     let gone = [("the grant", kernel_error(net.grant())), ("a socket", kernel_error(udp.state()))];
     for (what, e) in gone {
@@ -665,7 +685,13 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
             return Err(format!("{what}, after the grant was revoked, answered {e:?}"));
         }
     }
-    drop((kept, net, udp, other, local, tcp));
+    // With the last capability gone the service hears of it, and the doorbell stops working.
+    drop(kept);
+    ringer.join().map_err(|e| format!("joining the ringer: {e}"))?;
+    if time::now() - asked > 9_000_000_000 {
+        return Err("the doorbell still rang after the grant was revoked".into());
+    }
+    drop((net, udp, other, local, tcp));
     // The service hears of each capability going; give it a moment.
     let end = time::after_ms(5_000);
     loop {
@@ -683,7 +709,8 @@ pub fn run(sup: &Supervisor, card: bool) -> Result<String, String> {
     }
     Ok(format!(
         "{pinged}; localhost looked up; a datagram and {} KiB each way over TCP, over loopback; \
-         a local grant's refusals; a grant taken back{}{}",
+         a local grant's refusals; a grant taken back from an app ringing \
+         without pause{}{}",
         TOTAL / 1024,
         test_net.map_or(String::new(), |t| format!("; {t}")),
         attacked.map_or(String::new(), |t| format!("; {t}"))

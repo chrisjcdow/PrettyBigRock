@@ -417,8 +417,8 @@ fn a_large_udp_datagram_goes_in_fragments_and_comes_back_whole() {
     let data: Vec<u8> = (0..20000u32).map(|i| (i % 251) as u8).collect();
     for to in [IpAddr::V4(IP_B), IpAddr::V6(LL_B)] {
         let sa = w.a.udp_open(0).unwrap();
-        let sb = w.b.udp_open(0).unwrap();
-        let port_b = w.b.udp_port(sb).unwrap();
+        let port_b = if to.is_ipv4() { 7000 } else { 7001 };
+        let sb = w.b.udp_open(port_b).unwrap();
         assert!(super::udp::MAX_DATAGRAM >= data.len());
         w.a.udp_send(sa, to, port_b, &data, None, w.now).unwrap();
         w.settle();

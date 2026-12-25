@@ -26,6 +26,8 @@ pub struct PingId(pub u32);
 
 /// The most pings waiting for an answer.
 pub const MAX_PINGS: usize = 64;
+/// The most of those one app may have.
+const MAX_PINGS_EACH: usize = 8;
 /// The bytes a ping carries (as the usual `ping` tools send).
 const PING_DATA: usize = 56;
 
@@ -66,6 +68,7 @@ impl Bucket {
 
 struct Ping {
     id: PingId,
+    owner: u64,
     dst: IpAddr,
     seq: u16,
     sent: Time,
@@ -490,19 +493,27 @@ impl Stack {
 
     /// Sends a ping to `dst`; [`Event::Ping`] says how it went, within `timeout`.
     pub fn ping(&mut self, dst: IpAddr, timeout: Duration, now: Time) -> Result<PingId, Error> {
-        self.ping_on(None, dst, timeout, now)
+        self.ping_for(0, None, dst, timeout, now)
     }
 
-    /// The same, from card `only` if given: for a link-local address, which means something
-    /// on one card only.
-    pub fn ping_on(
+    /// Forgets `owner`'s pings: nobody waits for them any more.
+    pub fn ping_cancel(&mut self, owner: u64) {
+        self.icmp.pings.retain(|_, p| p.owner != owner);
+    }
+
+    /// The same for `owner`, a number that tells one app from another (0 is the service itself),
+    /// and from card `only` if given: for a link-local address, which means something on one card
+    /// only.
+    pub fn ping_for(
         &mut self,
+        owner: u64,
         only: Option<CardId>,
         dst: IpAddr,
         timeout: Duration,
         now: Time,
     ) -> Result<PingId, Error> {
-        if self.icmp.pings.len() >= MAX_PINGS {
+        let theirs = self.icmp.pings.values().filter(|p| p.owner == owner).count();
+        if self.icmp.pings.len() >= MAX_PINGS || owner != 0 && theirs >= MAX_PINGS_EACH {
             self.limit(Limit::Pings);
             return Err(Error::TooMany);
         }
@@ -547,7 +558,9 @@ impl Stack {
             }
             _ => return Err(Error::BadAddress),
         }
-        self.icmp.pings.insert(ident, Ping { id, dst, seq, sent: now, deadline: now + timeout });
+        self.icmp
+            .pings
+            .insert(ident, Ping { id, owner, dst, seq, sent: now, deadline: now + timeout });
         Ok(id)
     }
 

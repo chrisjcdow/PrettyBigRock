@@ -101,6 +101,9 @@ enum Kind {
     },
 }
 
+/// DNS, and DNS over TLS.
+const DNS_PORTS: [u16; 2] = [53, 853];
+
 /// A TCP connection being made for `connect`: looked up, then tried address by address as
 /// Happy Eyeballs says (RFC 8305).
 pub struct Connect {
@@ -287,6 +290,28 @@ impl Service {
         grant.level == Level::Internet || self.stack.is_local(a)
     }
 
+    /// Whether `grant` may send to `port` at `a`. A `local` app may not ask a DNS server
+    /// anything of its own: the home router's is on this network, and passes any question on to
+    /// the internet, with whatever the app has written into the name.
+    fn allowed_port(&self, grant: &Grant, a: IpAddr, port: u16) -> bool {
+        let dns = DNS_PORTS.contains(&port) && !a.is_loopback();
+        self.allowed(grant, a) && (grant.level == Level::Internet || !dns)
+    }
+
+    /// How many sockets a grant has, with those being made for it.
+    fn socket_count(&self, grant: u64) -> usize {
+        let making = self.connects.values().filter(|c| c.grant == grant).count();
+        self.grants.get(&grant).map_or(0, |g| g.sockets.len()) + making
+    }
+
+    /// Ends the connections being made for a grant that has gone.
+    pub fn cancel_connects(&mut self, grant: u64) {
+        let theirs = self.connects.iter().filter(|(_, c)| c.grant == grant);
+        for n in theirs.map(|(n, _)| *n).collect::<Vec<u64>>() {
+            self.connect_done(n, Err(NetworkError::Gone));
+        }
+    }
+
     /// Records a new socket under its grant. Answers its badge, or `None` at the limit.
     fn add_socket(&mut self, grant: u64, kind: Kind) -> Option<u64> {
         let badge = self.socket_badge();
@@ -316,6 +341,12 @@ impl Service {
     /// Closes a socket: the app let go of it, or its grant went. A connection with data left
     /// unread is reset; otherwise it finishes sending what the app wrote, then closes.
     pub fn close_socket(&mut self, badge: u64) {
+        self.end_socket(badge, false);
+    }
+
+    /// The same; with `at_once`, a connection is reset whatever is still to be sent (its app has
+    /// lost the right to the network).
+    pub fn end_socket(&mut self, badge: u64, at_once: bool) {
         let Some(s) = self.sockets.remove(&badge) else { return };
         self.unfile_socket(badge);
         if let Some(g) = self.grants.get_mut(&s.grant) {
@@ -325,8 +356,12 @@ impl Service {
         match s.kind {
             Kind::Tcp { id: Some(id), rings, .. } => {
                 self.by_tcp.remove(&id);
-                let unread = rings.borrow().unread();
-                self.stack.tcp_release(id, unread, now);
+                if at_once {
+                    self.stack.tcp_abort(id, now);
+                } else {
+                    let unread = rings.borrow().unread();
+                    self.stack.tcp_release(id, unread, now);
+                }
             }
             Kind::Tcp { id: None, .. } => {}
             Kind::Udp { id, waiting } => {
@@ -534,7 +569,9 @@ impl Service {
         let Some(g) = self.grants.get(&grant) else {
             return self.connect_done(n, Err(NetworkError::Gone));
         };
-        let allowed: Vec<IpAddr> = addrs.iter().copied().filter(|a| self.allowed(g, *a)).collect();
+        let port = c.port;
+        let may = |a: &IpAddr| self.allowed_port(g, *a, port);
+        let allowed: Vec<IpAddr> = addrs.iter().copied().filter(may).collect();
         if allowed.is_empty() {
             return self.connect_done(n, Err(NetworkError::NotAllowed));
         }
@@ -646,6 +683,8 @@ impl Service {
             return;
         };
         self.watch_rings(badge);
+        // The app still has the right to it: what it has written may go.
+        self.stack.tcp_ready(id, now);
         if reply.ok(OutCap::derived(badge, SOCKET_RIGHTS), &net_address(remote.0, None)).is_err() {
             self.close_socket(badge);
         }
@@ -811,7 +850,8 @@ impl NetworkCalls<'_> {
 
 impl network::Server for NetworkCalls<'_> {
     fn resolve(&mut self, name: alloc::string::String, reply: network::resolve::Reply) {
-        let Some(g) = self.granted(reply.badge()) else {
+        let grant = reply.badge();
+        let Some(g) = self.granted(grant) else {
             let _ = reply.err(NetworkError::Gone);
             return;
         };
@@ -822,7 +862,7 @@ impl network::Server for NetworkCalls<'_> {
         let s = &mut *self.0;
         // A lookup refused at once (a malformed name) answers at once; anything else answers
         // when the resolver finishes it.
-        let q = s.resolver.resolve(&mut s.stack, &name, Service::now());
+        let q = s.resolver.resolve_for(grant, &mut s.stack, &name, Service::now());
         match q {
             Ok(q) => {
                 s.lookups.insert(q, Asker::App(reply));
@@ -854,7 +894,7 @@ impl network::Server for NetworkCalls<'_> {
             let _ = reply.err(NetworkError::NotAllowed);
             return;
         }
-        if g.sockets.len() >= MAX_SOCKETS_PER_GRANT {
+        if self.0.socket_count(grant) >= MAX_SOCKETS_PER_GRANT {
             let _ = reply.err(NetworkError::TooMany);
             return;
         }
@@ -883,7 +923,7 @@ impl network::Server for NetworkCalls<'_> {
                 error: NetworkError::Unreachable,
             },
         );
-        if let Err(e) = s.lookup(&host, Asker::Connect(n), now) {
+        if let Err(e) = s.lookup(grant, &host, Asker::Connect(n), now) {
             s.connect_done(n, Err(name_error(e)));
             return;
         }
@@ -957,7 +997,8 @@ impl network::Server for NetworkCalls<'_> {
     }
 
     fn ping(&mut self, address: network::Address, timeout_ms: u32, reply: network::ping::Reply) {
-        let Some(g) = self.granted(reply.badge()) else {
+        let grant = reply.badge();
+        let Some(g) = self.granted(grant) else {
             let _ = reply.err(NetworkError::Gone);
             return;
         };
@@ -971,7 +1012,7 @@ impl network::Server for NetworkCalls<'_> {
         }
         let s = &mut *self.0;
         let wait = Duration::ms(u64::from(timeout_ms.min(MAX_WAIT_MS)));
-        match s.stack.ping_on(card, a, wait, Service::now()) {
+        match s.stack.ping_for(grant, card, a, wait, Service::now()) {
             Ok(id) => {
                 s.pings.insert(id, reply);
             }
@@ -1119,7 +1160,7 @@ impl socket::Server for SocketCalls<'_> {
             let _ = reply.err(SocketError::BadArgument);
             return;
         }
-        if !s.allowed(g, a) {
+        if !s.allowed_port(g, a, port) {
             let _ = reply.err(SocketError::NotAllowed);
             return;
         }

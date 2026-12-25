@@ -56,9 +56,12 @@ pub struct Rings {
     /// the app asked for the doorbell (it waits for data, or for room) and the stack has since
     /// given it what it waited for, the badge goes on the list.
     notify: Option<(u64, Rc<RefCell<Vec<u64>>>)>,
-    /// The app's last indexes the main thread saw ([`Rings::progress`]): its send ring's
-    /// fullness and its receive ring's room.
-    seen: (usize, usize),
+    /// How far the app had come in each ring when last looked at ([`Rings::progress`]): how much it
+    /// had ever written, and ever read.
+    seen: (u64, u64),
+    /// How much the stack has ever let go of in the send ring, and put in the receive ring.
+    released: u64,
+    committed: u64,
     // The mapping last: the rings above point into it, and Rust drops fields in order.
     _mapping: Mapping,
     _memory: Memory,
@@ -108,7 +111,9 @@ impl Rings {
             recv,
             broken: false,
             notify: None,
-            seen: (0, c),
+            seen: (0, 0),
+            released: 0,
+            committed: 0,
             _mapping: mapping,
             _memory: memory,
         })))
@@ -134,7 +139,11 @@ impl Rings {
     /// Whether the app has done anything since last asked: written more to send, or read what
     /// was received. The main thread asks this of the sockets under a doorbell bit the app rang.
     pub fn progress(&mut self) -> bool {
-        let now = (self.send_len(), self.recv_room());
+        // (Not how full they are: an app that has read all that came since leaves its ring as empty
+        // as before, and the stack has to know it did.)
+        let waiting = self.recv.capacity() as usize - self.recv_room();
+        let now =
+            (self.released + self.send_len() as u64, self.committed.wrapping_sub(waiting as u64));
         let moved = now != self.seen;
         self.seen = now;
         moved
@@ -176,6 +185,7 @@ impl Buffers for RingBuffers {
         if r.broken {
             return;
         }
+        r.released += n as u64;
         let asked = r.send.release(n);
         if r.check(asked) {
             r.ask_app();
@@ -204,6 +214,7 @@ impl Buffers for RingBuffers {
         if r.broken {
             return;
         }
+        r.committed += n as u64;
         let asked = r.recv.commit(n);
         if r.check(asked) {
             r.ask_app();

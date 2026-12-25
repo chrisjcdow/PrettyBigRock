@@ -351,7 +351,7 @@ fn unread_datagrams_are_counted_by_who_owns_them() {
         drain(s);
         s.udp_receive(to).is_some()
     };
-    let greedy: Vec<UdpId> = (0..100).map(|_| s.udp_open_for(1, 0).unwrap()).collect();
+    let greedy: Vec<UdpId> = (0..100).map(|i| s.udp_open_for(1, 7000 + i).unwrap()).collect();
     for to in &greedy {
         let port = s.udp_port(*to).unwrap();
         s.udp_send(from, Ipv4Addr::LOCALHOST.into(), port, &data, None, T0).unwrap();
@@ -359,11 +359,122 @@ fn unread_datagrams_are_counted_by_who_owns_them() {
     }
     let last = *greedy.last().unwrap();
     assert!(!fill(&mut s, last), "its share is full");
-    let other = s.udp_open_for(2, 0).unwrap();
+    let other = s.udp_open_for(2, 7100).unwrap();
     assert!(fill(&mut s, other));
     // Closing its sockets gives the room back.
     for to in &greedy[..99] {
         s.udp_close(*to);
     }
     assert!(fill(&mut s, last));
+}
+
+/// An app with only `local` sends to neighbours that aren't there. (On IPv4 a /24 has 254; on
+/// IPv6 every link has 2^64.)
+#[test]
+fn one_apps_dead_neighbours_dont_shut_out_the_router() {
+    let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
+    let app = s.udp_open(0).unwrap();
+    let other = s.udp_open(0).unwrap();
+    // The router is known, and used.
+    s.udp_send(other, IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)), 53, b"x", None, T0).unwrap();
+    drain(&mut s);
+    s.receive(c, &arp_reply(MAC_R, IP_R, MAC_A, IP_A), T0);
+    assert_eq!(drain(&mut s).len(), 1, "to the router");
+    // Quiet for a minute and a half, so its entry goes stale; then the app begins.
+    let mut now = T0;
+    while now < T0 + Duration::secs(90) {
+        now = s.poll(now).filter(|t| *t > now).unwrap_or(T0 + Duration::secs(90));
+        s.poll(now);
+        drain(&mut s);
+    }
+    let mut n = 0u16;
+    let mut spray = |s: &mut Stack, now| {
+        for _ in 0..300 {
+            n += 1;
+            let to = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xdead, n);
+            assert!(s.is_local(IpAddr::V6(to)));
+            let _ = s.udp_send(app, IpAddr::V6(to), 9, b"x", None, now);
+        }
+    };
+    spray(&mut s, now);
+    let sent = drain(&mut s).len();
+    assert!(sent <= 300);
+    // Another app's datagram for the internet, and the router answering any question it is asked.
+    let mut through = 0;
+    for _ in 0..30 {
+        let _ = s.udp_send(other, IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)), 53, b"x", None, now);
+        for f in drain(&mut s) {
+            let e = ethernet::parse(&f).unwrap();
+            if e.ethertype == ethernet::ethertype::ARP {
+                s.receive(c, &arp_reply(MAC_R, IP_R, MAC_A, IP_A), now);
+            } else if e.dst == MAC_R {
+                through += 1;
+            }
+        }
+        now = now + Duration::secs(1);
+        s.poll(now);
+        spray(&mut s, now);
+    }
+    assert!(through >= 25, "{through} of 30 datagrams left for the internet");
+}
+
+/// Pings that nobody answers, from one app.
+#[test]
+fn one_apps_pings_leave_room_for_others() {
+    let (mut s, _) = stack(1, MAC_A, IP_A, LL_A);
+    let dead = IpAddr::V4(IP_B);
+    // A greedy app is told "too many" at some point...
+    while s.ping_for(1, None, dead, Duration::secs(60), T0).is_ok() {}
+    // ...and another app can still ping.
+    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    assert!(s.ping_for(2, None, local, Duration::secs(1), T0).is_ok());
+}
+
+/// Two apps, neither with the right to listen: "an app can reach no other app over loopback"
+/// (note 0038, section 5), even if both try. Each reaches itself, and one that may listen.
+#[test]
+fn apps_without_listen_cant_reach_each_other_over_loopback() {
+    let mut s = Stack::new([1; 32]);
+    let here = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let ids = [1, 1, 2].map(|app| s.udp_open_for(app, 0).unwrap());
+    let ports = ids.map(|i| s.udp_port(i).unwrap());
+    for (i, id) in ids.into_iter().enumerate() {
+        for port in ports {
+            s.udp_send(id, here, port, &[i as u8], None, T0).unwrap();
+        }
+    }
+    drain(&mut s);
+    let heard = |s: &mut Stack, id| {
+        let mut v: Vec<u8> = core::iter::from_fn(|| s.udp_receive(id)).map(|d| d.data[0]).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(heard(&mut s, ids[0]), [0, 1]);
+    assert_eq!(heard(&mut s, ids[2]), [2]);
+    let server = s.udp_open_for(2, 7000).unwrap();
+    s.udp_send(ids[0], here, 7000, b"q", None, T0).unwrap();
+    s.udp_send(server, here, ports[0], b"a", None, T0).unwrap();
+    drain(&mut s);
+    assert_eq!(heard(&mut s, server), [b'q']);
+    assert_eq!(heard(&mut s, ids[0]), [b'a']);
+}
+
+/// A socket on a port nobody asked for by number hears from whom it has sent to, and no other.
+#[test]
+fn a_chosen_port_hears_only_answers() {
+    let (mut s, c) = stack(1, MAC_A, IP_A, LL_A);
+    let id = s.udp_open(0).unwrap();
+    let port = s.udp_port(id).unwrap();
+    let from = |ip| frame_v4(MAC_A, ip, IP_A, protocol::UDP, &udp_v4(ip, IP_A, 9, port, b"x"));
+    s.receive(c, &from(IP_B), T0);
+    assert!(s.udp_receive(id).is_none());
+    s.udp_send(id, IP_B.into(), 9, b"q", None, T0).unwrap();
+    s.receive(c, &from(IP_B), T0);
+    s.receive(c, &from(IP_R), T0);
+    assert_eq!(s.udp_receive(id).unwrap().from, IpAddr::V4(IP_B));
+    assert!(s.udp_receive(id).is_none());
+    // A question to everyone may be answered by anyone on the network.
+    s.udp_send(id, Ipv4Addr::BROADCAST.into(), 9, b"q", None, T0).unwrap();
+    s.receive(c, &from(IP_R), T0);
+    assert_eq!(s.udp_receive(id).unwrap().from, IpAddr::V4(IP_R));
 }

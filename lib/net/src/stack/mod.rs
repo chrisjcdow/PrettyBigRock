@@ -161,8 +161,11 @@ const MAX_ROUTERS: usize = 8;
 /// The most frames waiting to be taken by [`Stack::transmit`]. The service takes them all
 /// after every call, so this is only reached if it stops doing so.
 pub const MAX_OUTBOX: usize = 4096;
-/// The most spare buffers kept for reuse.
+/// The most bytes in them: frames looped back may be 64 KiB each.
+const MAX_OUTBOX_BYTES: usize = 8 * 1024 * 1024;
+/// The most spare buffers kept for reuse, and the largest kept (a card's largest frame).
 const MAX_SPARE: usize = 256;
+const MAX_SPARE_SIZE: usize = 10_000;
 
 /// Numbers for `pbr.sysinfo`: what arrived, what was sent, and why packets were refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -278,6 +281,7 @@ pub struct Stack {
     cards: Vec<Card>,
     rng: Rng,
     outbox: VecDeque<(CardId, Vec<u8>)>,
+    outbox_bytes: usize,
     spare: Vec<Vec<u8>>,
     events: VecDeque<Event>,
     counters: Counters,
@@ -308,6 +312,7 @@ impl Stack {
             cards: Vec::new(),
             rng,
             outbox: VecDeque::new(),
+            outbox_bytes: 0,
             spare: Vec::new(),
             events: VecDeque::new(),
             counters: Counters::default(),
@@ -550,6 +555,7 @@ impl Stack {
     pub fn transmit(&mut self) -> Option<(CardId, Vec<u8>)> {
         loop {
             let (card, f) = self.outbox.pop_front()?;
+            self.outbox_bytes -= f.len();
             if card != LOOPBACK {
                 return Some((card, f));
             }
@@ -567,7 +573,7 @@ impl Stack {
 
     /// Gives back a buffer from [`Stack::transmit`].
     pub fn recycle(&mut self, mut buf: Vec<u8>) {
-        if self.spare.len() < MAX_SPARE {
+        if self.spare.len() < MAX_SPARE && buf.capacity() <= MAX_SPARE_SIZE {
             buf.clear();
             self.spare.push(buf);
         }
@@ -675,13 +681,14 @@ impl Stack {
 
     /// Queues a finished frame.
     fn queue(&mut self, card: CardId, mut frame: Vec<u8>) {
-        if self.outbox.len() >= MAX_OUTBOX {
+        if self.outbox.len() >= MAX_OUTBOX || self.outbox_bytes + frame.len() > MAX_OUTBOX_BYTES {
             self.limit(Limit::Outbox);
             self.recycle(frame);
             return;
         }
         ethernet::pad(&mut frame);
         self.counters.sent += 1;
+        self.outbox_bytes += frame.len();
         self.outbox.push_back((card, frame));
     }
 

@@ -8,6 +8,10 @@
 //! question will come from and forge its answer (RFC 5452). Each queue is bounded; datagrams
 //! beyond it are dropped and counted, as UDP allows. A datagram to a port nobody holds is
 //! answered with "port unreachable", unless it was sent to a group.
+//!
+//! **A port the stack chose hears only answers**: datagrams from the addresses its socket has sent
+//! to. An app needs the right to listen on a port to be reached on one (note 0038, section 5), and
+//! without this rule any socket would be such a port, only with a number to be guessed or told.
 
 use super::{CardId, Error, Event, Limit, Stack};
 use crate::checksum::pseudo;
@@ -50,9 +54,17 @@ pub const MAX_DATAGRAM: usize = 65507;
 /// Where ports the stack chooses come from.
 const DYNAMIC: core::ops::RangeInclusive<u16> = 49152..=65535;
 
+/// The most addresses remembered that a socket has sent to; the one longest unused is forgotten.
+const MAX_PEERS: usize = 256;
+
 struct Socket {
     port: u16,
     owner: u64,
+    /// Whether the port was asked for by number, and so hears from anyone.
+    listening: bool,
+    /// Where it has sent to, and when last (by a counter).
+    peers: BTreeMap<IpAddr, u64>,
+    sent: u64,
     queue: VecDeque<Datagram>,
     bytes: usize,
     /// Whether [`Event::UdpReadable`] was sent and the queue not emptied since.
@@ -66,6 +78,21 @@ pub(super) struct Udp {
     /// The bytes waiting, by owner.
     unread: BTreeMap<u64, usize>,
     next: u32,
+}
+
+impl Socket {
+    /// Remembers that something was sent to `to`.
+    fn sent_to(&mut self, to: IpAddr) {
+        if self.listening {
+            return;
+        }
+        self.sent += 1;
+        if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&to) {
+            let oldest = self.peers.iter().min_by_key(|(_, t)| **t).map(|(a, _)| *a);
+            self.peers.remove(&oldest.unwrap_or(to));
+        }
+        self.peers.insert(to, self.sent);
+    }
 }
 
 impl Udp {
@@ -93,6 +120,7 @@ impl Stack {
             self.limit(Limit::Sockets);
             return Err(Error::TooMany);
         }
+        let listening = port != 0;
         // DHCP's client port is the stack's own.
         if port == crate::wire::dhcp::CLIENT_PORT {
             return Err(Error::PortInUse);
@@ -114,9 +142,19 @@ impl Stack {
         self.udp.next = self.udp.next.wrapping_add(1);
         let id = UdpId(self.udp.next);
         self.udp.ports.insert(port, id);
-        self.udp
-            .sockets
-            .insert(id, Socket { port, owner, queue: VecDeque::new(), bytes: 0, told: false });
+        self.udp.sockets.insert(
+            id,
+            Socket {
+                port,
+                owner,
+                listening,
+                peers: BTreeMap::new(),
+                sent: 0,
+                queue: VecDeque::new(),
+                bytes: 0,
+                told: false,
+            },
+        );
         Ok(id)
     }
 
@@ -152,6 +190,9 @@ impl Stack {
             return Err(Error::BadAddress);
         }
         let route = self.route(to, only)?;
+        if let Some(s) = self.udp.sockets.get_mut(&id) {
+            s.sent_to(to);
+        }
         let len = udp::HEADER + data.len();
         let ps = pseudo(route.src, to, protocol::UDP, len);
         self.send_ip(
@@ -219,6 +260,9 @@ impl Stack {
             }
             return Err(Discard::NotForUs);
         };
+        if !self.udp_welcome(id, card, src, d.src_port) {
+            return Err(Discard::NotForUs);
+        }
         let s = self.udp.sockets.get_mut(&id).expect("ports and sockets agree");
         let unread = self.udp.unread.get(&s.owner).copied().unwrap_or(0) + d.payload.len();
         if s.queue.len() >= MAX_QUEUE
@@ -244,6 +288,30 @@ impl Stack {
             self.events.push_back(Event::UdpReadable(id));
         }
         Ok(())
+    }
+
+    /// Whether socket `id` hears a datagram from `src`, port `port`, that came in on `card`.
+    fn udp_welcome(&self, id: UdpId, card: CardId, src: IpAddr, port: u16) -> bool {
+        let Some(s) = self.udp.sockets.get(&id) else { return false };
+        if s.listening {
+            return true;
+        }
+        if card == super::LOOPBACK {
+            // From this machine: the same app, or one that listens and is being answered. Two that
+            // may not listen can't reach each other, even if both want to.
+            let from = self.udp.ports.get(&port).and_then(|f| self.udp.sockets.get(f));
+            return from
+                .is_some_and(|f| f.owner == s.owner || f.listening && s.peers.contains_key(&src));
+        }
+        // Whoever is sent something through a group may answer it, from an address of their own.
+        let group = |a: &IpAddr| match a {
+            IpAddr::V4(v4) => {
+                let c = self.card(card).ipv4.as_ref();
+                v4.is_multicast() || v4.is_broadcast() || c.is_some_and(|c| c.is_broadcast(*v4))
+            }
+            IpAddr::V6(v6) => v6.is_multicast(),
+        };
+        s.peers.contains_key(&src) || s.peers.keys().any(group) && self.is_local(src)
     }
 
     /// Whether a socket has `port`.

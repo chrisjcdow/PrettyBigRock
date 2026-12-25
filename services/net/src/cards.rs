@@ -104,8 +104,6 @@ pub enum Message {
 /// A card just opened.
 pub struct Opened {
     pub key: u32,
-    /// The device manager's number for it, which stays the same while its driver restarts.
-    pub device: u32,
     pub model: String,
     pub mac: [u8; 6],
     /// The largest frame it carries, without Ethernet's checksum.
@@ -348,8 +346,9 @@ impl Watcher {
         let mut client = net::Client::new(ep);
         client.set_timeout_ms(CALL_MS);
         let info = client.info().map_err(|e| fail("asking what it is", e))?;
-        let link = client.link().map_err(|e| fail("asking about its link", e))?;
         let o = client.open().map_err(|e| fail("opening it", e))?;
+        // (After opening it: a change before that was told to nobody.)
+        let link = client.link().map_err(|e| fail("asking about its link", e))?;
         // The card's thread waits on its doorbell; the kernel rings it too when the driver's
         // endpoint loses its last receiver (note 0019, section 2): the driver has gone.
         let doorbell = o.to_service;
@@ -369,7 +368,6 @@ impl Watcher {
         // The main thread hears of the card before anything its thread says about it.
         self.shared.push(Message::Opened(Opened {
             key,
-            device,
             model: String::from(info.model.trim()),
             mac: info.info.address,
             max_frame: info.info.max_frame,

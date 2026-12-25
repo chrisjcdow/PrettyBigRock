@@ -48,6 +48,10 @@ const FAILURE_TTL: u32 = 5;
 pub const MAX_QUERIES: usize = 256;
 /// The most lookups waiting for them, several of which may be for one name.
 const MAX_ASKERS: usize = 4096;
+/// The most lookups of one app's waiting at once, and how many of [`MAX_QUERIES`] apps leave for the
+/// service itself: its time servers have names too.
+const MAX_ASKERS_EACH: usize = 32;
+const RESERVED_QUERIES: usize = 16;
 /// How long the second family's answer is waited for once the first's is in. RFC 8305 suggests
 /// 50 ms to start connecting; this answer is the only one the app gets, so it waits a little
 /// longer for a distant server.
@@ -128,9 +132,9 @@ struct Sub {
 struct Query {
     name: Name,
     subs: Vec<Sub>,
-    /// The lookups waiting for it. Empty once they have been answered with one family's
+    /// The lookups waiting for it, and whose they are. Empty once they have been answered with one family's
     /// addresses: then only the other's answer is awaited, for the cache.
-    askers: Vec<QueryId>,
+    askers: Vec<(QueryId, u64)>,
     /// When to answer with what there is.
     grace: Option<Time>,
     /// Which filling of the cache it belongs to ([`Resolver::forget`]).
@@ -173,6 +177,18 @@ impl Resolver {
         name: &str,
         now: Time,
     ) -> Result<QueryId, NameError> {
+        self.resolve_for(0, stack, name, now)
+    }
+
+    /// The same for `owner`, a number that tells one app from another (0 is the service itself):
+    /// each may have only so many lookups waiting.
+    pub fn resolve_for(
+        &mut self,
+        owner: u64,
+        stack: &mut Stack,
+        name: &str,
+        now: Time,
+    ) -> Result<QueryId, NameError> {
         self.next = self.next.wrapping_add(1);
         let id = QueryId(self.next);
         if let Ok(a) = name.parse::<IpAddr>() {
@@ -195,18 +211,21 @@ impl Resolver {
         }
         let name = Name::parse(name).ok_or(NameError::BadName)?;
         self.check_servers(stack);
-        if self.queries.values().map(|q| q.askers.len()).sum::<usize>() >= MAX_ASKERS {
+        let askers = || self.queries.values().flat_map(|q| &q.askers);
+        let theirs = askers().filter(|a| a.1 == owner).count();
+        if askers().count() >= MAX_ASKERS || owner != 0 && theirs >= MAX_ASKERS_EACH {
             return Err(NameError::TooMany);
         }
         let era = self.era;
         let same = self.queries.iter_mut().find(|(_, q)| q.name == name && q.era == era);
         if let Some((first, q)) = same {
-            q.askers.push(id);
+            q.askers.push((id, owner));
             let first = *first;
             self.check_done(stack, first, now);
             return Ok(id);
         }
-        if self.queries.len() >= MAX_QUERIES {
+        let room = MAX_QUERIES - if owner == 0 { 0 } else { RESERVED_QUERIES };
+        if self.queries.len() >= room {
             // One whose lookups are all answered can go; its late half is only for the cache.
             let spare = self.queries.iter().find(|(_, q)| q.askers.is_empty()).map(|(i, _)| *i);
             self.drop_query(stack, spare.ok_or(NameError::TooMany)?, now);
@@ -214,7 +233,7 @@ impl Resolver {
         let mut q = Query {
             name: name.clone(),
             subs: Vec::new(),
-            askers: alloc::vec![id],
+            askers: alloc::vec![(id, owner)],
             grace: None,
             era: self.era,
         };
@@ -253,11 +272,28 @@ impl Resolver {
     /// Gives up on a lookup (the app went away).
     pub fn cancel(&mut self, stack: &mut Stack, id: QueryId, now: Time) {
         self.done.retain(|(d, _)| *d != id);
-        let asked = self.queries.iter_mut().find(|(_, q)| q.askers.contains(&id));
-        let Some((first, q)) = asked else { return };
-        q.askers.retain(|a| *a != id);
-        if q.askers.is_empty() {
-            let first = *first;
+        self.cancel_where(stack, now, |a| a.0 == id);
+    }
+
+    /// Gives up on every lookup of `owner`'s (its app went away, or lost the network).
+    pub fn cancel_owner(&mut self, stack: &mut Stack, owner: u64, now: Time) {
+        self.cancel_where(stack, now, |a| a.1 == owner);
+    }
+
+    fn cancel_where(
+        &mut self,
+        stack: &mut Stack,
+        now: Time,
+        gone: impl Fn(&(QueryId, u64)) -> bool,
+    ) {
+        let mut unwanted = Vec::new();
+        for (first, q) in self.queries.iter_mut().filter(|(_, q)| !q.askers.is_empty()) {
+            q.askers.retain(|a| !gone(a));
+            if q.askers.is_empty() {
+                unwanted.push(*first);
+            }
+        }
+        for first in unwanted {
             self.drop_query(stack, first, now);
         }
     }
@@ -612,7 +648,7 @@ impl Resolver {
         }
         if q.ready(now) {
             let result = answer(&q.subs, stack.has_ipv6_beyond_link());
-            for a in core::mem::take(&mut q.askers) {
+            for (a, _) in core::mem::take(&mut q.askers) {
                 self.done.push_back((a, result.clone()));
             }
         }

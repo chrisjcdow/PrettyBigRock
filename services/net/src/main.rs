@@ -231,8 +231,10 @@ struct Service {
     /// The machine capability with `CLOCK`, if we were given it.
     clock: Option<Handle>,
     cards: Vec<Card>,
-    /// The stack's card for each device the device manager named.
-    card_ids: BTreeMap<u32, CardId>,
+    /// Every card the stack has been given, by its hardware address and MTU: one opened again (its
+    /// driver restarted, or the device manager, which then numbers its devices afresh) is the
+    /// same card to the stack.
+    card_ids: Vec<([u8; 6], usize, CardId)>,
     grants: BTreeMap<u64, Grant>,
     sockets: BTreeMap<u64, serve::Socket>,
     /// Sockets by doorbell bit: the ones to look at when an app rings it.
@@ -277,7 +279,7 @@ impl Service {
             shared,
             clock,
             cards: Vec::new(),
-            card_ids: BTreeMap::new(),
+            card_ids: Vec::new(),
             grants: BTreeMap::new(),
             sockets: BTreeMap::new(),
             buckets: vec![BTreeSet::new(); BUCKETS as usize],
@@ -409,9 +411,14 @@ impl Service {
     /// A card was opened: map its packet area and start using it.
     fn opened(&mut self, o: Opened) {
         let model = o.model.clone();
-        match self.attach(o) {
-            Ok(()) => {}
-            Err(e) => granite::warn!("net: can't use {model}: {e}"),
+        let flags = o.flags.clone();
+        let to_thread = o.to_thread.0.duplicate(rights::SIGNAL).map(Notification);
+        if let Err(e) = self.attach(o) {
+            granite::warn!("net: can't use {model}: {e}");
+            // Its thread ends, and the watcher tries the card again after a while.
+            if let Ok(n) = to_thread {
+                cards::stop(&n, &flags);
+            }
         }
     }
 
@@ -429,11 +436,14 @@ impl Service {
         }
         // The stack's IP payload is the frame less Ethernet's 14-byte header.
         let mtu = (o.max_frame as usize).saturating_sub(14);
-        let id = match self.card_ids.get(&o.device) {
-            Some(id) => *id,
+        // (Not one in use: two virtual cards may have been given one address.)
+        let free = |id: CardId| !self.cards.iter().any(|c| c.id == id);
+        let known = self.card_ids.iter().find(|(m, u, id)| (*m, *u) == (o.mac, mtu) && free(*id));
+        let id = match known {
+            Some((_, _, id)) => *id,
             None => {
                 let id = self.stack.add_card(Mac(o.mac), mtu);
-                self.card_ids.insert(o.device, id);
+                self.card_ids.push((o.mac, mtu, id));
                 id
             }
         };
@@ -448,7 +458,6 @@ impl Service {
                 (true, m) => format!("up at {m} Mbit/s"),
             }
         );
-        self.cards.retain(|c| c.id != id);
         self.cards.push(Card {
             key: o.key,
             id,
@@ -654,11 +663,12 @@ impl Service {
     /// Starts a lookup for `asker`; the answer comes through [`Service::lookups_finished`].
     fn lookup(
         &mut self,
+        grant: u64,
         name: &str,
         asker: Asker,
         now: Time,
     ) -> Result<(), pbr_net::dns::NameError> {
-        let q = self.resolver.resolve(&mut self.stack, name, now)?;
+        let q = self.resolver.resolve_for(grant, &mut self.stack, name, now)?;
         self.lookups.insert(q, asker);
         Ok(())
     }
@@ -736,9 +746,17 @@ impl Service {
     fn grant_gone(&mut self, badge: u64) {
         let Some(g) = self.grants.remove(&badge) else { return };
         let _ = g.doorbell.0.revoke();
+        // Everything stops at once. Connections are reset, not finished: the app still has their
+        // rings, and what is in them may no longer go anywhere.
         for s in g.sockets {
-            self.close_socket(s);
+            self.end_socket(s, true);
         }
+        self.cancel_connects(badge);
+        let now = Self::now();
+        self.resolver.cancel_owner(&mut self.stack, badge, now);
+        self.lookups.retain(|_, a| !matches!(a, Asker::App(r) if r.badge() == badge));
+        self.stack.ping_cancel(badge);
+        self.pings.retain(|_, r| r.badge() != badge);
     }
 
     /// A new grant's badge.

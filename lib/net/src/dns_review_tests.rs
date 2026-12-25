@@ -371,3 +371,40 @@ fn the_tcp_connection_is_closed_with_the_right_time() {
     let gap = back.map(|b| first.wrapping_sub(b.1));
     assert_eq!(gap, None, "a segment stamped {gap:?} ms before the SYN: {stamps:?}");
 }
+
+/// One app asks for names under a zone whose server never answers.
+#[test]
+fn one_apps_slow_names_leave_room_for_others() {
+    let mut n = Net::new();
+    n.silent = true;
+    for app in 1..100u64 {
+        let ask = |i: u64| std::format!("n{i}.a{app}.slow.example");
+        let got = (0..100).filter(|i| n.r.resolve_for(app, &mut n.a, &ask(*i), n.now).is_ok());
+        assert!(got.count() <= 32);
+    }
+    // The service's own names still find room, whatever the apps do.
+    assert!(n.r.resolve(&mut n.a, "time.cloudflare.com", n.now).is_ok());
+    // And an app that goes takes its lookups with it.
+    n.r.cancel_owner(&mut n.a, 1, n.now);
+    assert!(n.r.resolve_for(100, &mut n.a, "www.test.pbr", n.now).is_ok());
+}
+
+/// Lookups that share a question: each is answered, and one given up on takes nothing from the
+/// others.
+#[test]
+fn lookups_of_one_name_are_each_answered() {
+    let mut n = Net::new();
+    staged(&mut n, "www.test.pbr", |_, id| good(id));
+    let ask = |n: &mut Net| n.r.resolve(&mut n.a, "www.test.pbr", n.now).unwrap();
+    let (a, b, c) = (ask(&mut n), ask(&mut n), ask(&mut n));
+    n.r.cancel(&mut n.a, a, n.now);
+    let to = n.now + Duration::secs(1);
+    n.run(to);
+    let mut done: Vec<QueryId> = Vec::new();
+    while let Some((id, r)) = n.r.finished() {
+        assert_eq!(r, Ok(alloc::vec![IpAddr::V4(IP_B)]));
+        done.push(id);
+    }
+    assert_eq!(done, [b, c]);
+    assert!(n.r.sockets.is_empty() && n.r.queries.is_empty());
+}
