@@ -9,8 +9,9 @@
 //! that happens to be plugged in (note 0030). Each loader finds it its own way:
 //! - **UEFI** says which partition it loaded us from in a *device path*: a list of nodes
 //!   describing the way from the machine to the file, one of which is the partition;
-//! - **BIOS** knows only the first sector of its own partition, so it reads the GPT itself and
-//!   finds the partition that starts there.
+//! - **BIOS** knows only which sector its own second stage starts at, so it reads the GPT itself and
+//!   finds the partition that sector is in. (Not always its first: the second stage has two places
+//!   there; `pbr_slots::bios`.)
 //!
 //! Everything read from the disk is checked before it's believed: a damaged table gives "not
 //! known" (all zero), never a wrong answer or a crash.
@@ -85,10 +86,10 @@ pub fn gpt_entries_at(header: &[u8; 512]) -> Option<u64> {
     (me == 1 && at >= 2 && entry_ok && count > 0 && bytes <= MAX_ENTRIES_BYTES).then_some(at)
 }
 
-/// The unique GUID of the partition whose first sector is `first`, from a GPT's `header` and
+/// The unique GUID of the partition that `sector` is in, from a GPT's `header` and
 /// its partition list (`entries`, read from where [`gpt_entries_at`] said), after checking
 /// both. `None` if anything doesn't match.
-pub fn from_gpt(header: &[u8; 512], entries: &[u8], first: u64) -> Option<[u8; 16]> {
+pub fn from_gpt(header: &[u8; 512], entries: &[u8], sector: u64) -> Option<[u8; 16]> {
     gpt_entries_at(header)?;
     let (count, entry) = (u32_at(header, 80) as usize, u32_at(header, 84) as usize);
     let list = entries.get(..count * entry)?;
@@ -99,14 +100,14 @@ pub fn from_gpt(header: &[u8; 512], entries: &[u8], first: u64) -> Option<[u8; 1
     // first sector (32..40), last sector (40..48), attributes, name.
     let mut hits = list
         .chunks_exact(entry)
-        .filter(|e| e[0..16] != [0; 16] && u64_at(e, 32) == first)
+        .filter(|e| e[0..16] != [0; 16] && (u64_at(e, 32)..=u64_at(e, 40)).contains(&sector))
         .map(|e| {
             let mut g = [0u8; 16];
             g.copy_from_slice(&e[16..32]);
             g
         });
     let g = hits.next()?;
-    // Two partitions can't start at one sector in a sound table.
+    // One sector can't be in two partitions in a sound table.
     (hits.next().is_none() && g != [0; 16]).then_some(g)
 }
 
@@ -212,6 +213,7 @@ pub(crate) mod tests {
             e[0..16].copy_from_slice(&ESP);
             e[16..32].copy_from_slice(g);
             e[32..40].copy_from_slice(&first.to_le_bytes());
+            e[40..48].copy_from_slice(&(first + 8191).to_le_bytes());
         }
         let mut h = [0u8; 512];
         h[0..8].copy_from_slice(b"EFI PART");
@@ -260,7 +262,11 @@ pub(crate) mod tests {
         assert_eq!(gpt_entries_at(&h), Some(2));
         assert_eq!(from_gpt(&h, &list, 2048), Some(a));
         assert_eq!(from_gpt(&h, &list, 65 * 2048), Some(b));
-        assert_eq!(from_gpt(&h, &list, 4096), None);
+        // Anywhere in it, and nowhere else.
+        assert_eq!(from_gpt(&h, &list, 2048 + 4088), Some(a));
+        assert_eq!(from_gpt(&h, &list, 2048 + 8191), Some(a));
+        assert_eq!(from_gpt(&h, &list, 2048 + 8192), None);
+        assert_eq!(from_gpt(&h, &list, 2047), None);
         // A list shorter than the header says.
         assert_eq!(from_gpt(&h, &list[..list.len() - 1], 2048), None);
         // Fewer entries is fine.

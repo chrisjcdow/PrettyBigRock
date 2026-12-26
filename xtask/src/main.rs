@@ -868,6 +868,14 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
     let (mbr, bios) = bios_loader(root, tc, release)?;
     let broken: Vec<Vec<u8>> =
         archives.iter().map(|a| without_a_display(&a.plain)).collect::<Result<_>>()?;
+    // The test update's loaders: the same programs with a sector more at the end, which neither the
+    // firmware nor the first stage minds, so that there is something to replace.
+    let longer = |l: &[u8]| [l, &[0x55; 512][..]].concat();
+    let mut other_loaders = std::collections::BTreeMap::new();
+    for (arch, l) in ARCHES.iter().zip(&loaders) {
+        other_loaders.insert(format!("loader/{}", arch.uefi_file), longer(l));
+    }
+    other_loaders.insert("loader/bios.bin".to_string(), longer(&bios));
     let mut paths = Vec::new();
     for (name, base, stick) in [
         ("prettybigrock.img", "", false),
@@ -896,6 +904,11 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         if let Some(m) = &ucode {
             system.extend(microcode::esp_files(m));
         }
+        // The loaders, to be put in place when this system is an update (note 0042, Changes).
+        for (arch, loader) in ARCHES.iter().zip(&loaders) {
+            system.push((format!("loader/{}", arch.uefi_file), loader));
+        }
+        system.push(("loader/bios.bin".into(), &bios));
         system.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
         // The ordinary system also as an update file, and in the text-mode test image one to install
         // (as a version of its own, so that it can be told from the one that is there).
@@ -904,7 +917,13 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
             write_out(root, &format!("build/{profile}/prettybigrock-{version}.pbu"), &update)?;
         }
         let next = if name == "prettybigrock-texttest.img" {
-            Some(slot::update(root, &format!("{version}{TEST_UPDATE}"), &system)?)
+            let mut next = system.clone();
+            for (path, data) in &mut next {
+                if let Some(changed) = other_loaders.get(path.as_str()) {
+                    *data = changed;
+                }
+            }
+            Some(slot::update(root, &format!("{version}{TEST_UPDATE}"), &next)?)
         } else {
             None
         };
@@ -1037,6 +1056,9 @@ fn bios_loader(root: &Path, tc: &Toolchain, release: bool) -> Result<(Vec<u8>, V
     }
     let rest = &flat[0x400..]; // from 0x8000
     let sectors = rest.len().div_ceil(512);
+    if sectors > pbr_slots::bios::MAX_SECTORS as usize {
+        return Err(format!("the BIOS loader is too big: {sectors} sectors"));
+    }
     let mut mbr = flat[..432.min(flat.len())].to_vec();
     mbr.resize(440, 0);
     mbr[432..436].copy_from_slice(&(image::BIOS_PARTITION_LBA as u32).to_le_bytes());

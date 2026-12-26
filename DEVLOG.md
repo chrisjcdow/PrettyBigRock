@@ -2360,3 +2360,10 @@ signed update to the other slot; it has its one try at the next start, and stays
   running the host tests alone first; run them first.
 - Next: replacing the loaders, only after a good start. FAT32 can now replace a file in one step
   (`replace`), and the BIOS first stage finds the second through six bytes of one sector.
+
+26 December, stage 9: **an update's loaders replace the old ones** after its good start (note 0042,
+Changes): `lib/update/src/loaders.rs`, `lib/slots/src/bios.rs`, and two operations in
+`pbr.storage.boot`. The storage service refuses to write to the BIOS loader's place in use.
+- The boot test caught that a BIOS loader in the second place didn't know which disk it had started
+  from. Host tests couldn't: each half was right by itself.
+- **To try on Roxy**: a replaced BIOS loader, on a real BIOS.

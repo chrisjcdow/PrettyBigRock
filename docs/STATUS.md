@@ -58,7 +58,8 @@ through `pbr.storage.boot`, and `lib/update` installs an update. **`services/upd
 `pbr.update`: the shell's `update FILE` (administrators), `update` alone to see what runs and waits, and
 the root program's `good` after a good start (the user can work, and a minute with nothing
 restarting or given up on). The build makes `.pbu` files; `PBR_DESKTOP_ONLY=text` runs just the boots
-that install one. Next in it: replacing the loaders. A
+that install one. After a good start the
+update's loaders replace the old ones. Next in it: updates that carry new key lists. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

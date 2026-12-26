@@ -16,8 +16,10 @@ use alloc::vec::Vec;
 use granite::interface::CallError;
 use pbr_interfaces::pbr_block as block;
 use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
+use pbr_interfaces::pbr_storage_boot::{self as boot, BootError};
+use pbr_slots::bios::InUse;
 use pbr_slots::{COPIES, SECTOR, Slot};
-use pbr_update::{Disk, Failed, Source};
+use pbr_update::{Disk, Failed, Loaders, Source};
 
 const READ: FileRights = FileRights::READ;
 const READ_WRITE: FileRights = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
@@ -90,6 +92,8 @@ pub struct BootDisk {
     system: file::Client,
     /// The boot state's sectors.
     state: block::Client,
+    /// `pbr.storage.boot` itself, for the BIOS loader.
+    boot: boot::Client,
     /// The file being written, and how much of it has been.
     writing: Option<(file::Client, u64)>,
     /// The file last read, kept open for the next piece.
@@ -98,10 +102,10 @@ pub struct BootDisk {
 
 impl BootDisk {
     /// From what `pbr.storage.boot` gives.
-    pub fn new(mut system: file::Client, mut state: block::Client) -> BootDisk {
+    pub fn new(boot: boot::Client, mut system: file::Client, mut state: block::Client) -> BootDisk {
         system.set_timeout_ms(CALL_MS);
         state.set_timeout_ms(CALL_MS);
-        BootDisk { system, state, writing: None, reading: None }
+        BootDisk { system, state, boot, writing: None, reading: None }
     }
 
     fn open(&self, path: &str, rights: FileRights) -> Result<file::Client, CallError<FileError>> {
@@ -126,6 +130,23 @@ impl BootDisk {
         match self.system.create(path, NodeKind::Folder, READ) {
             Ok(_) | Err(CallError::Service(FileError::AlreadyExists)) => Ok(()),
             Err(e) => Err(failed(path)(e)),
+        }
+    }
+
+    /// The two places of the BIOS loader's second stage.
+    fn places(&self) -> Result<Option<(InUse, [block::Client; 2])>, Failed> {
+        match self.boot.bios() {
+            Ok(b) => {
+                let place = |ep| {
+                    let mut c = block::Client::new(ep);
+                    c.set_timeout_ms(CALL_MS);
+                    c
+                };
+                let used = InUse { place: b.used, sectors: b.sectors };
+                Ok(Some((used, [place(b.first), place(b.second)])))
+            }
+            Err(CallError::Service(BootError::NoBiosLoader)) => Ok(None),
+            Err(e) => Err(failed("finding the BIOS loader")(e)),
         }
     }
 
@@ -269,5 +290,78 @@ impl Disk for BootDisk {
 
     fn read(&mut self, slot: Slot, path: &str, at: u64, buf: &mut [u8]) -> Result<(), Failed> {
         fill(self.reader(slot, path)?, at, buf, "reading the update back")
+    }
+}
+
+/// The folder of the UEFI loaders, where the firmware looks for them.
+const UEFI_FOLDER: &str = "EFI/BOOT";
+/// The largest loader read, in bytes: more than any there is.
+const MAX_LOADER: u64 = 4 << 20;
+/// The most sectors one `pbr.block` request carries.
+const SECTORS: u32 = PIECE / SECTOR as u32;
+
+impl Loaders for BootDisk {
+    fn uefi(&mut self, name: &str) -> Result<Option<Vec<u8>>, Failed> {
+        let path = format!("{UEFI_FOLDER}/{name}");
+        let f = match self.open(&path, READ) {
+            Ok(f) => f,
+            Err(CallError::Service(FileError::NotFound)) => return Ok(None),
+            Err(e) => return Err(failed(&path)(e)),
+        };
+        let size = f.info().map_err(failed(&path))?.size;
+        if size > MAX_LOADER {
+            return Err(Failed);
+        }
+        let mut data = alloc::vec![0; size as usize];
+        fill(&f, 0, &mut data, "reading a loader")?;
+        Ok(Some(data))
+    }
+
+    fn replace_uefi(&mut self, name: &str, data: &[u8]) -> Result<(), Failed> {
+        let path = format!("{UEFI_FOLDER}/{name}");
+        let what = "replacing a loader";
+        let f = self.open(&path, READ_WRITE).map_err(failed(what))?;
+        // A draft, which nobody sees until it is published, in one step (note 0035, Changes). An
+        // empty version means "whatever is there now": only this service writes here.
+        let mut draft = f.draft(&[]).map_err(failed(what))?;
+        draft.set_timeout_ms(CALL_MS);
+        for (i, piece) in data.chunks(PIECE as usize).enumerate() {
+            let n = draft.write((i * PIECE as usize) as u64, piece).map_err(failed(what))?;
+            if n as usize != piece.len() {
+                return Err(Failed);
+            }
+        }
+        draft.set_size(data.len() as u64).map_err(failed(what))?;
+        draft.publish(true).map_err(failed(what)).map(|_| ())
+    }
+
+    fn bios_in_use(&mut self) -> Result<Option<InUse>, Failed> {
+        Ok(self.places()?.map(|(used, _)| used))
+    }
+
+    fn read_bios(&mut self, at: InUse) -> Result<Vec<u8>, Failed> {
+        let (_, places) = self.places()?.ok_or(Failed)?;
+        let place = places.get(at.place as usize).ok_or(Failed)?;
+        let mut data = Vec::new();
+        for from in (0..at.sectors).step_by(SECTORS as usize) {
+            let count = SECTORS.min(at.sectors - from);
+            let piece = place.read(u64::from(from), count);
+            data.extend(piece.map_err(failed("reading the BIOS loader"))?);
+        }
+        Ok(data)
+    }
+
+    fn write_bios(&mut self, place: u32, data: &[u8]) -> Result<(), Failed> {
+        let (_, places) = self.places()?.ok_or(Failed)?;
+        let place = places.get(place as usize).ok_or(Failed)?;
+        for (i, piece) in data.chunks(PIECE as usize).enumerate() {
+            let at = i as u64 * u64::from(SECTORS);
+            place.write(at, piece).map_err(failed("writing the BIOS loader"))?;
+        }
+        place.flush().map_err(failed("saving the BIOS loader"))
+    }
+
+    fn use_bios(&mut self, new: InUse) -> Result<(), Failed> {
+        self.boot.use_bios(new.place, new.sectors).map_err(failed("switching the BIOS loader"))
     }
 }

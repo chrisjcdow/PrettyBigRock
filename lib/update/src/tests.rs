@@ -3,6 +3,7 @@
 
 use super::*;
 use pbr_release::{FileEntry, SigningKeys, Trust};
+use pbr_slots::bios::InUse;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -12,6 +13,9 @@ type Files = Vec<(String, Vec<u8>)>;
 fn system(seed: u8) -> Files {
     let data = |n: usize| (0..n).map(|i| (i / 3) as u8 ^ seed).collect::<Vec<u8>>();
     vec![
+        ("loader/bios.bin".into(), data(SECTOR * (3 + usize::from(seed)))),
+        ("loader/BOOTAA64.EFI".into(), data(3000)),
+        ("loader/BOOTX64.EFI".into(), data(2000 + usize::from(seed))),
         ("x86_64/kernel.elf".into(), data(150_000)),
         ("x86_64/startup.arc".into(), data(65536)),
         ("x86_64/ucode/06-2a-07".into(), data(10)),
@@ -82,6 +86,16 @@ struct Pretend {
     room: u64,
     /// A file whose contents go wrong on the disk without it saying so.
     spoils: Option<&'static str>,
+    /// The UEFI loaders in place, the BIOS loader's two places, and which is in use.
+    uefi: BTreeMap<String, Vec<u8>>,
+    places: [Vec<u8>; 2],
+    bios: Option<InUse>,
+}
+
+/// What a system calls the loader `name`.
+fn loader(system: &Signed, name: &str) -> Vec<u8> {
+    let path = format!("loader/{name}");
+    system.files.iter().find(|(p, _)| *p == path).unwrap().1.clone()
 }
 
 impl Pretend {
@@ -95,6 +109,12 @@ impl Pretend {
             writes: 0,
             room: 1 << 30,
             spoils: None,
+            uefi: ["BOOTX64.EFI", "BOOTAA64.EFI"]
+                .map(|n| (n.to_string(), loader(&OLD, n)))
+                .into_iter()
+                .collect(),
+            places: [loader(&OLD, "bios.bin"), Vec::new()],
+            bios: Some(InUse { place: 0, sectors: 4 }),
         };
         let new = State::new();
         for s in [new, new.good(slot).unwrap_or(new)] {
@@ -382,4 +402,135 @@ fn a_lost_state_is_made_again() {
         assert_eq!(good(&mut d, slot), Ok(false));
         assert_eq!(State::read(&d.state).unwrap().in_use, slot);
     }
+}
+
+impl Loaders for Pretend {
+    fn uefi(&mut self, name: &str) -> Result<Option<Vec<u8>>, Failed> {
+        self.check_power()?;
+        Ok(self.uefi.get(name).cloned())
+    }
+    fn replace_uefi(&mut self, name: &str, data: &[u8]) -> Result<(), Failed> {
+        self.check_power()?;
+        // (All or nothing: `lib/fat`'s own tests see to that.)
+        if self.power() {
+            self.uefi.insert(name.into(), data.into());
+        }
+        self.check_power()
+    }
+    fn bios_in_use(&mut self) -> Result<Option<InUse>, Failed> {
+        self.check_power()?;
+        Ok(self.bios)
+    }
+    fn read_bios(&mut self, at: InUse) -> Result<Vec<u8>, Failed> {
+        self.check_power()?;
+        let place = &self.places[at.place as usize];
+        Ok(place.get(..at.sectors as usize * SECTOR).ok_or(Failed)?.to_vec())
+    }
+    fn write_bios(&mut self, place: u32, data: &[u8]) -> Result<(), Failed> {
+        assert_ne!(Some(place), self.bios.map(|b| b.place), "the loader in use was written over");
+        let there = &mut self.places[place as usize];
+        there.resize(there.len().max(data.len()), 0);
+        for (i, piece) in data.chunks(SECTOR).enumerate() {
+            self.check_power()?;
+            let n = if self.power() { SECTOR } else { SECTOR / 2 };
+            let there = &mut self.places[place as usize][i * SECTOR..];
+            there[..n].copy_from_slice(&piece[..n]);
+            if self.spoils == Some("bios") {
+                there[7] ^= 1;
+            }
+        }
+        self.check_power()
+    }
+    fn use_bios(&mut self, new: InUse) -> Result<(), Failed> {
+        self.check_power()?;
+        if self.power() {
+            self.bios = Some(new);
+        }
+        self.check_power()
+    }
+}
+
+impl Pretend {
+    /// Whose loaders are in place: the seed of the old system or the new for each, which must be
+    /// whole.
+    fn loaders(&self) -> [u8; 3] {
+        let whose = |name: &str, now: &[u8]| {
+            let of = [(&*OLD, 1), (&*NEW, 2)].into_iter().find(|(s, _)| loader(s, name) == now);
+            of.unwrap_or_else(|| panic!("{name} isn't whole")).1
+        };
+        let b = self.bios.unwrap();
+        let stage = &self.places[b.place as usize][..b.sectors as usize * SECTOR];
+        let uefi = |name: &str| whose(name, &self.uefi[name]);
+        [uefi("BOOTX64.EFI"), uefi("BOOTAA64.EFI"), whose("bios.bin", stage)]
+    }
+}
+
+#[test]
+fn loaders_are_replaced_only_after_a_good_start() {
+    let mut d = Pretend::new(Slot::A);
+    // The system in use has the loaders that are there: nothing to do, and nothing written.
+    let before = d.writes;
+    assert_eq!(replace_loaders(&mut d, Slot::A, &KEYS), Ok(vec![]));
+    assert_eq!(d.writes, before);
+    update(&mut d, Slot::A).unwrap();
+    assert_eq!(d.start(), Some((Slot::B, 2)));
+    // On its one try it may not.
+    assert_eq!(replace_loaders(&mut d, Slot::B, &KEYS), Err(Problem::NotYet));
+    assert_eq!(d.loaders(), [1, 1, 1]);
+    assert_eq!(good(&mut d, Slot::B), Ok(true));
+    let done = replace_loaders(&mut d, Slot::B, &KEYS).unwrap();
+    assert_eq!(done, ["BOOTX64.EFI", "BOOTAA64.EFI", "the BIOS loader"]);
+    assert_eq!(d.loaders(), [2, 2, 2]);
+    assert_eq!(d.bios.unwrap().place, 1);
+    assert_eq!(replace_loaders(&mut d, Slot::B, &KEYS), Ok(vec![]));
+}
+
+#[test]
+fn whenever_the_power_goes_every_loader_is_whole() {
+    let mut ready = Pretend::new(Slot::A);
+    update(&mut ready, Slot::A).unwrap();
+    ready.start();
+    good(&mut ready, Slot::B).unwrap();
+    // The place not in use may hold something already, from an update before.
+    for left_over in [Vec::new(), vec![0x55; SECTOR * 20]] {
+        ready.places[1] = left_over;
+        ready.writes = 0;
+        let mut all = ready.clone();
+        replace_loaders(&mut all, Slot::B, &KEYS).unwrap();
+        for cut in 1..=all.writes {
+            let mut d = ready.clone();
+            d.left = cut;
+            assert!(replace_loaders(&mut d, Slot::B, &KEYS).is_err(), "cut at write {cut}");
+            // (This checks that each is whole.)
+            d.loaders();
+            // At the next good start it is done.
+            assert_eq!(d.start(), Some((Slot::B, 2)));
+            replace_loaders(&mut d, Slot::B, &KEYS).unwrap();
+            assert_eq!(d.loaders(), [2, 2, 2], "cut at write {cut}");
+        }
+    }
+}
+
+#[test]
+fn a_loader_that_goes_wrong_is_never_used() {
+    let mut d = Pretend::new(Slot::A);
+    update(&mut d, Slot::A).unwrap();
+    d.start();
+    good(&mut d, Slot::B).unwrap();
+    // What was written to the BIOS loader's place doesn't read back the same: the UEFI loaders are
+    // still replaced, and the old BIOS loader stays.
+    let mut bad = d.clone();
+    bad.spoils = Some("bios");
+    assert_eq!(replace_loaders(&mut bad, Slot::B, &KEYS), Err(Problem::Damaged));
+    assert_eq!(bad.loaders(), [2, 2, 1]);
+    // The slot's own copy of one is damaged.
+    let mut bad = d.clone();
+    bad.files.get_mut(&("B", "loader/BOOTX64.EFI".into())).unwrap()[5] ^= 1;
+    assert_eq!(replace_loaders(&mut bad, Slot::B, &KEYS), Err(Problem::Damaged));
+    assert_eq!(bad.loaders(), [1, 2, 2]);
+    // A disk without a BIOS loader, or from which somebody took a UEFI one: neither is made.
+    d.bios = None;
+    d.uefi.remove("BOOTAA64.EFI");
+    assert_eq!(replace_loaders(&mut d, Slot::B, &KEYS), Ok(vec!["BOOTX64.EFI".to_string()]));
+    assert!(!d.uefi.contains_key("BOOTAA64.EFI"));
 }

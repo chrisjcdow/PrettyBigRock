@@ -117,7 +117,7 @@ fn transfer(function: u32, sector: u64, count: u16) -> bool {
 pub struct Boot(Volume<Disk>);
 
 impl Boot {
-    /// Finds it. `loader` is the first sector of the partition this loader is in, whose unique GUID
+    /// Finds it. `loader` is the first sector of this loader, in the partition whose unique GUID
     /// is answered too (note 0027, section 4), all zero if it isn't known.
     pub fn open(loader: u64) -> Option<([u8; 16], Boot)> {
         let mut disk = Disk;

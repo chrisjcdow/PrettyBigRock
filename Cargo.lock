@@ -830,6 +830,7 @@ dependencies = [
  "pbr-granite",
  "pbr-interfaces",
  "pbr-partition",
+ "pbr-slots",
  "pbr-supervise",
 ]
 

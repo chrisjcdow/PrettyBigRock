@@ -153,6 +153,7 @@ impl Service {
                             return Ok((
                                 running,
                                 BootDisk::new(
+                                    c,
                                     file::Client::new(o.system),
                                     block::Client::new(o.state),
                                 ),
@@ -217,6 +218,16 @@ impl Service {
                 "update: a good start: the system in slot {} is now the one in use.",
                 running.name()
             );
+        }
+        // Its loaders, now that it is known to work. The start is good whatever comes of this: a
+        // loader that couldn't be replaced is the old one, and is tried again at the next.
+        match pbr_update::replace_loaders(&mut disk, running, &self.keys) {
+            Ok(done) => {
+                for name in done {
+                    granite::info!("update: {name} has been replaced.");
+                }
+            }
+            Err(p) => granite::error!("update: the loaders couldn't be replaced: {p:?}"),
         }
         Ok(news)
     }

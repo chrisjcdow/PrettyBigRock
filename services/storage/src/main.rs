@@ -53,7 +53,7 @@ use granite::process::{self, Spawn, Spawned, State, role};
 use granite::sys::{perm, rights};
 use granite::time;
 use pbr_archive::Archive;
-use pbr_blockcache::{Cache, Error as CacheError};
+use pbr_blockcache::{Backend, Cache, Error as CacheError, IoError};
 use pbr_interfaces::pbr_block::{self as block, BlockError, BlockInfo};
 use pbr_interfaces::pbr_fs_host::{self as host, FsFailure, HostError};
 use pbr_interfaces::pbr_storage::{
@@ -62,6 +62,7 @@ use pbr_interfaces::pbr_storage::{
 use pbr_interfaces::pbr_storage_boot::{self as boot, BootError};
 use pbr_interfaces::pbr_storage_debug::{self as debug, DebugError};
 use pbr_partition::rules::{self, Access, Answer, Bus, Facts};
+use pbr_slots::bios;
 use pbr_supervise::{Decision, History};
 
 granite::main!(main);
@@ -87,6 +88,9 @@ pub const BOOT: u64 = 3;
 /// The badge of the `pbr.block` for the boot state: the last [`STATE_SECTORS`] of the boot disk's
 /// BIOS boot partition.
 const BOOT_STATE: u64 = 4;
+/// The badges of the `pbr.block`s for the two places of the BIOS loader's second stage: this plus the
+/// place's number.
+const BIOS_PLACE: u64 = 5;
 /// As many sectors as the boot state's two copies take (`boot/common/src/choose.rs`).
 const STATE_SECTORS: u64 = 16;
 /// A volume's `pbr.block` capability carries this plus the volume's number.
@@ -876,6 +880,41 @@ impl Storage {
         Some((v.id, v.sectors.checked_sub(STATE_SECTORS)?))
     }
 
+    /// The BIOS loader's second stage in use, from the boot disk's first sector.
+    fn bios_in_use(&mut self) -> Result<Option<bios::InUse>, IoError> {
+        let Some((disk, start)) = self.bios_partition() else { return Ok(None) };
+        let mut first = [0; SECTOR];
+        self.disks.read(disk, 0, &mut first)?;
+        Ok(bios::in_use(&first, start))
+    }
+
+    /// The boot disk, and the sector its BIOS boot partition starts at.
+    fn bios_partition(&self) -> Option<(u32, u64)> {
+        let (id, _) = self.boot_state()?;
+        // (The first sector is read and written straight on the disk, which a disk in memory
+        // doesn't have; none is started from.)
+        self.volume(id).filter(|v| !v.in_memory).map(|v| (v.disk, v.start))
+    }
+
+    /// Makes `new` the second stage that starts. No volume holds the disk's first sector, so the
+    /// cache never does either.
+    fn use_bios(&mut self, new: bios::InUse) -> Result<(), BootError> {
+        let (disk, start) = self.bios_partition().ok_or(BootError::NoBiosLoader)?;
+        let failed = |_| BootError::DiskError;
+        let mut first = [0; SECTOR];
+        self.disks.read(disk, 0, &mut first).map_err(failed)?;
+        // It must be one of ours already: another system's first sector isn't touched.
+        bios::in_use(&first, start).ok_or(BootError::NoBiosLoader)?;
+        if !bios::point(&mut first, start, new) {
+            return Err(BootError::NoBiosLoader);
+        }
+        self.disks.write(disk, 0, &first).map_err(failed)?;
+        self.disks.flush(disk).map_err(failed)?;
+        let mut back = [0; SECTOR];
+        self.disks.read(disk, 0, &mut back).map_err(failed)?;
+        if back == first { Ok(()) } else { Err(BootError::DiskError) }
+    }
+
     /// A capability for volume `id`'s `pbr.block`. It can be sent (and moved, which is how it
     /// travels in a message), but not copied: it reaches only that one volume anyway.
     fn volume_cap(&self, id: u32) -> granite::Result<Endpoint> {
@@ -915,14 +954,26 @@ fn serve(s: &mut Storage, selftest: bool) {
                 } else if badge == DEBUG && selftest {
                     debug::dispatch(&mut Debug(s), msg, &buffer, reply)
                 } else if let Some(id) = in_range(badge, VOLUME_BASE) {
-                    block::dispatch(&mut Block { s, id, only: None }, msg, &buffer, reply)
+                    block::dispatch(&mut Block::whole(s, id), msg, &buffer, reply)
                 } else if badge == BOOT {
                     boot::dispatch(&mut Boot(s), msg, &buffer, reply)
                 } else if badge == BOOT_STATE
                     && let Some((id, first)) = s.boot_state()
                 {
                     let only = Some((first, STATE_SECTORS));
-                    block::dispatch(&mut Block { s, id, only }, msg, &buffer, reply)
+                    let block = &mut Block { s, id, only, protected: false };
+                    block::dispatch(block, msg, &buffer, reply)
+                } else if let Some(place) = badge.checked_sub(BIOS_PLACE).filter(|n| *n < 2)
+                    && let Some((id, _)) = s.boot_state()
+                {
+                    // The one in use is found out afresh for each call, so that nothing that was
+                    // true of a capability when it was given can be wrong by the time it is used.
+                    let first = u64::from(bios::place_at(place as u32));
+                    let only = Some((first, u64::from(bios::PLACE_SECTORS)));
+                    let used = s.bios_in_use().ok().flatten().map(|b| u64::from(b.place));
+                    let protected = used.is_none_or(|u| u == place);
+                    let block = &mut Block { s, id, only, protected };
+                    block::dispatch(block, msg, &buffer, reply)
                 } else if let Some(id) = in_range(badge, HOST_BASE) {
                     host::dispatch(&mut Host { s, id }, msg, &buffer, reply)
                 } else {
@@ -986,6 +1037,8 @@ struct Block<'a> {
     id: u32,
     /// Only this part of it can be reached (its first sector, and how many), as if it were all.
     only: Option<(u64, u64)>,
+    /// It can't be written now, although its disk can.
+    protected: bool,
 }
 
 fn block_error(e: CacheError) -> BlockError {
@@ -996,7 +1049,12 @@ fn block_error(e: CacheError) -> BlockError {
     }
 }
 
-impl Block<'_> {
+impl<'a> Block<'a> {
+    /// All of volume `id`.
+    fn whole(s: &'a mut Storage, id: u32) -> Block<'a> {
+        Block { s, id, only: None, protected: false }
+    }
+
     /// What to answer for a request on `disk` that the cache failed: `Gone` if the disk has
     /// been taken away meanwhile (note 0030, section 5), so that programs can say so.
     fn failed(&self, disk: u32, e: CacheError) -> BlockError {
@@ -1012,7 +1070,7 @@ impl Block<'_> {
         if v.state == VolumeState::Gone {
             return Err(BlockError::Gone);
         }
-        Ok((v.disk, v.start, v.sectors, v.read_only, v.in_memory))
+        Ok((v.disk, v.start, v.sectors, v.read_only || self.protected, v.in_memory))
     }
 
     /// Where on the volume the `len` bytes at the caller's `sector` are: the same place, unless the
@@ -1435,14 +1493,31 @@ fn copy(folder: &Endpoint) -> granite::Result<Endpoint> {
 struct Boot<'a>(&'a mut Storage);
 
 impl Boot<'_> {
-    fn parts(&self) -> Result<(Endpoint, Endpoint), BootError> {
-        let s = &*self.0;
-        if s.shut_down || s.shutting_down.is_some() {
+    /// Whether the boot disk is there and may be used.
+    fn there(&self) -> Result<(), BootError> {
+        if self.0.shut_down || self.0.shutting_down.is_some() {
             return Err(BootError::ShutDown);
         }
-        if !matches!(s.boot.answer(), Answer::Found(_)) {
+        if !matches!(self.0.boot.answer(), Answer::Found(_)) {
             return Err(BootError::NoBootDisk);
         }
+        Ok(())
+    }
+
+    fn bios(&mut self) -> Result<(bios::InUse, [Endpoint; 2]), BootError> {
+        self.there()?;
+        self.0.boot_state().ok_or(BootError::NoPartitions)?;
+        let used = self.0.bios_in_use().map_err(|_| BootError::DiskError)?;
+        let place = |n| {
+            let made = self.0.endpoint.mint(BIOS_PLACE + n, rights::SEND | rights::TRANSFER);
+            made.map_err(|_| BootError::DiskError)
+        };
+        Ok((used.ok_or(BootError::NoBiosLoader)?, [place(0)?, place(1)?]))
+    }
+
+    fn parts(&self) -> Result<(Endpoint, Endpoint), BootError> {
+        self.there()?;
+        let s = &*self.0;
         let v = s.volumes.iter().find(|v| s.is_system(v)).ok_or(BootError::NoPartitions)?;
         s.boot_state().ok_or(BootError::NoPartitions)?;
         let root = match (&v.server, v.state) {
@@ -1460,6 +1535,21 @@ impl boot::Server for Boot<'_> {
     fn open(&mut self, reply: boot::open::Reply) {
         answered(match self.parts() {
             Ok((system, state)) => reply.ok(system, state),
+            Err(e) => reply.err(e),
+        })
+    }
+
+    fn bios(&mut self, reply: boot::bios::Reply) {
+        answered(match Boot::bios(self) {
+            Ok((used, [first, second])) => reply.ok(used.place, used.sectors, first, second),
+            Err(e) => reply.err(e),
+        })
+    }
+
+    fn use_bios(&mut self, place: u32, sectors: u32, reply: boot::use_bios::Reply) {
+        let r = self.there().and_then(|()| self.0.use_bios(bios::InUse { place, sectors }));
+        answered(match r {
+            Ok(()) => reply.ok(),
             Err(e) => reply.err(e),
         })
     }

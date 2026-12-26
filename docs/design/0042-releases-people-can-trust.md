@@ -337,7 +337,7 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
-- 26 December 2026 (M8 stage 9): **replacing the loaders** (section 5; designed, not built yet). Both slots
+- 26 December 2026 (M8 stage 9): **replacing the loaders** (section 5; built). Both slots
   share the loaders, so this is the one part of an update with nothing to fall back on.
   - **An update carries its loaders** in its signed manifest: `loader/BOOTX64.EFI`,
     `loader/BOOTAA64.EFI` and `loader/bios.bin`. They are written to the slot like every other file.
@@ -359,6 +359,11 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
   - **What this doesn't guard against**: a loader that is whole, signed and wrong. That machine doesn't
     start until its stick is written again. So loaders change as seldom as possible, are tested in every
     configuration first, and the release notes say when one does.
+  - **What building it found**: the BIOS loader knew its partition as the one that *starts* where its
+    second stage does, which is true only of the first place. From the second, the system didn't
+    know which disk it had started from, and could not have been updated again. It now looks for the
+    partition that *contains* the second stage. The boot test's update carries loaders that differ
+    from the ones running, and its last start is from them.
 - 26 December 2026 (M8 stage 9): **the update service** (section 6), and what a good start is.
   - **`services/update`** finds the disk through `pbr.storage.boot`, looked up afresh for each call, so it
     holds nothing between them. It answers two badges: the users service's (`install`, `status`) and

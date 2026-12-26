@@ -369,6 +369,66 @@ fn system_partition(s: &Storage, id: u32) -> Result<(), String> {
     refused("writing past it", state.write(16, &copies[1]), BlockError::OutOfRange)
 }
 
+/// The two places of the BIOS loader's second stage (note 0042, Changes): the one in use can't be
+/// written, whichever that is, nothing but the two can be made the one that starts, and the switch
+/// goes there and back. (It is copied first, so the disk starts whichever is in use.)
+fn bios_loader(s: &Storage) -> Result<(), String> {
+    use pbr_slots::bios::{MAX_SECTORS, PLACE_SECTORS};
+    let get = || -> Result<(u32, u32, [block::Client; 2]), String> {
+        let b = s.boot.bios().map_err(|e| format!("asking for the BIOS loader: {e}"))?;
+        let places = [b.first, b.second].map(|ep| {
+            let mut c = block::Client::new(ep);
+            c.set_timeout_ms(30_000);
+            c
+        });
+        Ok((b.used, b.sectors, places))
+    };
+    let (used, sectors, places) = get()?;
+    if used != 0 {
+        return Err(format!("the BIOS loader is in place {used}"));
+    }
+    let mut loader = Vec::new();
+    for at in 0..sectors {
+        loader.extend(read(&places[0], u64::from(at), 1)?);
+    }
+    refused(
+        "writing over the loader",
+        places[0].write(0, &loader[..SECTOR]),
+        BlockError::ReadOnly,
+    )?;
+    for (at, piece) in loader.chunks(SECTOR * 64).enumerate() {
+        let done = places[1].write(at as u64 * 64, piece);
+        done.map_err(|e| format!("writing the place not in use: {e}"))?;
+    }
+    places[1].flush().map_err(|e| format!("flushing it: {e}"))?;
+    let end = u64::from(PLACE_SECTORS);
+    refused(
+        "writing past a place",
+        places[1].write(end, &loader[..SECTOR]),
+        BlockError::OutOfRange,
+    )?;
+    let no = storage_boot::BootError::NoBiosLoader;
+    for (place, sectors) in [(2, 1), (u32::MAX, 1), (1, 0), (1, MAX_SECTORS + 1), (1, u32::MAX)] {
+        crate::sandboxtest::refused("a loader nowhere", s.boot.use_bios(place, sectors), no)?;
+    }
+    for place in [1, 0] {
+        s.boot.use_bios(place, sectors).map_err(|e| format!("using place {place}: {e}"))?;
+        // The capabilities from before the switch follow it.
+        let (now, long, _) = get()?;
+        let (in_use, other) = (&places[place as usize], &places[1 - place as usize]);
+        if (now, long) != (place, sectors) {
+            return Err(format!("after using place {place}: place {now}, {long} sectors"));
+        }
+        refused(
+            "writing the one in use",
+            in_use.write(0, &loader[..SECTOR]),
+            BlockError::ReadOnly,
+        )?;
+        other.write(0, &loader[..SECTOR]).map_err(|e| format!("writing the other: {e}"))?;
+    }
+    Ok(())
+}
+
 /// The label of the Roxy-like configuration's stick's third partition in the self-test boot
 /// (`xtask/src/testdisks.rs`, `STICK_LABEL`).
 const STICK_LABEL: &str = "Stick";
@@ -399,6 +459,7 @@ fn boot_disk(s: &Storage) -> Result<String, String> {
     }
     ready(s, &[esp.id])?;
     system_partition(s, esp.id)?;
+    bios_loader(s)?;
     let Some(stick) = boot.iter().find(|v| v.label == STICK_LABEL) else {
         return Ok(String::from(", the boot disk found"));
     };

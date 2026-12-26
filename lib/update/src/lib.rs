@@ -312,5 +312,8 @@ pub fn good(disk: &mut impl Disk, running: Slot) -> Result<bool, Problem> {
     }
 }
 
+mod loaders;
+pub use loaders::{Loaders, replace_loaders};
+
 #[cfg(test)]
 mod tests;

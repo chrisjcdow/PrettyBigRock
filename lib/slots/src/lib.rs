@@ -21,6 +21,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod bios;
+
 /// The size of a copy: a disk's sector, the least that is written at once.
 pub const SECTOR: usize = 512;
 /// How many copies there are.

@@ -1590,6 +1590,10 @@ impl Run<'_> {
         self.shell("update")?;
         self.line("It is new here, and being tried")?;
         self.wait_for("the system in slot B is now the one in use", Duration::from_secs(300))?;
+        // Its loaders are put in place only now, and the next start is from them.
+        for name in ["BOOTX64.EFI", "BOOTAA64.EFI", "the BIOS loader"] {
+            self.wait_for(&format!("update: {name} has been replaced."), Duration::from_secs(120))?;
+        }
         self.shell("reboot")?;
         self.stopped("guest-reset")
     }
@@ -1597,6 +1601,11 @@ impl Run<'_> {
     /// The start after that: slot B, and nothing to try.
     fn update_kept(&mut self) -> Result<(), String> {
         let text = self.line("Slot B: PrettyBigRock")?;
+        // These are the update's own loaders (note 0042, Changes); they must know where they are.
+        self.line("Started from:")?;
+        if self.text().contains("Started from:  an unknown partition") {
+            return Err("the new loader doesn't know which partition it is in".into());
+        }
         if text.contains("trying it once") {
             return Err("the update is being tried again, after a good start".into());
         }
