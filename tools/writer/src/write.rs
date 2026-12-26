@@ -35,18 +35,21 @@ pub enum Step {
     Checking,
 }
 
+const STOPPED: &str = "stopped; the drive has been left empty";
+
 /// Writes the `length` bytes of `image` to `drive`, with new IDs from `random`, and reads them back.
 ///
 /// `sha512` is the image's, from the signed list. It was checked before anyone was asked about the
 /// drive, but the file could have changed since, so it is checked again as it is written, before the
-/// partition table is. `progress` is told how far each step is, in bytes of `length`.
+/// partition table is. `progress` is told how far each step is, in bytes of `length`, and says whether
+/// to go on: a drive that was stopped halfway is left empty, like one that failed.
 pub fn write(
     drive: &mut impl Drive,
     image: &mut impl Read,
     length: u64,
     sha512: &[u8; 64],
     random: impl FnMut(&mut [u8]) -> Result<(), String>,
-    mut progress: impl FnMut(Step, u64),
+    mut progress: impl FnMut(Step, u64) -> bool,
 ) -> Result<(), String> {
     let mib = MIB as u64;
     if !length.is_multiple_of(mib) || length < 3 * mib {
@@ -90,7 +93,9 @@ pub fn write(
         next(&mut buffer)?;
         *should = Sha256::digest(&buffer);
         drive.write(i as u64 * mib, &buffer)?;
-        progress(Step::Writing, (i as u64 + 1) * mib);
+        if !progress(Step::Writing, (i as u64 + 1) * mib) {
+            return Err(STOPPED.into());
+        }
     }
     let mut tail = vec![0; MIB];
     next(&mut tail)?;
@@ -107,9 +112,18 @@ pub fn write(
     // Now it becomes a disk with something on it.
     drive.write(0, &head)?;
     drive.flush()?;
-    progress(Step::Writing, length);
+    // (From here on, stopping has to empty the drive: it could be taken for one that was checked.)
+    let mut go_on = progress(Step::Writing, length);
 
     for (i, should) in should.iter().enumerate() {
+        if !go_on {
+            buffer.fill(0);
+            drive
+                .write(0, &buffer)
+                .and_then(|()| drive.flush())
+                .map_err(|e| format!("stopped, but {e}; don't use what is on it"))?;
+            return Err(STOPPED.into());
+        }
         drive
             .read(i as u64 * mib, &mut buffer)
             .map_err(|e| format!("reading the drive back: {e}; don't use what is on it"))?;
@@ -123,7 +137,7 @@ pub fn write(
                  there; {left}"
             ));
         }
-        progress(Step::Checking, (i as u64 + 1) * mib);
+        go_on = progress(Step::Checking, (i as u64 + 1) * mib);
     }
     Ok(())
 }

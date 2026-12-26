@@ -111,7 +111,7 @@ fn counting(from: u8) -> impl FnMut(&mut [u8]) -> Result<(), String> {
 
 fn put(drive: &mut Pretend, image: &[u8], from: u8) -> Result<(), String> {
     let sha = Sha512::digest(image);
-    write::write(drive, &mut &*image, image.len() as u64, &sha, counting(from), |_, _| {})
+    write::write(drive, &mut &*image, image.len() as u64, &sha, counting(from), |_, _| true)
 }
 
 #[test]
@@ -189,13 +189,59 @@ fn a_faulty_drive_is_found_and_left_empty() {
 }
 
 #[test]
+fn a_write_that_is_stopped_leaves_nothing() {
+    let image = disk(5, 0xA5, 10);
+    let sha = Sha512::digest(&image);
+    let mut stops = 0;
+    for after in 0.. {
+        let mut d = Pretend::new(disk(9, 0x5A, 50));
+        let mut told = 0;
+        let go_on = |_, _| {
+            told += 1;
+            told <= after
+        };
+        let done = write::write(&mut d, &mut &*image, 5 << 20, &sha, counting(1), go_on);
+        match done {
+            Err(e) => {
+                assert!(e.contains("left empty"), "{e}");
+                assert!(d.scan().volumes.iter().all(|v| v.partition == 0));
+                stops += 1;
+            }
+            Ok(()) => break,
+        }
+    }
+    // Three pieces between the first and the last, the end of writing, and four of the five read
+    // back: after the last there is nothing left to stop.
+    assert_eq!(stops, 8);
+}
+
+/// The same name can be another stick by the time it is opened. (On Linux, where a plain file can
+/// stand in for the drive.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drive_that_was_swapped_is_not_taken() {
+    let file = std::env::temp_dir().join(format!("pbr-writer-drive-{}", std::process::id()));
+    fs::write(&file, []).unwrap();
+    let found = |model: &str| Found {
+        path: file.to_str().unwrap().into(),
+        size: 1 << 20,
+        model: model.into(),
+        problem: None,
+    };
+    let e = take(&found("Ultra"), || Ok(vec![found("Other")])).err().unwrap();
+    assert!(e.contains("isn't there any more"), "{e}");
+    assert!(take(&found("Ultra"), || Ok(vec![found("Other"), found("Ultra")])).is_ok());
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn an_image_that_changes_or_does_not_fit_is_not_written() {
     let image = disk(5, 0xA5, 10);
     let mut changed = image.clone();
     changed[2 * MIB] ^= 1;
     let sha = Sha512::digest(&image);
     let mut d = Pretend::new(vec![0xFF; 6 * MIB]);
-    let e = write::write(&mut d, &mut &*changed, 5 << 20, &sha, counting(1), |_, _| {});
+    let e = write::write(&mut d, &mut &*changed, 5 << 20, &sha, counting(1), |_, _| true);
     assert!(e.unwrap_err().contains("changed while"));
     assert!(d.holds[..MIB].iter().all(|b| *b == 0));
 
@@ -238,7 +284,7 @@ fn a_real_disk_is_written_and_read_back() {
     for _ in 0..2 {
         let mut d = system::OpenDrive::open(&path, size).unwrap();
         d.claim().unwrap();
-        write::write(&mut d, &mut &*image, 8 << 20, &sha, system::random, |_, _| {}).unwrap();
+        write::write(&mut d, &mut &*image, 8 << 20, &sha, system::random, |_, _| true).unwrap();
         assert!(holds(&mut d).starts_with("with partitions: "));
         d.release();
     }
@@ -319,24 +365,41 @@ fn only_drives_that_can_be_taken_out_are_offered() {
     let _ = fs::remove_dir_all(root);
 }
 
-#[test]
-fn an_image_is_checked_against_the_signed_list() {
-    let folder = std::env::temp_dir().join(format!("pbr-writer-image-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
+/// A release with one file in it: the keys that sign it, those to trust, and its list.
+fn release_of(name: &str, bytes: &[u8]) -> (SigningKeys, KeyList, String) {
     let release = SigningKeys::from_seed(Trust::Release, &[1; 32]);
     let mut keys = release.public(Trust::Release).to_vec();
     keys.extend(SigningKeys::from_seed(Trust::Root, &[2; 32]).public(Trust::Root));
-    let keys = KeyList { version: 1, keys };
-    let bytes = vec![7; MIB + 5];
     let manifest = Manifest {
         version: "2.0.0".into(),
         security: 1,
         date: "2026-12-26".into(),
         keys: 1,
-        files: vec![FileEntry::of("rock.img", &bytes)],
+        files: vec![FileEntry::of(name, bytes)],
     };
-    let text = manifest.to_text().unwrap();
+    (release, KeyList { version: 1, keys }, manifest.to_text().unwrap())
+}
+
+/// A signed image in `folder`, for the window's test.
+#[cfg(windows)]
+pub fn signed_image(folder: &Path) -> (PathBuf, KeyList) {
+    let bytes = disk(48, 0xA5, 10);
+    let (release, keys, text) = release_of("rock.img", &bytes);
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("rock.img"), bytes).unwrap();
+    fs::write(folder.join("rock.manifest"), &text).unwrap();
+    let signatures = release.sign(text.as_bytes()).unwrap().to_text();
+    fs::write(folder.join("rock.manifest.sig"), signatures).unwrap();
+    (folder.join("rock.img"), keys)
+}
+
+#[test]
+fn an_image_is_checked_against_the_signed_list() {
+    let folder = std::env::temp_dir().join(format!("pbr-writer-image-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let bytes = vec![7; MIB + 5];
+    let (release, keys, text) = release_of("rock.img", &bytes);
     let image = folder.join("rock.img");
     fs::write(&image, &bytes).unwrap();
     let why = || Image::check_with(&image, &keys).err().unwrap_or_default();

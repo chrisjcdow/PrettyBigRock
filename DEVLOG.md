@@ -2399,3 +2399,9 @@ request from a timer moves the count of answers past the number the first one wa
 now keep the firmware off the network card, which is what asked from the timer.
 - What settled it was QEMU's own account of the device's queue (28 requests, 28 answers) beside the
   register that held what the firmware waited for (27). The runner now saves both for any stuck machine.
+
+27 December, stage 9: **the image writer's window on Windows** (note 0042, Changes). It was written on
+Linux, where it can be checked but neither linked nor run: CI presses its buttons and takes pictures of it.
+- The firmware fix held: 40 rounds of the ARM64 loader starts without a stop, where one in about 150
+  starts had stopped before.
+- The writer's CI jobs really wrote to their disks, on both systems (seen in their logs).

@@ -10,6 +10,8 @@
 //! writer IMAGE N    checks the image, and writes it to drive number N, after asking
 //! ```
 //!
+//! On Windows it is also a window (`window.rs`), for whoever starts it from the desktop.
+//!
 //! Three things matter more here than anything else: never to write to the wrong drive, never to
 //! write something that isn't what we released, and never to leave a drive that looks good and isn't.
 //! So it offers only drives that can be taken out, says what is on the chosen one and waits for a
@@ -24,6 +26,8 @@ mod system;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod system;
+#[cfg(windows)]
+mod window;
 mod write;
 
 use pbr_crypto::sha2::Sha512;
@@ -61,6 +65,10 @@ impl std::fmt::Display for Found {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let Some(code) = window::start(&args) {
+        return code;
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -98,7 +106,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(p) = &drive.problem {
         return Err(format!("{drive} can't be written to: {p}"));
     }
-    let mut open = system::OpenDrive::open(&drive.path, drive.size)?;
+    let mut open = take(drive, system::drives)?;
     println!("\nEverything on this drive will be lost:\n\n  {drive}\n  {}\n", holds(&mut open));
     print!("Type yes to write PrettyBigRock to it: ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
@@ -107,32 +115,39 @@ fn run(args: &[String]) -> Result<(), String> {
     if answer.trim() != "yes" {
         return Err("nothing was written".into());
     }
-    open.claim()?;
-    let mut last = None;
-    let progress = |step, done: u64| {
-        let now = (step, done * 100 / image.length);
-        if last != Some(now) {
-            let what = if step == Step::Writing { "Writing" } else { "Reading back" };
-            print!("\r{what}: {}%   ", now.1);
-            if now.1 == 100 {
-                println!();
-            }
-            let _ = std::io::stdout().flush();
-            last = Some(now);
+    let progress = |step, percent| {
+        print!(
+            "\r{}: {percent}%   ",
+            if step == Step::Writing { "Writing" } else { "Reading back" }
+        );
+        if percent == 100 {
+            println!();
         }
+        let _ = std::io::stdout().flush();
+        true
     };
-    let written = write::write(
-        &mut open,
-        &mut image.from,
-        image.length,
-        &image.sha512,
-        system::random,
-        progress,
-    );
-    written.map_err(|e| format!("\n{e}"))?;
-    open.release();
-    println!("Done: the drive holds what was released, and can be taken out.");
+    image.put(open, progress).map_err(|e| format!("\n{e}"))?;
+    println!("{DONE}");
     Ok(())
+}
+
+/// What is said of a drive that was written and read back.
+const DONE: &str = "Done: the drive holds what was released, and can be taken out.";
+
+/// Opens the drive `wanted`, and makes sure that it is still the one that was chosen. `/dev/sdb` and
+/// `PhysicalDrive1` are only the next free name: with one stick taken out and another put in, the
+/// same name is another stick. Once a drive is open the name can't move to another, so the list is
+/// asked for again after opening it.
+fn take(
+    wanted: &Found,
+    drives: impl Fn() -> Result<Vec<Found>, String>,
+) -> Result<system::OpenDrive, String> {
+    let open = system::OpenDrive::open(&wanted.path, wanted.size)?;
+    if drives()?.contains(wanted) {
+        Ok(open)
+    } else {
+        Err(format!("{wanted} isn't there any more; choose the drive again"))
+    }
 }
 
 fn list(drives: &[Found]) {
@@ -147,10 +162,16 @@ fn list(drives: &[Found]) {
     }
 }
 
+/// What an image is read from: a file, or what was in a `.zip`. One trait can ask for others, and
+/// the empty `impl` gives it to every type that has them all. `Send` says that a value may move to
+/// another thread, as the window needs.
+trait Source: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Source for T {}
+
 /// An image that is what was released.
 struct Image {
-    /// The image itself, from its start: a file, or what was in a `.zip`.
-    from: Box<dyn Read>,
+    /// At its start.
+    from: Box<dyn Source>,
     version: String,
     length: u64,
     sha512: [u8; 64],
@@ -163,6 +184,29 @@ impl Image {
         let keys = KeyList::parse(pbr_release::TRUSTED)
             .map_err(|e| format!("this program's keys: {e}"))?;
         Image::check_with(path, &keys)
+    }
+
+    /// Writes the image to `drive` and reads it back, once the drive's owner has agreed. `progress` is
+    /// told of each new percent of each step, and says whether to go on.
+    fn put(
+        &mut self,
+        mut drive: system::OpenDrive,
+        mut progress: impl FnMut(Step, u64) -> bool,
+    ) -> Result<(), String> {
+        // The window may write the same image again, to another drive.
+        self.from.seek(SeekFrom::Start(0)).map_err(|e| format!("reading the image: {e}"))?;
+        drive.claim()?;
+        let length = self.length;
+        let mut last = None;
+        let each = |step, done: u64| {
+            let now = Some((step, done * 100 / length));
+            let new = last != now;
+            last = now;
+            !new || progress(step, done * 100 / length)
+        };
+        write::write(&mut drive, &mut self.from, length, &self.sha512, system::random, each)?;
+        drive.release();
+        Ok(())
     }
 
     fn check_with(path: &Path, keys: &KeyList) -> Result<Image, String> {
@@ -211,7 +255,7 @@ impl Image {
     /// The image `file`, called `name`, if it is what `entry` says. (The two `Result`s: whether it
     /// could be read, and whether it was right.)
     fn of(
-        mut file: impl Read + Seek + 'static,
+        mut file: impl Source + 'static,
         name: &str,
         entry: &FileEntry,
         version: &str,

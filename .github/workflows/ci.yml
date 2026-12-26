@@ -140,7 +140,7 @@ jobs:
           truncate -s "$PBR_WRITER_BYTES" "$RUNNER_TEMP/disk"
           disk=$(sudo losetup --find --show --partscan "$RUNNER_TEMP/disk")
           sudo chmod a+rw "$disk"
-          PBR_WRITER_DISK=$disk cargo test -p pbr-writer -- --ignored
+          PBR_WRITER_DISK=$disk cargo test -p pbr-writer -- --ignored --test-threads=1
       - name: Write to a disk (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -160,7 +160,34 @@ jobs:
           if (-not $disk -or $disk.IsBoot -or $disk.IsSystem) { throw "the test's disk isn't there" }
           $env:PBR_WRITER_DISK = "\\.\PhysicalDrive$($disk.Number)"
           $env:PBR_WRITER_BYTES = $disk.Size
-          cargo test -p pbr-writer -- --ignored
+          # Its window too, with pictures of it for a person to look at.
+          $env:PBR_WRITER_PICTURES = "$env:RUNNER_TEMP\pictures"
+          mkdir $env:PBR_WRITER_PICTURES | Out-Null
+          # (One at a time: there is one disk.)
+          cargo test -p pbr-writer -- --ignored --test-threads=1
+      - name: Start it as the desktop does (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # With a console of its own it must show its window, and from this one it must not.
+          $writer = Start-Process target\debug\writer.exe -PassThru
+          Start-Sleep 10
+          $writer.Refresh()
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$env:RUNNER_TEMP\pictures\started.png")
+          $title = $writer.MainWindowTitle
+          if (-not $writer.HasExited) { $writer.Kill() }
+          if ($title -ne "PrettyBigRock image writer") { throw "its window is '$title'" }
+      - name: Keep the pictures of the window
+        if: runner.os == 'Windows' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: writer-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
 
   classic:
     name: PrettyBigRock 1.x (classic)

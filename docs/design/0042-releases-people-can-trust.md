@@ -337,8 +337,22 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
-- 26 December 2026 (M8 stage 9): **the image writer** (section 8; `tools/writer`), on the command line; its
-  window is still to come.
+- 27 December 2026 (M8 stage 9): **the image writer's window on Windows** (section 8;
+  `tools/writer/src/window.rs`).
+  - **It is the same program.** Started from the desktop, or by dropping an image on its icon, it has a
+    console to itself, and shows the window instead; started in a Terminal it is the command line. It
+    asks for an administrator's rights only when the window is wanted.
+  - **No drive is ever chosen for the user**, the list follows what is plugged in, and the question
+    before writing has "No" as its answer to Enter.
+  - **A drive is looked up again once it is open**, by the command line too: with one stick swapped for
+    another, the same name is another stick.
+  - **Writing can be stopped**, which leaves the drive empty, as a fault does.
+  - CI drives the window on Windows with a disk made for it, and keeps pictures of it to look at.
+  - The writer is built there with Microsoft's linker (`x86_64-pc-windows-msvc`), which GitHub's
+    machines have, and not MinGW's: it can put in the program the text that gives the window today's
+    look. How the program gets into a release is still to be settled, since the machine that signs
+    can't build it.
+- 26 December 2026 (M8 stage 9): **the image writer** (section 8; `tools/writer`), on the command line.
   - **The old partition tables are cleared first**, at both ends of the *drive*. The image may be shorter,
     and a GPT's copy left at the drive's end would bring the old partitions back to life on a stick
     pulled out halfway, when it should be clearly empty.
