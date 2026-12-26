@@ -337,6 +337,22 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **making a release** (decisions 1 and 11, sections 3, 4 and 7; built, and to
+  be used once Chris has made the release keys).
+  - **Two steps.** `cargo xtask build --for-release` builds the *parts* (kernels, programs, loaders), not
+    signed: the reproducible half, which CI builds too and keeps. `cargo xtask release FILE PARTS` builds
+    them again on the signing machine and signs nothing unless they are exactly PARTS. The images
+    can't be compared themselves, because the signatures are in them.
+  - **What trusts what is chosen by one compiler flag**, `pbr_release_build`, which only that build sets.
+    Afterwards the parts themselves are searched: each program that decides what may run must have the
+    release list in it, and no part may have a test key.
+  - **"Development build"** is in the start-up report, About and the shell's `about` (`pbr.sysinfo` says
+    which it is).
+  - **A release holds** the disk image, the stick image, the update file, `PrettyBigRock-SecureBoot.cer`,
+    each loader's signature by itself, and the signed manifest of them all. On the disk the certificate is
+    `PBRBOOT.CER`, since our FAT32 writer makes only short names.
+  - `keys/release/keys.txt.sig` is there only once a list has replaced another; then every update file brings
+    the list.
 - 26 December 2026 (M8 stage 9): **the loaders are signed for Secure Boot** (section 7; the signing and
   its test are built, the release's part isn't).
   - **The key comes from the release seed**, as the signing keys do, so the locked file holds it without

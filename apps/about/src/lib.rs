@@ -39,8 +39,9 @@ pub const UNKNOWN: &str = "\u{2014}";
 /// service isn't running yet (`NotReady`), or the app wasn't given the capability. (`Option` is
 /// Rust's "maybe a value": `Some(value)` or `None`.) The window asks again a second later.
 pub trait Sysinfo {
-    /// The system's name and version: "PrettyBigRock", "2.0.0-alpha.1".
-    fn version(&mut self) -> Option<(String, String)>;
+    /// The system's name and version, "PrettyBigRock", "2.0.0-alpha.1", and whether it is a
+    /// development build.
+    fn version(&mut self) -> Option<(String, String, bool)>;
     /// The computer's memory and how much is free, in bytes.
     fn memory(&mut self) -> Option<(u64, u64)>;
     /// The screens.
@@ -140,6 +141,9 @@ pub struct Facts {
     pub name: Option<String>,
     /// Its version.
     pub version: Option<String>,
+    /// Whether it is a development build, which trusts keys that anyone can sign with (note 0042,
+    /// decision 11).
+    pub development: bool,
     /// The screens, in words.
     pub display: Option<String>,
     /// Memory, in words.
@@ -256,6 +260,9 @@ const VALUE_COLOUR: Colour = Colour::solid(0x2a2e38);
 /// The banner's last line.
 const TAGLINE: &str = "Named for Table Mountain, a pretty big rock.";
 
+/// What the banner says of a system that isn't a release.
+const DEVELOPMENT: &str = "Development build";
+
 /// The line crediting the default wallpaper's photo, from the wallpaper's own credit ("Photo by
 /// NAME, CC BY-SA 4.0") so that the words are kept in one place (note 0040, decision 10): the
 /// photo's licence asks for the photographer to be named wherever the photo is shown.
@@ -298,9 +305,10 @@ impl<S: Sysinfo> About<S> {
     /// (a service that goes away for a moment doesn't blank the window), or stays unknown.
     fn read(&mut self) {
         let had_version = self.facts.name.is_some() && self.facts.version.is_some();
-        if !had_version && let Some((name, version)) = self.sys.version() {
+        if !had_version && let Some((name, version, development)) = self.sys.version() {
             self.facts.name = Some(name);
             self.facts.version = Some(version);
+            self.facts.development = development;
             self.banner += 1;
         }
         if let Some(screens) = self.sys.screens() {
@@ -337,12 +345,16 @@ impl<S: Sysinfo> About<S> {
             Some(v) => format!("Version {v}"),
             None => String::new(),
         };
+        let development = self.facts.development;
         Canvas::new(WIDTH, BANNER, move |canvas: &mut DrawCanvas<'_>, area: Rect| {
             canvas.gradient_down(area, BANNER_TOP, BANNER_BOTTOM);
             icons::draw(canvas, Icon::Logo, area.x + 22, area.y + 12, 6);
             canvas.text(area.x + 130, area.y + 30, &name, NAME_COLOUR, TextStyle::PLAIN.sized(3));
             canvas.text(area.x + 132, area.y + 66, &version, VERSION_COLOUR, TextStyle::BOLD);
             canvas.text(area.x + 132, area.y + 84, TAGLINE, TAGLINE_COLOUR, TextStyle::PLAIN);
+            if development {
+                canvas.text(area.x + 132, area.y + 102, DEVELOPMENT, NAME_COLOUR, TextStyle::BOLD);
+            }
         })
         .version(self.banner)
         .width(Length::Fill)

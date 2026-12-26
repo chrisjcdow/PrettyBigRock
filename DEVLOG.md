@@ -2384,3 +2384,7 @@ keys** (note 0042, Changes).
 26 December, stage 9: **the UEFI loaders are signed for Secure Boot** (note 0042, Changes): RSA keys and
 signatures in `lib/crypto`, Microsoft's Authenticode format and the certificate in
 `xtask/src/authenticode.rs`, both checked against `sbverify` and OpenSSL.
+
+26 December, stage 9: **the release step** (note 0042, Changes; `xtask/src/release.rs`): parts anyone can
+build again, compared before anything is signed, and builds for a release that trust only the release
+keys. Everything else now says that it is a development build.

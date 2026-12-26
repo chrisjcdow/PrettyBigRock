@@ -27,8 +27,9 @@ struct VolumeInfo {
     system: bool,
 }
 
-/// The system's name and version: "PrettyBigRock", "2.0.0-alpha.1".
-@1 fn version() -> (name: string<64>, version: string<32>) error SysinfoError;
+/// The system's name and version: "PrettyBigRock", "2.0.0-alpha.1"; and whether it is a
+/// development build, which trusts the public test keys (note 0042, decision 11).
+@1 fn version() -> (name: string<64>, version: string<32>, development: bool) error SysinfoError;
 /// The computer's memory and how much of it is free, in bytes.
 @2 fn memory() -> (total: u64, available: u64) error SysinfoError;
 /// The screens, if the display server is running.

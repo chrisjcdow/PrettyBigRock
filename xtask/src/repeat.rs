@@ -100,7 +100,8 @@ pub fn compare(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn differences(a: &Path, b: &Path) -> Result<Vec<String>, String> {
+/// Where two files, or the files of two folders, differ, in words: nothing if they don't.
+pub fn differences(a: &Path, b: &Path) -> Result<Vec<String>, String> {
     if a.is_dir() != b.is_dir() {
         return Err("compare needs two files, or two folders, not one of each".into());
     }

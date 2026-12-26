@@ -61,8 +61,9 @@ restarting or given up on). The build makes `.pbu` files; `PBR_DESKTOP_ONLY=text
 that install one. After a good start the
 update's loaders replace the old ones. An update can bring a new key list, signed by the root
 keys (`cargo xtask keys replace`). The UEFI loaders are signed for Secure Boot, with
-a public test key (`xtask/src/authenticode.rs`, `secureboot.rs`). Next in it: release images and what
-signs them, then the image writer. A
+a public test key (`xtask/src/authenticode.rs`, `secureboot.rs`). `cargo xtask build --for-release` and
+`cargo xtask release` make a release (`xtask/src/release.rs`), once Chris has made the release keys; until
+then everything built says that it is a development build. Next in it: the image writer. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

@@ -74,6 +74,17 @@ jobs:
           sudo chmod -R a+rX /tmp/b
       - name: Compare every file
         run: cargo xtask compare /tmp/a/build /tmp/b/deeper/rock/build
+      # What a release is made from, once there are release keys: `cargo xtask release` signs only
+      # what comes out the same on the signing machine as it did here.
+      - name: The parts of a release
+        if: hashFiles('keys/release/keys.txt') != ''
+        run: cd /tmp/a && cargo xtask build --for-release
+      - name: Keep them, to compare before signing
+        if: hashFiles('keys/release/keys.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-parts
+          path: /tmp/a/build/for-release/parts
       - name: Keep what differs
         if: failure()
         uses: actions/upload-artifact@v4

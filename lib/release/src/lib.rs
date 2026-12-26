@@ -36,9 +36,17 @@ pub use keys::{Key, KeyList, SigningKeys, Trust};
 pub use manifest::{FileEntry, Manifest};
 pub use signatures::{Algorithm, KeyId, MAX_SIGNATURES, Signature, Signatures};
 
-/// The key list everything built from this repository trusts: both loaders and the update service.
-/// They are the public test keys, so a signature says only that the files are whole.
+/// The key list that both loaders and the update service trust.
+///
+/// In everything built from this repository they are the public test keys, so a signature says only
+/// that the files are whole, and the system says it is a development build. A build for a release
+/// (`cargo xtask build --for-release`) trusts the release keys, and **only** those: `#[cfg]` leaves
+/// the other line out of the program altogether.
+#[cfg(not(pbr_release_build))]
 pub const TRUSTED: &[u8] = include_bytes!("../../../keys/test/keys.txt");
+/// The key list that both loaders and the update service trust: the release keys.
+#[cfg(pbr_release_build)]
+pub const TRUSTED: &[u8] = include_bytes!("../../../keys/release/keys.txt");
 
 /// The file beside a system's manifest that holds a new key list, if it came with one, and the root
 /// keys' signatures of it (see [`KeyList::check_system`]).

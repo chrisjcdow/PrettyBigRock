@@ -34,6 +34,11 @@ pub const SYSTEM_NAME: &str = "PrettyBigRock";
 /// The version being built: M6 released `2.0.0-alpha.1` (note 0026, section 5), and M7 releases
 /// this, its second alpha (note 0031, section 6).
 pub const VERSION: &str = "2.0.0-alpha.2";
+/// Whether this is a **development build**: one that trusts the public test keys, so that anyone
+/// can have signed it (note 0042, decision 11). The start-up report, About and the shell say so.
+/// Only `cargo xtask build --for-release` makes anything else.
+// `cfg!` is true or false as the program is compiled, by a flag given to the compiler.
+pub const DEVELOPMENT: bool = !cfg!(pbr_release_build);
 
 /// One of the folders in a user's home that apps ask for by name (note 0017, section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -324,6 +324,11 @@ fn report(boot: &Boot) {
         "PrettyBigRock 2 kernel {VERSION} (milestone M3) on {}, started by {loader}.",
         arch::NAME
     );
+    // Anyone can sign for the public test keys, so a system that trusts them says so (note 0042,
+    // decision 11).
+    if !cfg!(pbr_release_build) {
+        kprintln!("This is a development build: it trusts the public test keys.");
+    }
     kprintln!();
 
     let mut cpu = Text::<160>::new();

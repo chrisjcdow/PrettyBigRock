@@ -6,8 +6,8 @@
 //! loader starts nothing from a slot whose signatures or files aren't right.
 //!
 //! What is built here is signed with the public test keys (`keys/test`), which say only that the
-//! files are whole. A release's manifest is signed with the release keys, by a person (`cargo
-//! xtask sign`).
+//! files are whole. A release's manifest is signed with the release keys, by a person
+//! (`release.rs`).
 
 use crate::{keys, repeat, write_out};
 use pbr_crypto::sha2::Sha256;
@@ -68,7 +68,7 @@ pub fn signed<'a>(
 }
 
 /// The same, signed by `sign`, whose keys are in `list`.
-fn signed_by<'a>(
+pub fn signed_by<'a>(
     root: &Path,
     version: &str,
     files: &[(String, &'a [u8])],

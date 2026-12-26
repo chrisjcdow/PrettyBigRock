@@ -2254,7 +2254,8 @@ struct Facts<'a> {
 
 impl sysinfo_if::Server for Facts<'_> {
     fn version(&mut self, reply: sysinfo_if::version::Reply) {
-        answered(reply.ok(pbr_manifest::SYSTEM_NAME, pbr_manifest::VERSION))
+        let (name, version) = (pbr_manifest::SYSTEM_NAME, pbr_manifest::VERSION);
+        answered(reply.ok(name, version, pbr_manifest::DEVELOPMENT))
     }
 
     fn memory(&mut self, reply: sysinfo_if::memory::Reply) {

@@ -105,13 +105,20 @@ pub fn about() -> String {
 
 /// The text of `about` (and `ver`) when the shell can ask the system its version
 /// (`pbr.sysinfo`, note 0026, section 5): the name and version first (`PrettyBigRock
-/// 2.0.0-alpha.1`), then [`about`]. Without it, just [`about`].
-pub fn about_with(version: Option<(&str, &str)>) -> String {
+/// 2.0.0-alpha.1`) and whether it is a development build (note 0042, decision 11), then [`about`].
+/// Without it, just [`about`].
+pub fn about_with(version: Option<(&str, &str, bool)>) -> String {
     match version {
-        Some((name, version)) => alloc::format!("{name} {version}\n{}", about()),
+        Some((name, version, development)) => {
+            let kind = if development { DEVELOPMENT } else { "" };
+            alloc::format!("{name} {version}\n{kind}{}", about())
+        }
         None => about(),
     }
 }
+
+/// What `about` says of a system that isn't a release.
+const DEVELOPMENT: &str = "This is a development build: it trusts the public test keys.\n";
 
 /// 1.3's ten fortunes, for `fortune`.
 pub const FORTUNES: [&str; 10] = [
@@ -243,8 +250,11 @@ mod tests {
     #[test]
     fn about_with_the_version_first() {
         assert_eq!(about_with(None), about());
-        let text = about_with(Some(("PrettyBigRock", "2.0.0-alpha.1")));
+        let text = about_with(Some(("PrettyBigRock", "2.0.0-alpha.1", false)));
         assert!(text.starts_with("PrettyBigRock 2.0.0-alpha.1\nPrettyBigRock 2, in development."));
+        assert!(text.ends_with(&about()));
+        let text = about_with(Some(("PrettyBigRock", "2.0.0-alpha.1", true)));
+        assert!(text.contains("2.0.0-alpha.1\nThis is a development build:"));
         assert!(text.ends_with(&about()));
     }
 

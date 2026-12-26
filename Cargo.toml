@@ -138,7 +138,12 @@ publish = false
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 # Programs are built for PrettyBigRock's own targets (targets/), whose target_os is ours.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("prettybigrock"))'] }
+# `pbr_release_build` is set by `cargo xtask build --for-release`, and nothing else: what is built
+# trusts the release keys instead of the public test keys (note 0042, decision 11).
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("prettybigrock"))',
+    'cfg(pbr_release_build)',
+] }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

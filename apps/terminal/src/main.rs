@@ -169,7 +169,7 @@ mod program {
         let mut shell = Shell::from_start(&mut start, files, console);
         let spawned = granite::thread::spawn(move || {
             let welcome = match shell.version() {
-                Some((name, version)) => format!("{name} {version} terminal\n"),
+                Some((name, version, _)) => format!("{name} {version} terminal\n"),
                 None => String::from("PrettyBigRock terminal\n"),
             };
             let ended = shell

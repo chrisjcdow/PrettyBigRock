@@ -17,7 +17,7 @@ const GB: u64 = 1024 * MB;
 /// What the pretend `pbr.sysinfo` knows; `None` is a question it answers with `NotReady`.
 #[derive(Default)]
 struct World {
-    version: Option<(String, String)>,
+    version: Option<(String, String, bool)>,
     memory: Option<(u64, u64)>,
     screens: Option<Vec<ScreenSummary>>,
     volumes: Option<Vec<VolumeInfo>>,
@@ -29,7 +29,7 @@ struct World {
 struct Fake(Rc<RefCell<World>>);
 
 impl Sysinfo for Fake {
-    fn version(&mut self) -> Option<(String, String)> {
+    fn version(&mut self) -> Option<(String, String, bool)> {
         self.0.borrow().version.clone()
     }
     fn memory(&mut self) -> Option<(u64, u64)> {
@@ -63,7 +63,7 @@ fn volume(label: &str, size: u64, free: u64, in_memory: bool, system: bool) -> V
 fn fake() -> Fake {
     let f = Fake::default();
     *f.0.borrow_mut() = World {
-        version: Some(("PrettyBigRock".to_string(), "2.0.0-alpha.1".to_string())),
+        version: Some(("PrettyBigRock".to_string(), "2.0.0-alpha.1".to_string(), true)),
         memory: Some((256 * MB, 100 * MB)),
         screens: Some(vec![screen(1024, 768, 100)]),
         volumes: Some(vec![

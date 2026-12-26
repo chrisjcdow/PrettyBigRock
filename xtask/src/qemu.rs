@@ -124,6 +124,7 @@ pub const TESTS: &[Config] = &[
         cores: 4,
         cpu: Some("max"),
         expect: &[
+            "This is a development build: it trusts the public test keys.",
             "on x86-64, started by UEFI.",
             // The loader's seed (from the virtio generator, through UEFI), and jitter always.
             "Random:        firmware seed",
@@ -187,6 +188,7 @@ pub const TESTS: &[Config] = &[
         // XSAVE but neither SMEP nor SMAP, and without the microcode that clears buffers.
         cpu: Some("SandyBridge"),
         expect: &[
+            "This is a development build: it trusts the public test keys.",
             "on x86-64, started by BIOS.",
             // Roxy's processor has no RDRAND, and this machine no virtio generator: jitter alone,
             // which must still be enough to start (note 0036, section 2).
@@ -240,6 +242,7 @@ pub const TESTS: &[Config] = &[
         cores: 4,
         cpu: None,
         expect: &[
+            "This is a development build: it trusts the public test keys.",
             "on ARM64, started by UEFI.",
             // The Cortex-A72 has no RNDR; the firmware's seed comes from the virtio generator.
             "Random:        firmware seed, jitter\n",
@@ -295,6 +298,7 @@ pub const TESTS: &[Config] = &[
         cores: 4,
         cpu: Some("max"),
         expect: &[
+            "This is a development build: it trusts the public test keys.",
             "exception level 1",
             ", PAN",
             "Cores:         4 found, 4 running",

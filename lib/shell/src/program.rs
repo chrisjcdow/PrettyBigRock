@@ -417,10 +417,10 @@ impl<C: Console> Shell<C> {
     }
 
     /// The system's name and version (`PrettyBigRock`, `2.0.0-alpha.1`), if the shell was given
-    /// `pbr.sysinfo` and it answers.
-    pub fn version(&self) -> Option<(String, String)> {
+    /// `pbr.sysinfo` and it answers; and whether it is a development build.
+    pub fn version(&self) -> Option<(String, String, bool)> {
         let v = self.sysinfo.as_ref()?.version().ok()?;
-        Some((v.name, v.version))
+        Some((v.name, v.version, v.development))
     }
 
     /// Reads and runs lines until the terminal is gone.
@@ -495,7 +495,7 @@ impl<C: Console> Shell<C> {
             Command::Help => self.say(&help::help()),
             Command::About => {
                 let version = self.version();
-                let version = version.as_ref().map(|(n, v)| (n.as_str(), v.as_str()));
+                let version = version.as_ref().map(|(n, v, d)| (n.as_str(), v.as_str(), *d));
                 self.say(&help::about_with(version))
             }
             Command::Clear => self.console.clear(),
@@ -655,7 +655,7 @@ impl<C: Console> Shell<C> {
         let screens = service.and_then(|s| s.screens().ok());
         let volumes = service.and_then(|s| s.volumes().ok());
         facts::fetch(&facts::Summary {
-            version: version.as_ref().map(|(n, v)| (n.as_str(), v.as_str())),
+            version: version.as_ref().map(|(n, v, _)| (n.as_str(), v.as_str())),
             arch: if cfg!(target_arch = "x86_64") { "x86-64" } else { "ARM64" },
             screens: screens.as_deref(),
             memory,

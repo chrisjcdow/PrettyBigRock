@@ -258,14 +258,14 @@ pub fn signed(pe: &[u8], key: &SecretKey, name: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::keys;
     use std::fs;
     use std::process::Command;
 
     /// The smallest thing with a PE program's headers, and something in it.
-    fn program(len: usize) -> Vec<u8> {
+    pub fn program(len: usize) -> Vec<u8> {
         let mut pe = vec![0; len];
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3c] = 0x80;

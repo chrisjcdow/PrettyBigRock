@@ -14,6 +14,7 @@
 //! cargo xtask compare A B                     find where two builds differ (note 0042)
 //! cargo xtask keys ...                        make and check the release keys (note 0042)
 //! cargo xtask sign MANIFEST FILE LIST         sign a release manifest
+//! cargo xtask release FILE PARTS              make a signed release (note 0042)
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
 //! cargo xtask roots                           Mozilla's root store into lib/x509 (note 0039)
@@ -44,6 +45,7 @@ mod keys;
 mod microcode;
 mod pictures;
 mod qemu;
+mod release;
 mod repeat;
 mod roots;
 mod secureboot;
@@ -372,10 +374,14 @@ fn run(args: &[String]) -> Result {
         "compare" => return repeat::compare(rest),
         "keys" => return keys::run(rest),
         "sign" => return keys::sign(rest),
+        "release" => return release::run(&root, &mut Toolchain::find(&root)?, rest),
         _ => {}
     }
     let opts = Options::parse(rest)?;
     match command {
+        "build" if opts.for_release => {
+            release::build(&root, &mut Toolchain::find(&root)?).map(|_| ())
+        }
         "build" => {
             build_all(&root, &Toolchain::find(&root)?, opts.release, &cmdline_words()).map(|_| ())
         }
@@ -451,6 +457,8 @@ PrettyBigRock build tool
   cargo xtask build [--release]          build everything, and the boot disk image
                                          (PBR_MICROCODE=<folder> adds Intel's microcode;
                                          PBR_FIRMWARE=<folder> adds the RTL8168E's PHY patch)
+  cargo xtask build --for-release        build the parts of a release, not signed: what anyone
+                                         can build again and compare (note 0042)
   cargo xtask run [--arch NAME] [--bios] [--el2] [--selftest] [--two-screens] [--cores N]
                   [--release]
                                          start PrettyBigRock in QEMU, in a window
@@ -483,6 +491,9 @@ PrettyBigRock build tool
                                          new release keys, in FILE, for lost or stolen ones;
                                          NEWLIST names them, signed with the root keys
   cargo xtask sign MANIFEST FILE LIST    sign a release manifest, into MANIFEST.sig
+  cargo xtask release FILE PARTS         make a release, signed with the keys locked in FILE, if
+                                         what is built here is the same as PARTS, the parts
+                                         built somewhere else
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into
@@ -500,6 +511,8 @@ Architectures: x86_64 (the default for `run`), aarch64
 struct Options {
     arch: Option<String>,
     release: bool,
+    /// `build`: the parts of a release, which trust the release keys (`release.rs`).
+    for_release: bool,
     bios: bool,
     el2: bool,
     selftest: bool,
@@ -515,6 +528,7 @@ impl Options {
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--release" => opts.release = true,
+                "--for-release" => opts.for_release = true,
                 "--bios" => opts.bios = true,
                 "--el2" => opts.el2 = true,
                 "--selftest" => opts.selftest = true,
@@ -572,6 +586,9 @@ struct Toolchain {
     sysroot: PathBuf,
     /// The library source, if installed (the `rust-src` component).
     source: Option<PathBuf>,
+    /// Whether what is built trusts the release keys, and only them (`--for-release`, note 0042,
+    /// decision 11).
+    for_release: bool,
 }
 
 impl Toolchain {
@@ -588,7 +605,7 @@ impl Toolchain {
         let sysroot = PathBuf::from(output(Command::new("rustc").args(["--print", "sysroot"]))?);
         let src = sysroot.join("lib/rustlib/src/rust/library");
         let source = src.join("core/Cargo.toml").is_file().then_some(src);
-        Ok(Toolchain { version, sysroot, source })
+        Ok(Toolchain { version, sysroot, source, for_release: false })
     }
 
     /// True if the core library for `target` came ready-built with the toolchain.
@@ -619,6 +636,12 @@ impl Toolchain {
                  build one from.\nInstall it with `rustup target add {target}`."
             ))
         }
+    }
+
+    /// The compiler flags for building something of ours ([`repeat::flags`]), and `extra`.
+    fn flags(&self, root: &Path, extra: &str) -> String {
+        let release = if self.for_release { " --cfg pbr_release_build" } else { "" };
+        repeat::flags(root, &self.sysroot, &format!("{extra}{release}"))
     }
 
     fn report(&self) {
@@ -678,7 +701,7 @@ fn build_artifact(
     } else {
         ""
     };
-    cmd.env(RUSTFLAGS, repeat::flags(root, &tc.sysroot, pe));
+    cmd.env(RUSTFLAGS, tc.flags(root, pe));
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
     let built = root.join("target").join(target).join(profile).join(bin);
@@ -725,7 +748,7 @@ fn build_program(
     if release {
         cmd.arg("--release");
     }
-    cmd.env(RUSTFLAGS, repeat::flags(root, &tc.sysroot, ""));
+    cmd.env(RUSTFLAGS, tc.flags(root, ""));
     cmd.env("PBR_BUILT", repeat::source_time().to_string());
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
@@ -831,36 +854,75 @@ fn write_out(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Everything a system is put together from, before anything is signed. The same source always
+/// gives the same parts (note 0042, section 1), whoever builds them: signing comes after.
+struct Parts {
+    /// For each of [`ARCHES`], the kernel, without what only debuggers need.
+    kernels: Vec<Vec<u8>>,
+    archives: Vec<Archives>,
+    /// The UEFI loaders, not signed.
+    loaders: Vec<Vec<u8>>,
+    /// The BIOS loader's first stage, for the disk's first sector, and the rest of it.
+    mbr: Vec<u8>,
+    bios: Vec<u8>,
+    ucode: Option<microcode::Microcode>,
+    fw: firmware::Firmware,
+}
+
+impl Parts {
+    fn build(root: &Path, tc: &Toolchain, release: bool) -> Result<Parts> {
+        let profile = if release { "release" } else { "debug" };
+        let (mut kernels, mut loaders, mut archives) = (Vec::new(), Vec::new(), Vec::new());
+        let fw = firmware::from_env(root)?;
+        for arch in ARCHES {
+            archives.push(build_archive(root, tc, arch, release, &fw)?);
+            let full = build_kernel(root, tc, arch, release)?;
+            write_out(root, &format!("build/{}/{profile}/kernel.elf", arch.name), &full)?;
+            kernels.push(elf::strip(&full).map_err(|e| format!("the {} kernel: {e}", arch.name))?);
+            let (package, bin) = ("pbr-boot-uefi", "pbr-boot-uefi.efi");
+            loaders.push(build_artifact(root, tc, package, bin, arch.uefi_target, release)?);
+        }
+        let ucode = microcode::from_env(root)?;
+        if let Some(m) = &ucode {
+            println!("microcode: {} of Intel's files on every image", m.files.len());
+        }
+        let (mbr, bios) = bios_loader(root, tc, release)?;
+        Ok(Parts { kernels, archives, loaders, mbr, bios, ucode, fw })
+    }
+
+    /// The files of a slot (note 0042, section 5): the system, and the loaders, to be put in place
+    /// when it is an update. `cmdline` is the image's command line, which decides whether it has
+    /// the test programs; `loaders` are the signed ones.
+    fn system<'a>(&'a self, cmdline: &str, loaders: &'a [Vec<u8>]) -> slot::Files<'a> {
+        let mut system: slot::Files<'a> = Vec::new();
+        for (i, arch) in ARCHES.iter().enumerate() {
+            system.push((format!("{}/kernel.elf", arch.name), &self.kernels[i]));
+            let archive = self.archives[i].for_cmdline(cmdline.as_bytes());
+            system.push((format!("{}/startup.arc", arch.name), archive));
+        }
+        if let Some(m) = &self.ucode {
+            system.extend(microcode::esp_files(m));
+        }
+        for (arch, loader) in ARCHES.iter().zip(loaders) {
+            system.push((format!("loader/{}", arch.uefi_file), loader));
+        }
+        system.push(("loader/bios.bin".into(), &self.bios));
+        system.extend(self.fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
+        system
+    }
+}
+
 /// Builds the kernels and loaders for every architecture, and the boot disk image
 /// (docs/design/0004-loaders-and-boot-disk.md). Returns the image's path.
 fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<Images> {
     let profile = if release { "release" } else { "debug" };
-    let mut kernels = Vec::new();
-    let mut unsigned = Vec::new();
-    let mut archives = Vec::new();
-    let fw = firmware::from_env(root)?;
-    for arch in ARCHES {
-        archives.push(build_archive(root, tc, arch, release, &fw)?);
-        let full = build_kernel(root, tc, arch, release)?;
-        write_out(root, &format!("build/{}/{profile}/kernel.elf", arch.name), &full)?;
-        // The image gets the kernel without what only debuggers need.
-        let k = elf::strip(&full).map_err(|e| format!("the {} kernel: {e}", arch.name))?;
-        let l = build_artifact(
-            root,
-            tc,
-            "pbr-boot-uefi",
-            "pbr-boot-uefi.efi",
-            arch.uefi_target,
-            release,
-        )?;
-        kernels.push(k);
-        unsigned.push(l);
-    }
+    let parts = Parts::build(root, tc, release)?;
+    let archives = &parts.archives;
     // Signed for Secure Boot with the public test key (note 0042, section 7). The key takes a moment to
     // make, and is made once.
     let key = keys::test_secure_boot_key();
     let sign = |l: &[u8]| authenticode::signed(l, &key, secureboot::TEST_NAME);
-    let loaders: Vec<Vec<u8>> = unsigned.iter().map(|l| sign(l)).collect::<Result<_>>()?;
+    let loaders: Vec<Vec<u8>> = parts.loaders.iter().map(|l| sign(l)).collect::<Result<_>>()?;
     for (arch, l) in ARCHES.iter().zip(&loaders) {
         write_out(root, &format!("build/{}/{profile}/{}", arch.name, arch.uefi_file), l)?;
     }
@@ -873,22 +935,17 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
     // They come from `PBR_CMDLINE`, or from the command (`acpidump` gives its own word).
     let version = pbr_manifest::VERSION;
     let system_volume = datadisk::volume(image::SYSTEM_SECTORS * 512)?;
-    let ucode = microcode::from_env(root)?;
-    if let Some(m) = &ucode {
-        println!("microcode: {} of Intel's files on every image", m.files.len());
-    }
     fs::create_dir_all(root.join(format!("build/{profile}"))).map_err(|e| e.to_string())?;
-    let (mbr, bios) = bios_loader(root, tc, release)?;
     let broken: Vec<Vec<u8>> =
         archives.iter().map(|a| without_a_display(&a.plain)).collect::<Result<_>>()?;
     // The test update's loaders: the same programs with a sector more at the end, which neither the
     // firmware nor the first stage minds, so that there is something to replace.
     let longer = |l: &[u8]| [l, &[0x55; 512][..]].concat();
     let mut other_loaders = std::collections::BTreeMap::new();
-    for (arch, l) in ARCHES.iter().zip(&unsigned) {
+    for (arch, l) in ARCHES.iter().zip(&parts.loaders) {
         other_loaders.insert(format!("loader/{}", arch.uefi_file), sign(&longer(l))?);
     }
-    other_loaders.insert("loader/bios.bin".to_string(), longer(&bios));
+    other_loaders.insert("loader/bios.bin".to_string(), longer(&parts.bios));
     let mut paths = Vec::new();
     for (name, base, stick) in [
         ("prettybigrock.img", "", false),
@@ -904,25 +961,9 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
             base.split_whitespace().chain(extra.split_whitespace().filter(|_| stick)).collect();
         let joined = words.join(" ");
         let cmdline = joined.as_bytes();
-        // The archive follows the test words only: extra words such as `console=` don't make
-        // an image a test image.
-        let archive = |i: usize| archives[i].for_cmdline(base.as_bytes());
-        // The system, in slot A (note 0042, section 5): its files, and the signed manifest the
-        // loader checks them against.
-        let mut system: Vec<(String, &[u8])> = Vec::new();
-        for (i, arch) in ARCHES.iter().enumerate() {
-            system.push((format!("{}/kernel.elf", arch.name), &kernels[i]));
-            system.push((format!("{}/startup.arc", arch.name), archive(i)));
-        }
-        if let Some(m) = &ucode {
-            system.extend(microcode::esp_files(m));
-        }
-        // The loaders, to be put in place when this system is an update (note 0042, Changes).
-        for (arch, loader) in ARCHES.iter().zip(&loaders) {
-            system.push((format!("loader/{}", arch.uefi_file), loader));
-        }
-        system.push(("loader/bios.bin".into(), &bios));
-        system.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
+        // The system, in slot A. (Its programs follow the test words only: extra words such as
+        // `console=` don't make an image a test image.)
+        let system = parts.system(base, &loaders);
         // The ordinary system also as an update file, and in the text-mode test image one to install
         // (as a version of its own, so that it can be told from the one that is there, and signed
         // with new keys, whose list it brings).
@@ -971,8 +1012,8 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         }
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), *d)).collect();
         let mut img = image::build(&image::Contents {
-            mbr_code: &mbr,
-            bios_partition: &bios,
+            mbr_code: &parts.mbr,
+            bios_partition: &parts.bios,
             esp_files: &refs,
             system_volume: stick.then_some(&system_volume[..]),
             version,
@@ -1056,10 +1097,7 @@ fn bios_loader(root: &Path, tc: &Toolchain, release: bool) -> Result<(Vec<u8>, V
         cmd.arg("--release");
     }
     cmd.args(&extra).envs(envs.iter().copied());
-    cmd.env(
-        RUSTFLAGS,
-        repeat::flags(root, &tc.sysroot, "-C code-model=small -C relocation-model=static"),
-    );
+    cmd.env(RUSTFLAGS, tc.flags(root, "-C code-model=small -C relocation-model=static"));
     status(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
     let path = root.join("target/bios").join(BIOS_TARGET).join(profile).join("pbr-boot-bios");
@@ -1204,9 +1242,7 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
         for c in PROGRAM_CRATES {
             cmd.args(["--package", c]);
         }
-        cmd.args(&args)
-            .envs(envs.iter().copied())
-            .env(RUSTFLAGS, repeat::flags(root, &tc.sysroot, ""));
+        cmd.args(&args).envs(envs.iter().copied()).env(RUSTFLAGS, tc.flags(root, ""));
         status(cmd.args(["--", "-D", "warnings"]))?;
     }
     let (extra, envs) = tc.target_args(BIOS_TARGET)?;
@@ -1223,10 +1259,7 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
             ])
             .args(&extra)
             .envs(envs.iter().copied())
-            .env(
-                RUSTFLAGS,
-                repeat::flags(root, &tc.sysroot, "-C code-model=small -C relocation-model=static"),
-            )
+            .env(RUSTFLAGS, tc.flags(root, "-C code-model=small -C relocation-model=static"))
             .args(["--", "-D", "warnings"]),
     )?;
     for arch in ARCHES {
@@ -1241,9 +1274,8 @@ fn check(root: &Path, tc: &Toolchain) -> Result {
                     .envs(envs.iter().copied())
                     .env(
                         RUSTFLAGS,
-                        repeat::flags(
+                        tc.flags(
                             root,
-                            &tc.sysroot,
                             if target.ends_with("-uefi") {
                                 "-C debuginfo=0 -C link-arg=/Brepro -C link-arg=/DEBUG:NONE"
                             } else {

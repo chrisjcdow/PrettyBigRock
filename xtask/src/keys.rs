@@ -16,6 +16,7 @@
 //! file or passed on a command line, where other programs could see them. What has to be shown
 //! once is cleared from the terminal afterwards.
 
+use crate::release::Signer;
 use pbr_crypto::argon2::{self, Params};
 use pbr_crypto::poly1305 as aead;
 use pbr_crypto::rsa_key::SecretKey;
@@ -257,7 +258,7 @@ pub fn sign_with_test_keys(text: &[u8], list: &KeyList) -> Result<String> {
 }
 
 /// Signs `text`, a manifest, and checks the result as a loader will.
-fn sign_text(keys: &SigningKeys, text: &[u8], list: &KeyList) -> Result<String> {
+pub fn sign_text(keys: &SigningKeys, text: &[u8], list: &KeyList) -> Result<String> {
     belongs(keys, list)?;
     let signatures = keys.sign(text).ok_or("signing failed")?.to_text();
     list.check_manifest(text, signatures.as_bytes())
@@ -552,11 +553,33 @@ fn unlock(text: &str, passphrase: &[u8]) -> Result<Secret> {
 }
 
 fn unlock_file(who: &mut impl Person, path: &Path) -> Result<SigningKeys> {
+    let seed = unlock_seed(who, path)?;
+    Ok(SigningKeys::from_seed(Trust::Release, seed_array(&seed)?))
+}
+
+/// Everything that signs a release (`release.rs`), from the locked file at `path`, whose keys must be
+/// the ones in `list`.
+pub fn unlock_signer(path: &Path, list: &KeyList) -> Result<Signer> {
+    at_a_terminal()?;
+    let seed = unlock_seed(&mut Terminal, path)?;
+    let signer = signer(seed_array(&seed)?);
+    belongs(&signer.keys, list)?;
+    Ok(signer)
+}
+
+/// What signs a release, from the release seed.
+pub fn signer(seed: &[u8; 32]) -> Signer {
+    Signer {
+        keys: SigningKeys::from_seed(Trust::Release, seed),
+        secure_boot: secure_boot_key(seed),
+    }
+}
+
+fn unlock_seed(who: &mut impl Person, path: &Path) -> Result<Secret> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let passphrase = tidy(&who.ask("The release keys' passphrase:", true)?);
     who.say("Unlocking, which is slow on purpose...");
-    let seed = unlock(&text, &passphrase).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(SigningKeys::from_seed(Trust::Release, seed_array(&seed)?))
+    unlock(&text, &passphrase).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]

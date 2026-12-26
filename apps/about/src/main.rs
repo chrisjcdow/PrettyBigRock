@@ -44,9 +44,9 @@ mod program {
     struct Info(Option<sysinfo::Client>);
 
     impl Sysinfo for Info {
-        fn version(&mut self) -> Option<(String, String)> {
+        fn version(&mut self) -> Option<(String, String, bool)> {
             let r = self.0.as_ref()?.version().ok()?;
-            Some((r.name, r.version))
+            Some((r.name, r.version, r.development))
         }
 
         fn memory(&mut self) -> Option<(u64, u64)> {
