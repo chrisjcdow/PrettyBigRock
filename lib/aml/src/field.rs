@@ -61,6 +61,9 @@ pub(crate) struct Region {
     pub place: Place,
     /// For a PCI configuration region, the function, worked out at its first use.
     pub pci: Option<PciAddress>,
+    /// Whether that is being worked out now. It means reading objects that say which device
+    /// this is, and broken firmware may keep those in this very region.
+    pub finding_pci: bool,
 }
 
 /// Where a region is. A region declared in a table, outside any method, has its offset and
@@ -150,8 +153,16 @@ impl<H: Host> Aml<H> {
         Ok(1)
     }
 
-    /// Reads a field.
+    /// Reads a field. That may mean reading or writing others first (a bank's or an index's, or
+    /// one that says which PCI device this is), so it counts as a level of nesting.
     pub(crate) fn read_field(&mut self, node: NodeId, f: &FieldUnit) -> Result<Value> {
+        self.nested(|s| {
+            s.tick()?;
+            s.read_field_nested(node, f)
+        })
+    }
+
+    fn read_field_nested(&mut self, node: NodeId, f: &FieldUnit) -> Result<Value> {
         if f.bits / 8 > limits::OBJECT as u64 {
             return Err(Error::Limit("a field's length"));
         }
@@ -191,8 +202,15 @@ impl<H: Host> Aml<H> {
     }
 
     /// Writes a field: an integer's bytes, or a buffer's or string's, cut or padded with zeros
-    /// to the field's length.
+    /// to the field's length. A level of nesting, as reading one is.
     pub(crate) fn write_field(&mut self, node: NodeId, f: &FieldUnit, v: &Value) -> Result<()> {
+        self.nested(|s| {
+            s.tick()?;
+            s.write_field_nested(node, f, v)
+        })
+    }
+
+    fn write_field_nested(&mut self, node: NodeId, f: &FieldUnit, v: &Value) -> Result<()> {
         if f.bits / 8 > limits::OBJECT as u64 {
             return Err(Error::Limit("a field's length"));
         }
@@ -426,11 +444,25 @@ impl<H: Host> Aml<H> {
     /// bridge above it (`_SEG`, `_BBN`); then down through each PCI-to-PCI bridge between, to
     /// the bus behind it.
     fn pci_address(&mut self, r: NodeId) -> Result<PciAddress> {
-        if let Some(Object::Region(region)) = self.ns.object(r)
-            && let Some(at) = region.borrow().pci
-        {
+        let Some(Object::Region(region)) = self.ns.object(r) else {
+            return Err(Error::WrongType("a field's region isn't a region"));
+        };
+        let region = region.clone();
+        if let Some(at) = region.borrow().pci {
             return Ok(at);
         }
+        if region.borrow().finding_pci {
+            return Err(Error::BadState("a PCI device's address is kept in the device itself"));
+        }
+        region.borrow_mut().finding_pci = true;
+        let found = self.find_pci_address(r);
+        let mut region = region.borrow_mut();
+        region.finding_pci = false;
+        region.pci = found.as_ref().ok().copied();
+        found
+    }
+
+    fn find_pci_address(&mut self, r: NodeId) -> Result<PciAddress> {
         let device = self.ns.parent(r).ok_or(Error::BadState("a region has no device"))?;
         // The chain of devices from the region's up to the host bridge.
         let mut chain = Vec::new();
@@ -471,9 +503,6 @@ impl<H: Host> Aml<H> {
                     pci.bus = self.host.read_pci(pci, 0x19, 8).unwrap_or(0) as u8;
                 }
             }
-        }
-        if let Some(Object::Region(region)) = self.ns.object(r) {
-            region.borrow_mut().pci = Some(pci);
         }
         Ok(pci)
     }

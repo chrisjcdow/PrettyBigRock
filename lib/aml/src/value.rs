@@ -38,29 +38,49 @@ pub enum Value {
     Reference(Reference),
 }
 
-/// A package's elements. Its own `Drop` frees nested packages one after another instead of
-/// one inside the other, so a package nested a million deep (which a loop in the firmware
-/// could build) can't run the stack out as it is freed.
+/// A package's elements. Freed through [`free`].
 #[derive(Default)]
 pub struct Elements(pub(crate) Vec<Value>);
 
 impl Drop for Elements {
     fn drop(&mut self) {
-        let mut stack = core::mem::take(&mut self.0);
-        while let Some(v) = stack.pop() {
-            match v {
-                Value::Package(rc) | Value::Reference(Reference(Ref::Element(rc, _))) => {
-                    if let Ok(cell) = Rc::try_unwrap(rc) {
-                        stack.append(&mut cell.into_inner().0);
-                    }
+        free(core::mem::take(&mut self.0));
+    }
+}
+
+/// What a method's local or argument holds. Freed through [`free`].
+#[derive(Default)]
+pub(crate) struct Variable(pub Value);
+
+impl Drop for Variable {
+    fn drop(&mut self) {
+        // Only these lead to more values; the rest free themselves.
+        if matches!(self.0, Value::Package(_) | Value::Reference(_)) {
+            free(alloc::vec![core::mem::take(&mut self.0)]);
+        }
+    }
+}
+
+/// Frees values, and those only they lead to, one after another instead of one inside the
+/// other. Left to itself, Rust frees what a value holds from inside freeing the value, a little
+/// deeper in the stack each time; so packages or references leading to one another a million
+/// deep (which a loop in the firmware could build) would run the stack out.
+fn free(mut stack: Vec<Value>) {
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Package(rc) | Value::Reference(Reference(Ref::Element(rc, _))) => {
+                // `try_unwrap` gives what is inside only if this was its last owner. It is
+                // emptied here, so its own `Drop` finds nothing left to do.
+                if let Ok(cell) = Rc::try_unwrap(rc) {
+                    stack.append(&mut cell.borrow_mut().0);
                 }
-                Value::Reference(Reference(Ref::Cell(rc))) => {
-                    if let Ok(cell) = Rc::try_unwrap(rc) {
-                        stack.push(cell.into_inner());
-                    }
-                }
-                _ => {}
             }
+            Value::Reference(Reference(Ref::Cell(rc))) => {
+                if let Ok(cell) = Rc::try_unwrap(rc) {
+                    stack.push(core::mem::take(&mut cell.borrow_mut().0));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -82,7 +102,7 @@ pub(crate) enum Ref {
     /// A byte of a buffer.
     Byte(Rc<RefCell<Vec<u8>>>, usize),
     /// A method's local or argument (`RefOf(Local0)`).
-    Cell(Rc<RefCell<Value>>),
+    Cell(Rc<RefCell<Variable>>),
 }
 
 /// A field made over a buffer by `CreateField` and its kin: bits of the buffer, read and

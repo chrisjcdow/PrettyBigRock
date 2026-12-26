@@ -12,7 +12,7 @@ use crate::code::Code;
 use crate::exec::{Frame, Target};
 use crate::namespace::Object;
 use crate::op;
-use crate::value::{Ref, Reference, ToText, Value, parse_explicit};
+use crate::value::{Ref, Reference, ToText, Value, Variable, parse_explicit};
 use crate::{Aml, Error, Host, Result};
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -48,13 +48,13 @@ impl<H: Host> Aml<H> {
                 let i = usize::from(opc - op::LOCAL0);
                 let cell =
                     frame.locals.get(i).ok_or(Error::Malformed("a local outside a method"))?;
-                Ok(cell.borrow().clone())
+                Ok(cell.borrow().0.clone())
             }
             op::ARG0..=op::ARG6 => {
                 let i = usize::from(opc - op::ARG0);
                 let cell =
                     frame.args.get(i).ok_or(Error::Malformed("an argument outside a method"))?;
-                Ok(cell.borrow().clone())
+                Ok(cell.borrow().0.clone())
             }
             op::DEBUG => Err(Error::WrongType("the debug object has no value")),
             op::TIMER => {
@@ -484,7 +484,7 @@ impl<H: Host> Aml<H> {
                     .locals
                     .get(*i)
                     .ok_or(Error::Malformed("a local outside a method"))?
-                    .borrow_mut() = v.clone();
+                    .borrow_mut() = Variable(v.clone());
                 Ok(())
             }
             t => self.store(t, v, frame),
@@ -516,7 +516,7 @@ impl<H: Host> Aml<H> {
                     .args
                     .get(*i)
                     .ok_or(Error::Malformed("an argument outside a method"))?
-                    .borrow_mut() = copy;
+                    .borrow_mut() = Variable(copy);
                 Ok(())
             }
             t => self.store(t, v, frame),
@@ -537,7 +537,7 @@ impl<H: Host> Aml<H> {
                     .ok_or(Error::Malformed("an argument outside a method"))?
                     .clone();
                 // An argument that is already a reference gives that reference.
-                if let Value::Reference(r) = &*cell.borrow() {
+                if let Value::Reference(r) = &cell.borrow().0 {
                     return Ok(Value::Reference(r.clone()));
                 }
                 Ref::Cell(cell)
@@ -545,6 +545,10 @@ impl<H: Host> Aml<H> {
             Target::Ref(r) => r,
             Target::None | Target::Debug => return Err(Error::WrongType("RefOf of nothing")),
         };
+        if matches!(r, Ref::Cell(_)) {
+            // It keeps the variable after its method has returned.
+            self.charge(64)?;
+        }
         Ok(Value::Reference(Reference(r)))
     }
 

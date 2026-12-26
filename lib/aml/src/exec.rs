@@ -17,7 +17,7 @@ use crate::code::{AmlName, Code, starts_name};
 use crate::field::{FieldUnit, Place, Reach, Region};
 use crate::namespace::{BuiltIn, Method, MutexState, NodeId, Object};
 use crate::op;
-use crate::value::{BufferField, Ref, Reference, ToText, Value};
+use crate::value::{BufferField, Ref, Reference, ToText, Value, Variable};
 use crate::{Aml, Error, Host, Result, limits};
 use alloc::format;
 use alloc::rc::Rc;
@@ -38,8 +38,8 @@ pub(crate) enum Flow {
 pub(crate) struct Frame {
     /// Where names are looked up from and created in.
     pub scope: NodeId,
-    pub args: Vec<Rc<RefCell<Value>>>,
-    pub locals: Vec<Rc<RefCell<Value>>>,
+    pub args: Vec<Rc<RefCell<Variable>>>,
+    pub locals: Vec<Rc<RefCell<Variable>>>,
     /// The names a method created, removed when it returns; `None` while a table loads, when
     /// what is created stays.
     pub created: Option<Vec<NodeId>>,
@@ -52,7 +52,7 @@ impl Frame {
     }
 
     fn method(scope: NodeId, args: &[Value]) -> Frame {
-        let cell = |v: Value| Rc::new(RefCell::new(v));
+        let cell = |v: Value| Rc::new(RefCell::new(Variable(v)));
         let mut a: Vec<_> = args.iter().cloned().map(cell).collect();
         a.resize_with(7, || cell(Value::Uninitialized));
         let locals = (0..8).map(|_| cell(Value::Uninitialized)).collect();
@@ -585,7 +585,7 @@ impl<H: Host> Aml<H> {
                     let length = self.integer_arg(code, frame)?;
                     Place::Known { offset, length }
                 };
-                let region = Region { space, place, pci: None };
+                let region = Region { space, place, pci: None, finding_pci: false };
                 self.create(frame, &name, Object::Region(Rc::new(RefCell::new(region))))?;
             }
             op::FIELD => {
@@ -936,7 +936,7 @@ impl<H: Host> Aml<H> {
                     .locals
                     .get(*i)
                     .ok_or(Error::Malformed("a local outside a method"))?
-                    .borrow_mut() = copy;
+                    .borrow_mut() = Variable(copy);
                 Ok(())
             }
             Target::Arg(i) => {
@@ -946,12 +946,12 @@ impl<H: Host> Aml<H> {
                     .ok_or(Error::Malformed("an argument outside a method"))?
                     .clone();
                 // An argument holding a reference is stored through.
-                let held = cell.borrow().clone();
+                let held = cell.borrow().0.clone();
                 if let Value::Reference(Reference(r)) = held {
                     return self.store_ref(&r, v);
                 }
                 let copy = self.copy(v)?;
-                *cell.borrow_mut() = copy;
+                *cell.borrow_mut() = Variable(copy);
                 Ok(())
             }
             Target::Node(n) => self.store_node(*n, v.clone()),
@@ -987,7 +987,7 @@ impl<H: Host> Aml<H> {
             }
             Ref::Cell(c) => {
                 let copy = self.copy(v)?;
-                *c.borrow_mut() = copy;
+                *c.borrow_mut() = Variable(copy);
                 Ok(())
             }
         }
@@ -1041,10 +1041,10 @@ impl<H: Host> Aml<H> {
     pub(crate) fn read_target(&mut self, t: &Target, frame: &Frame) -> Result<Value> {
         match t {
             Target::Local(i) => {
-                Ok(frame.locals.get(*i).map(|c| c.borrow().clone()).unwrap_or_default())
+                Ok(frame.locals.get(*i).map(|c| c.borrow().0.clone()).unwrap_or_default())
             }
             Target::Arg(i) => {
-                let v = frame.args.get(*i).map(|c| c.borrow().clone()).unwrap_or_default();
+                let v = frame.args.get(*i).map(|c| c.borrow().0.clone()).unwrap_or_default();
                 match v {
                     Value::Reference(Reference(r)) => self.read_ref(&r),
                     v => Ok(v),
@@ -1067,7 +1067,7 @@ impl<H: Host> Aml<H> {
                     .ok_or_else(|| Error::NotFound(format!("{name}")))?;
                 self.read_node(n)
             }
-            Ref::Cell(c) => Ok(c.borrow().clone()),
+            Ref::Cell(c) => Ok(c.borrow().0.clone()),
             element => self.deref_element(&Value::Reference(Reference(element.clone()))),
         }
     }

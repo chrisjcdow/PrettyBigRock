@@ -399,6 +399,120 @@ fn nested_packages_are_limited_and_freed() {
     });
 }
 
+/// Found by the nightly fuzzer (26 December 2026). To read a field in PCI configuration space, the
+/// interpreter must know which PCI function its device is, and for that it reads the `_HID` of the
+/// devices above. If that `_HID` is itself such a field, each needs the other.
+#[test]
+fn an_id_kept_in_pci_configuration_space_stops() {
+    small_stack(|| {
+        use asm::*;
+        // Device (DEVA) {
+        //     OperationRegion (CONF, PCI_Config, 0, 0x40)
+        //     Field (CONF, ByteAcc, NoLock, Preserve) { _HID, 8 }
+        // }
+        let mut body = b"DEVA".to_vec();
+        body.extend([0x5B, 0x80]);
+        body.extend(b"CONF");
+        body.extend([2, ZERO, 0x0A, 0x40]);
+        let mut list = b"CONF".to_vec();
+        list.push(0x01);
+        list.extend(b"_HID");
+        list.push(8);
+        body.extend(op(&[0x5B, 0x81], &list));
+        let mut aml = program(&op(&[0x5B, 0x82], &body));
+        let r = aml.evaluate("\\DEVA._HID", &[]);
+        assert!(r.is_ok(), "{r:?}");
+        // And the questions the service asks of every device.
+        aml.initialise();
+        aml.devices();
+    });
+}
+
+/// The same through other devices: each one's `_HID` is kept in the configuration space of the one
+/// before. Nothing goes round, so only the nesting limit ends it, and this is the path that takes the
+/// most stack for each level.
+#[test]
+fn ids_kept_in_one_another_s_configuration_space_stop() {
+    small_stack(|| {
+        use asm::*;
+        let name = |i: u32| alloc::format!("D{i:03X}").into_bytes();
+        // Device (D000) { OperationRegion (CONF, PCI_Config, 0, 0x40) }
+        // Device (D001) { the same; Field (^^D000.CONF, …) { _HID, 8 } }, and so on.
+        let mut all = Vec::new();
+        for i in 0..2048 {
+            let mut body = name(i);
+            body.extend([0x5B, 0x80]);
+            body.extend(b"CONF");
+            body.extend([2, ZERO, 0x0A, 0x40]);
+            if i > 0 {
+                let mut list = alloc::vec![b'\\', 0x2E];
+                list.extend(name(i - 1));
+                list.extend(b"CONF");
+                list.push(0x01);
+                list.extend(b"_HID");
+                list.push(8);
+                body.extend(op(&[0x5B, 0x81], &list));
+            }
+            all.extend(op(&[0x5B, 0x82], &body));
+        }
+        let mut aml = program(&all);
+        assert!(aml.evaluate("\\D003._HID", &[]).is_ok());
+        // Whatever it answers, it answers.
+        let _ = aml.evaluate("\\D7FF._HID", &[]);
+    });
+}
+
+/// Fields may be reached through other fields: here each chooses its bank by writing the one
+/// before it, thousands deep.
+#[test]
+fn a_long_chain_of_fields_stops() {
+    small_stack(|| {
+        use asm::*;
+        let name = |i: u32| alloc::format!("F{i:03X}").into_bytes();
+        // OperationRegion (PORT, SystemIO, 0x80, 1)
+        // Field (PORT, ByteAcc, NoLock, Preserve) { F000, 8 }
+        // BankField (PORT, F000, 0, ByteAcc, NoLock, Preserve) { F001, 8 }, and so on.
+        let mut body = alloc::vec![0x5B, 0x80];
+        body.extend(b"PORT");
+        body.extend([1, 0x0A, 0x80, ONE]);
+        let mut list = b"PORT".to_vec();
+        list.push(0x01);
+        list.extend(name(0));
+        list.push(8);
+        body.extend(op(&[0x5B, 0x81], &list));
+        for i in 1..4096 {
+            let mut list = b"PORT".to_vec();
+            list.extend(name(i - 1));
+            list.extend([ZERO, 0x01]);
+            list.extend(name(i));
+            list.push(8);
+            body.extend(op(&[0x5B, 0x87], &list));
+        }
+        let mut aml = program(&body);
+        assert_eq!(aml.evaluate("\\F003", &[]).unwrap().as_integer(), Some(0));
+        assert_eq!(aml.evaluate("\\FFFF", &[]).err(), Some(crate::Error::Limit("nesting")));
+    });
+}
+
+#[test]
+fn a_long_chain_of_references_is_freed() {
+    small_stack(|| {
+        use asm::*;
+        // Method (LINK, 1) { Local0 = Arg0; Return (RefOf (Local0)) }
+        // Method (CHAI) { While (One) { Local0 = LINK (Local0) } }
+        let mut body = method(b"LINK", 1, &[STORE, 0x68, LOCAL0, RETURN, 0x71, LOCAL0]);
+        let mut inner = alloc::vec![ONE, STORE];
+        inner.extend(b"LINK");
+        inner.extend([LOCAL0, LOCAL0]);
+        let mut chain = alloc::vec![STORE, ONE, LOCAL0];
+        chain.extend(op(&[WHILE], &inner));
+        body.extend(method(b"CHAI", 0, &chain));
+        let mut aml = program(&body);
+        let r = aml.evaluate("\\CHAI", &[]);
+        assert!(matches!(r, Err(crate::Error::Limit(_))), "{r:?}");
+    });
+}
+
 #[test]
 fn a_method_s_names_go_with_it() {
     use asm::*;
