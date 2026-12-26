@@ -337,8 +337,8 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
-- 26 December 2026 (M8 stage 9): **the image writer on Linux** (section 8; `tools/writer`; Windows and its
-  window are still to come).
+- 26 December 2026 (M8 stage 9): **the image writer** (section 8; `tools/writer`), on the command line; its
+  window is still to come.
   - **The old partition tables are cleared first**, at both ends of the *drive*. The image may be shorter,
     and a GPT's copy left at the drive's end would bring the old partitions back to life on a stick
     pulled out halfway, when it should be clearly empty.
@@ -349,6 +349,11 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
     Linux is asked too: the drive is opened so that it refuses if anything uses it (`O_EXCL`).
   - **`IMAGE.zip`** (`lib/deflate/src/zip.rs`) is what the release step packs each image in, and what the
     writer unpacks in memory. The signed list names only the images: how one was packed doesn't matter.
+  - **On Windows** the drive's volumes are locked and dismounted only after the `yes`, and Windows is told to
+    look at the drive again only once it has been read back, since it writes to filesystems it finds. If
+    the disk Windows is on can't be told, nothing is offered.
+  - **The CI job `writer`** writes twice to a disk made for it, a loop device or a VHD, on each system.
+    Such disks aren't on USB, so the writer itself would never offer them: the test names one.
   - Each build of the writer accepts what the images built with it do: a development build says that it
     accepts images anyone may have made.
 - 26 December 2026 (M8 stage 9): **making a release** (decisions 1 and 11, sections 3, 4 and 7; built, and to

@@ -17,8 +17,13 @@
 //! back.
 
 mod ids;
+// The part that differs between systems is one module with the same functions on each.
 #[cfg(target_os = "linux")]
-mod linux;
+#[path = "linux.rs"]
+mod system;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod system;
 mod write;
 
 use pbr_crypto::sha2::Sha512;
@@ -81,7 +86,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(i) = &image {
         println!("PrettyBigRock {}, signed and whole.", i.version);
     }
-    let drives = linux::System::this()?.drives()?;
+    let drives = system::drives()?;
     let (Some(mut image), Some(n)) = (image, number) else {
         list(&drives);
         return Ok(());
@@ -93,7 +98,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(p) = &drive.problem {
         return Err(format!("{drive} can't be written to: {p}"));
     }
-    let mut open = linux::OpenDrive::open(&drive.path, drive.size)?;
+    let mut open = system::OpenDrive::open(&drive.path, drive.size)?;
     println!("\nEverything on this drive will be lost:\n\n  {drive}\n  {}\n", holds(&mut open));
     print!("Type yes to write PrettyBigRock to it: ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
@@ -102,6 +107,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if answer.trim() != "yes" {
         return Err("nothing was written".into());
     }
+    open.claim()?;
     let mut last = None;
     let progress = |step, done: u64| {
         let now = (step, done * 100 / image.length);
@@ -120,10 +126,11 @@ fn run(args: &[String]) -> Result<(), String> {
         &mut image.from,
         image.length,
         &image.sha512,
-        linux::random,
+        system::random,
         progress,
     );
     written.map_err(|e| format!("\n{e}"))?;
+    open.release();
     println!("Done: the drive holds what was released, and can be taken out.");
     Ok(())
 }

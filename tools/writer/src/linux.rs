@@ -145,6 +145,11 @@ fn unescaped(s: &str) -> String {
         .fold(s.to_string(), |s, (from, to)| s.replace(from, to))
 }
 
+/// This computer's drives that can be taken out.
+pub fn drives() -> Result<Vec<Found>, String> {
+    System::this()?.drives()
+}
+
 /// `open`'s flag for reading and writing past the system's cache (x86-64 Linux's number for it),
 /// so that what is read back is what the drive holds.
 #[cfg(target_arch = "x86_64")]
@@ -181,6 +186,15 @@ impl OpenDrive {
         let start = through.as_ptr().align_offset(4096);
         Ok(OpenDrive { file, size, through, start })
     }
+
+    /// Takes the drive from whatever is using it: on Linux nothing is, or it wouldn't have opened.
+    pub fn claim(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Lets the system see what is on the drive now: Linux looks when a drive that was written to is
+    /// closed.
+    pub fn release(self) {}
 }
 
 impl Drive for OpenDrive {

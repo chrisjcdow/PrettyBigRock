@@ -116,6 +116,52 @@ jobs:
       - name: Check that timings don't depend on secrets
         run: cargo xtask timing
 
+  writer:
+    # The image writer (docs/design/0042-releases-people-can-trust.md, section 8) on each system it is
+    # for, writing to a disk made for the test: a file that the system treats as a disk.
+    name: The image writer on ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, windows-2025]
+    env:
+      PBR_WRITER_BYTES: 67108864
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Test it, and list this machine's drives
+        run: cargo test -p pbr-writer && cargo run -p pbr-writer
+      - name: Write to a disk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          truncate -s "$PBR_WRITER_BYTES" "$RUNNER_TEMP/disk"
+          disk=$(sudo losetup --find --show --partscan "$RUNNER_TEMP/disk")
+          sudo chmod a+rw "$disk"
+          PBR_WRITER_DISK=$disk cargo test -p pbr-writer -- --ignored
+      - name: Write to a disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # `diskpart` counts in MiB. The disk gets a volume first, for the writer to take from Windows.
+          $file = "$env:RUNNER_TEMP\disk.vhd"
+          @"
+          create vdisk file="$file" maximum=64 type=fixed
+          attach vdisk
+          create partition primary
+          format fs=fat32 quick label=OLD
+          assign
+          "@ | Set-Content "$env:RUNNER_TEMP\make.txt"
+          diskpart /s "$env:RUNNER_TEMP\make.txt"
+          $disk = Get-Disk | Where-Object Location -eq $file
+          $disk | Format-List Number, BusType, Size, Location
+          if (-not $disk -or $disk.IsBoot -or $disk.IsSystem) { throw "the test's disk isn't there" }
+          $env:PBR_WRITER_DISK = "\\.\PhysicalDrive$($disk.Number)"
+          $env:PBR_WRITER_BYTES = $disk.Size
+          cargo test -p pbr-writer -- --ignored
+
   classic:
     name: PrettyBigRock 1.x (classic)
     runs-on: ubuntu-24.04

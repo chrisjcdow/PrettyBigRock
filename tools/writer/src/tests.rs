@@ -224,8 +224,29 @@ fn only_a_good_partition_table_gets_new_ids() {
     }
 }
 
+/// Writes to a disk of the machine's own, `PBR_WRITER_DISK` (as `/dev/loop0` or
+/// `\\.\PhysicalDrive1`) of `PBR_WRITER_BYTES` bytes, and reads it back. **It loses what it holds**, so
+/// this runs only when asked for, on GitHub's machines, with a disk made for it.
+#[test]
+#[ignore = "it overwrites the disk that PBR_WRITER_DISK names"]
+fn a_real_disk_is_written_and_read_back() {
+    let path = std::env::var("PBR_WRITER_DISK").unwrap();
+    let size = std::env::var("PBR_WRITER_BYTES").unwrap().parse().unwrap();
+    let image = disk(8, 0xA5, 10);
+    let sha = Sha512::digest(&image);
+    // Twice: the second time there are partitions on it that the system may be using.
+    for _ in 0..2 {
+        let mut d = system::OpenDrive::open(&path, size).unwrap();
+        d.claim().unwrap();
+        write::write(&mut d, &mut &*image, 8 << 20, &sha, system::random, |_, _| {}).unwrap();
+        assert!(holds(&mut d).starts_with("with partitions: "));
+        d.release();
+    }
+}
+
 /// A pretend `/sys/block`: an internal disk the system runs from, a USB stick, a USB disk with an
 /// encrypted partition, a card reader with nothing in it, and a loop device.
+#[cfg(target_os = "linux")]
 #[test]
 fn only_drives_that_can_be_taken_out_are_offered() {
     let root = std::env::temp_dir().join(format!("pbr-writer-sys-{}", std::process::id()));
@@ -276,7 +297,7 @@ fn only_drives_that_can_be_taken_out_are_offered() {
     let of = |list: &[(&str, &str)]| -> Vec<(String, String)> {
         list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     };
-    use linux::System;
+    use system::System;
     let (sdb, sdc) = ("/dev/sdb", "/dev/sdc");
     let system = at("8:2", "/", "/dev/sda2");
     assert_eq!(see(&system, ""), of(&[(sdb, ""), (sdc, "")]));
