@@ -48,8 +48,15 @@ pub fn load(
     let signatures = read("manifest.sig", MAX_SIGNATURES)?;
     let keys =
         KeyList::parse(pbr_release::TRUSTED).map_err(|e| format!("this loader's own keys: {e}"))?;
-    let manifest: Manifest =
-        keys.check_manifest(text, signatures).map_err(|e| format!("its manifest: {e}"))?;
+    // An update may bring the key list that names the keys it is signed with, itself signed by the
+    // root keys this loader knows.
+    let mut brought = || {
+        let [list, by] = pbr_release::NEW_KEYS;
+        Some((read(list, MAX_TEXT).ok()?, read(by, MAX_SIGNATURES).ok()?))
+    };
+    let manifest: Manifest = keys
+        .check_system(text, signatures, &mut brought)
+        .map_err(|e| format!("its manifest: {e}"))?;
 
     // A file the manifest lists has to be there, and right; one it doesn't list isn't used.
     let mut file = |path: String| -> Result<Option<&'static [u8]>, String> {

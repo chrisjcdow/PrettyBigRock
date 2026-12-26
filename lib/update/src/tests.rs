@@ -28,9 +28,15 @@ struct Signed {
     files: Files,
     text: Vec<u8>,
     signatures: Vec<u8>,
+    /// The key list it brings, and its signatures.
+    keys: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 fn sign(seed: u8, security: u32) -> Signed {
+    signed_by(1, seed, security)
+}
+
+fn signed_by(key: u8, seed: u8, security: u32) -> Signed {
     let files = system(seed);
     let manifest = Manifest {
         version: format!("2.0.{seed}"),
@@ -40,10 +46,27 @@ fn sign(seed: u8, security: u32) -> Signed {
         files: files.iter().map(|(p, d)| FileEntry::of(p, d)).collect(),
     };
     let text = manifest.to_text().unwrap().into_bytes();
-    let keys = SigningKeys::from_seed(Trust::Release, &[1; 32]);
+    let keys = SigningKeys::from_seed(Trust::Release, &[key; 32]);
     let signatures = keys.sign(&text).unwrap().to_text().into_bytes();
-    Signed { files, text, signatures }
+    Signed { files, text, signatures, keys: None }
 }
+
+/// The system [`NEW`] is, signed with other release keys, and with a list that names them instead of
+/// the old, signed by the root keys.
+static REKEYED: LazyLock<Signed> = LazyLock::new(|| {
+    let mut s = signed_by(2, 2, 5);
+    let list = NEW_LIST.to_text().into_bytes();
+    let by = SigningKeys::from_seed(Trust::Root, &[1; 32]).sign(&list).unwrap();
+    s.keys = Some((list, by.to_text().into_bytes()));
+    s
+});
+static NEW_LIST: LazyLock<KeyList> = LazyLock::new(|| {
+    let mut list = KEYS.clone();
+    list.version = 2;
+    let keys = SigningKeys::from_seed(Trust::Release, &[2; 32]).public(Trust::Release);
+    list.keys.splice(0..2, keys);
+    list
+});
 
 static OLD: LazyLock<Signed> = LazyLock::new(|| sign(1, 5));
 static NEW: LazyLock<Signed> = LazyLock::new(|| sign(2, 5));
@@ -58,6 +81,9 @@ impl Signed {
     fn file(&self) -> Vec<u8> {
         let mut all: Vec<(&str, &[u8])> =
             vec![("manifest", &self.text), ("manifest.sig", &self.signatures)];
+        if let Some((list, by)) = &self.keys {
+            all.extend([("keys", &list[..]), ("keys.sig", &by[..])]);
+        }
         all.extend(self.files.iter().map(|(p, d)| (p.as_str(), d.as_slice())));
         pbr_archive::build(&all).unwrap()
     }
@@ -533,4 +559,48 @@ fn a_loader_that_goes_wrong_is_never_used() {
     d.uefi.remove("BOOTAA64.EFI");
     assert_eq!(replace_loaders(&mut d, Slot::B, &KEYS), Ok(vec!["BOOTX64.EFI".to_string()]));
     assert!(!d.uefi.contains_key("BOOTAA64.EFI"));
+}
+
+/// The release keys are replaced: an update signed with the new ones brings the list that names them.
+#[test]
+fn an_update_may_bring_new_keys() {
+    let mut file = REKEYED.file();
+    let up = Update::open(&mut file, &KEYS).unwrap();
+    let mut d = Pretend::new(Slot::A);
+    assert_eq!(install(&up, &mut file, &mut d, Slot::A, 5, "x86_64"), Ok(()));
+    // The list is in the slot, for the loader. The old system still counts, for falling back.
+    let list = REKEYED.keys.as_ref().unwrap();
+    assert_eq!(d.files.get(&("B", "keys".into())), Some(&list.0));
+    assert_eq!(d.files.get(&("B", "keys.sig".into())), Some(&list.1));
+    assert_eq!(installed(&mut d, Slot::B, &KEYS).unwrap().version, "2.0.2");
+    assert_eq!(installed(&mut d, Slot::A, &KEYS).unwrap().version, "2.0.1");
+    // Programs that have the new list built in no longer take what the old keys signed.
+    assert_eq!(installed(&mut d, Slot::B, &NEW_LIST).unwrap().version, "2.0.2");
+    assert!(installed(&mut d, Slot::A, &NEW_LIST).is_none());
+    assert!(matches!(Update::open(&mut NEW.file(), &NEW_LIST), Err(Problem::NotTrusted(_))));
+    // An update without a list leaves none from the one before.
+    let _ = d.start();
+    assert_eq!(good(&mut d, Slot::B), Ok(true));
+    d.put(Slot::A, &REKEYED);
+    d.files.insert(("A", "keys".into()), list.0.clone());
+    assert_eq!(update(&mut d, Slot::B), Ok(()));
+    assert!(!d.files.contains_key(&("A", "keys".into())));
+}
+
+#[test]
+fn a_list_of_keys_is_worth_what_its_signatures_are() {
+    let open = |s: &Signed| Update::open(&mut s.file(), &KEYS).map(|_| ());
+    let (list, by) = REKEYED.keys.clone().unwrap();
+    let with = |keys| {
+        let r = &*REKEYED;
+        let (files, text) = (r.files.clone(), r.text.clone());
+        Signed { files, text, signatures: r.signatures.clone(), keys }
+    };
+    assert_eq!(open(&with(Some((list.clone(), by.clone())))), Ok(()));
+    assert!(matches!(open(&with(None)), Err(Problem::NotTrusted(_))));
+    let mut changed = list.clone();
+    changed[20] ^= 1;
+    assert!(matches!(open(&with(Some((changed, by)))), Err(Problem::NotTrusted(_))));
+    let manifests = REKEYED.signatures.clone();
+    assert!(matches!(open(&with(Some((list, manifests)))), Err(Problem::NotTrusted(_))));
 }

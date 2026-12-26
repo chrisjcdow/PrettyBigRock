@@ -337,6 +337,24 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **updates that bring new keys** (section 4; built).
+  - **The list travels with the system it came with**, as `keys` and `keys.sig` beside the manifest, in
+    the update file and then in the slot. One list for the whole disk would have broken falling
+    back: a list that drops a stolen key stops the old system, signed with that key, from starting,
+    just when the update may need to go back to it.
+  - **A checker tries its own built-in list first**, and only if that doesn't accept the manifest looks
+    at a list that came with it: signed by the root keys it knows, and newer than its own
+    (`KeyList::check_system`, for both loaders and the update service).
+  - **When a stolen key stops counting**: when the program that checks has the new list built in. For
+    the update service that is as soon as the update runs; for the loaders, once they are replaced
+    after its good start. From then on the old system can't be started either. Leaving the list
+    out gains an attacker nothing: they get the checker's own list.
+  - Every release after a replacement is to bring the list, for machines that missed the one before. All
+    lists are signed by the root keys of the first; replacing the *root* keys isn't designed.
+  - `cargo xtask keys replace LIST FILE NEWLIST` makes new release keys and the new list, with the root
+    words typed from their paper. The boot test's update is signed with a second pair of test
+    keys, which nothing trusts until its list is read.
+  - A manifest may no longer list files called `manifest`, `manifest.sig`, `keys` or `keys.sig`.
 - 26 December 2026 (M8 stage 9): **replacing the loaders** (section 5; built). Both slots
   share the loaders, so this is the one part of an update with nothing to fall back on.
   - **An update carries its loaders** in its signed manifest: `loader/BOOTX64.EFI`,

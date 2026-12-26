@@ -2367,3 +2367,14 @@ Changes): `lib/update/src/loaders.rs`, `lib/slots/src/bios.rs`, and two operatio
 - The boot test caught that a BIOS loader in the second place didn't know which disk it had started
   from. Host tests couldn't: each half was right by itself.
 - **To try on Roxy**: a replaced BIOS loader, on a real BIOS.
+
+26 December, stage 9: three things found while looking into failed boots, and **updates that bring new
+keys** (note 0042, Changes).
+- **An NMI could restart the machine silently** (note 0027, Changes). For days the runner had reported
+  "QEMU itself doesn't answer" for stuck x86-64 machines, and I took it for QEMU's fault. It was ours:
+  asking for the state reset the machine. One NMI to the exact machine showed it in a minute, where
+  15,000 to a simpler one had not: whether it happened depended on where a page landed.
+- **CI failed on three commits** because an update took over 15 minutes to install from a USB stick. The
+  block cache wrote every 4 KiB page by itself (note 0015, Changes). A trace of the stick's requests
+  (`-trace usb_msd_cmd_submit`) showed it at once.
+- ChaCha20-Poly1305's timing signal didn't come back in 12 new processes on each processor (note 0039).

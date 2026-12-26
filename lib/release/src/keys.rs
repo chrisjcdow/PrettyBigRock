@@ -134,6 +134,30 @@ impl KeyList {
         Manifest::parse(text)
     }
 
+    /// As [`KeyList::check_manifest`], for a system that may have a key list with it, [`NEW_KEYS`]
+    /// and its signatures: if this list's release keys didn't sign the manifest, a newer list signed
+    /// by this one's root keys may say who else can. `brought` reads the two, and is called
+    /// only then.
+    ///
+    /// The list speaks only for the system it came with, not for others on the disk. A stolen
+    /// key stops being trusted when the program checking has the new list built in.
+    pub fn check_system<B: AsRef<[u8]>>(
+        &self,
+        text: &[u8],
+        signatures: &[u8],
+        brought: impl FnOnce() -> Option<(B, B)>,
+    ) -> Result<Manifest, Error> {
+        let first = self.check_manifest(text, signatures);
+        // (A manifest that is signed but can't be read isn't helped by other keys.)
+        let Err(Error::NotSigned(_)) = first else { return first };
+        let Some((list, by)) = brought() else { return first };
+        // An old list, or this very one, has nothing to add to what was found already.
+        match self.check_new_list(list.as_ref(), by.as_ref()) {
+            Err(Error::OldKeys) => first,
+            new => new?.check_manifest(text, signatures),
+        }
+    }
+
     /// Checks a new key list against this one's root keys. It must be newer than this one.
     pub fn check_new_list(&self, text: &[u8], signatures: &[u8]) -> Result<KeyList, Error> {
         if text.len() > MAX_TEXT {

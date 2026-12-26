@@ -291,3 +291,45 @@ fn keys_from_a_seed_stay_the_same() {
 /// (The Ed25519 ones checked against OpenSSL, from SHAKE256 as Python has it.)
 const KNOWN: [&str; 4] =
     ["1b1474e69c3a12ea", "933e00699e245d1b", "80bb11e0b1ca7673", "8aad2b8b97755ff8"];
+
+/// Replacing the release keys, as when one is stolen: what the new keys sign is accepted by a program
+/// that knows only the old ones, if the list with it is signed by the root keys it knows.
+#[test]
+fn a_system_may_bring_the_keys_it_is_signed_with() {
+    let (text, sig, _) = &*SIGNED; // by release keys 1
+    let old = list(1, 4, 2);
+    let new = list(2, 1, 2).to_text();
+    let by = signing_keys(2).sign(new.as_bytes()).unwrap().to_text();
+    let check = |keys: &KeyList, new: &str, by: &str| {
+        keys.check_system(text.as_bytes(), sig.as_bytes(), || {
+            Some((new.to_string(), by.to_string()))
+        })
+    };
+    let nobody = Err(Error::NotSigned(Algorithm::Ed25519));
+    assert_eq!(check(&old, &new, &by), Ok(manifest()));
+    // Without the list, or with one that isn't the root keys', or was changed.
+    assert_eq!(
+        old.check_system(text.as_bytes(), sig.as_bytes(), || None::<(String, String)>),
+        nobody
+    );
+    assert_eq!(check(&list(1, 4, 3), &new, &by), nobody);
+    assert_eq!(check(&old, &new.replace("version 2", "version 3"), &by), nobody);
+    assert_eq!(check(&old, &new, sig), nobody);
+    // A program with the new list, or a later one, doesn't go back to it.
+    assert_eq!(check(&list(2, 4, 2), &new, &by), nobody);
+    // One that trusts the signer already doesn't ask for the list.
+    let not_asked = || -> Option<(String, String)> { panic!("asked for the list") };
+    let known = list(1, 1, 2).check_system(text.as_bytes(), sig.as_bytes(), not_asked);
+    assert_eq!(known, Ok(manifest()));
+}
+
+#[test]
+fn a_manifest_does_not_list_what_says_who_made_it() {
+    for name in ["manifest", "Manifest.sig", "keys", "KEYS.SIG"] {
+        let mut m = manifest();
+        m.files = vec![FileEntry::of(name, b"")];
+        assert!(m.to_text().is_err(), "{name}");
+        m.files = vec![FileEntry::of(&format!("a/{name}"), b"")];
+        assert!(m.to_text().is_ok(), "{name}");
+    }
+}

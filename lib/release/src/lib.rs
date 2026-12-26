@@ -16,7 +16,7 @@
 //! - [`KeyList`]: the public keys that are trusted, and the root keys that may replace them.
 //!
 //! The way in is [`KeyList::check_manifest`], for a manifest, and [`KeyList::check_new_list`],
-//! for a new key list. Both check the signatures **before** reading the text, so whatever an
+//! for a new key list (or [`KeyList::check_system`], where one may have come with the other). All check the signatures **before** reading the text, so whatever an
 //! attacker could do with a cleverly broken manifest needs a signature first.
 //!
 //! The loaders, the update service, the image writer and the build tool all use this, so it
@@ -39,6 +39,10 @@ pub use signatures::{Algorithm, KeyId, MAX_SIGNATURES, Signature, Signatures};
 /// The key list everything built from this repository trusts: both loaders and the update service.
 /// They are the public test keys, so a signature says only that the files are whole.
 pub const TRUSTED: &[u8] = include_bytes!("../../../keys/test/keys.txt");
+
+/// The file beside a system's manifest that holds a new key list, if it came with one, and the root
+/// keys' signatures of it (see [`KeyList::check_system`]).
+pub const NEW_KEYS: [&str; 2] = ["keys", "keys.sig"];
 
 /// The longest manifest or key list read, in bytes.
 pub const MAX_TEXT: usize = 64 << 10;

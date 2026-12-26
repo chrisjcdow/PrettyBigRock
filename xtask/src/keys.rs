@@ -45,6 +45,9 @@ const LANES: u32 = 4;
 /// The seed of the test keys, which sign everything that isn't a release. It is no secret, so that
 /// anyone can sign a system they built themselves (note 0042, decision 11).
 const TEST_SEED: &[u8; 32] = b"PrettyBigRock test keys, public!";
+/// The seed of the test release keys that come after those, as public: the boot tests' update is
+/// signed with them, and brings the list that names them.
+const NEXT_TEST_SEED: &[u8; 32] = b"PrettyBigRock test keys, second!";
 
 /// Whoever is at the keyboard. A trait, so that the tests can play them.
 trait Person {
@@ -103,17 +106,9 @@ pub fn run(args: &[String]) -> Result {
         ["new", file, list] => {
             at_a_terminal()?;
             let (file, list) = (Path::new(file), Path::new(list));
-            for p in [file, list] {
-                if p.exists() {
-                    return Err(format!(
-                        "{} is already there; keys are never replaced",
-                        p.display()
-                    ));
-                }
-            }
+            not_there(&[file, list])?;
             let made = new_keys(&mut Terminal, MEMORY_KIB);
-            // Clear the screen and what can be scrolled back to: the words were on it.
-            print!("\x1b[H\x1b[2J\x1b[3J");
+            clear_screen();
             let (locked, keys) = made?;
             write_new(file, locked.as_bytes())?;
             write_new(list, keys.as_bytes())?;
@@ -136,7 +131,26 @@ pub fn run(args: &[String]) -> Result {
             println!("the words are right: these are the list's root keys");
             Ok(())
         }
-        _ => Err("keys needs `new FILE LIST`, `check FILE LIST` or `check-root LIST`".into()),
+        ["replace", list, file, new] => {
+            at_a_terminal()?;
+            let old = read_list(Path::new(list))?;
+            let signatures = format!("{new}.sig");
+            let paths = [file, new, &signatures].map(Path::new);
+            not_there(&paths)?;
+            let made = replace_release_keys(&mut Terminal, &old, MEMORY_KIB);
+            clear_screen();
+            let (locked, keys, signed) = made?;
+            for (path, text) in paths.iter().zip([locked, keys, signed]) {
+                write_new(path, text.as_bytes())?;
+            }
+            println!("\n{file} holds the new release keys, locked; keep copies of it.");
+            println!("{new} and {signatures} belong in the repository, in place of the old list.");
+            println!("The old release keys count until a machine has installed an update with it.");
+            Ok(())
+        }
+        _ => Err("keys needs `new FILE LIST`, `check FILE LIST`, `check-root LIST` or `replace \
+                  LIST FILE NEWLIST`"
+            .into()),
     }
 }
 
@@ -169,6 +183,50 @@ pub fn sign(args: &[String]) -> Result {
     fs::write(&out, signatures).map_err(|e| format!("{out}: {e}"))?;
     println!("signed: {out}");
     Ok(())
+}
+
+/// Keys are never written over: a lost one can't be made again.
+fn not_there(paths: &[&Path]) -> Result {
+    match paths.iter().find(|p| p.exists()) {
+        Some(p) => Err(format!("{} is already there; keys are never written over", p.display())),
+        None => Ok(()),
+    }
+}
+
+/// Clears the screen and what can be scrolled back to: words that open keys were on it.
+fn clear_screen() {
+    print!("\x1b[H\x1b[2J\x1b[3J");
+}
+
+/// The test keys' second list: other release keys, and the same root keys.
+pub fn next_test_list(list: &KeyList) -> KeyList {
+    with_release_keys(list, &SigningKeys::from_seed(Trust::Release, NEXT_TEST_SEED))
+}
+
+/// The test root keys' signatures of `new`, the text of a list that is to follow `list`.
+pub fn sign_list_with_test_keys(new: &str, list: &KeyList) -> Result<String> {
+    sign_list(&SigningKeys::from_seed(Trust::Root, TEST_SEED), new, list)
+}
+
+/// Signs `text`, a manifest, with the second pair of test keys.
+pub fn sign_with_next_test_keys(text: &[u8], list: &KeyList) -> Result<String> {
+    sign_text(&SigningKeys::from_seed(Trust::Release, NEXT_TEST_SEED), text, list)
+}
+
+/// The list to follow `list`, with `keys` as its only release keys.
+fn with_release_keys(list: &KeyList, keys: &SigningKeys) -> KeyList {
+    let mut all = keys.public(Trust::Release).to_vec();
+    all.extend(list.keys.iter().filter(|k| k.trust == Trust::Root).cloned());
+    KeyList { version: list.version + 1, keys: all }
+}
+
+/// Signs a new key list, and checks the result as a program that has the old one will.
+fn sign_list(root: &SigningKeys, new: &str, list: &KeyList) -> Result<String> {
+    in_list(root, Trust::Root, list)?;
+    let signatures = root.sign(new.as_bytes()).ok_or("signing failed")?.to_text();
+    list.check_new_list(new.as_bytes(), signatures.as_bytes())
+        .map_err(|e| format!("the signatures just made aren't accepted: {e}"))?;
+    Ok(signatures)
 }
 
 /// Signs `text`, a manifest, with the public test keys.
@@ -232,12 +290,8 @@ fn seed_array(seed: &Secret) -> Result<&[u8; 32]> {
     seed[..].try_into().map_err(|_| "a seed is 32 bytes".into())
 }
 
-/// Makes both pairs. Answers the locked file, and the public key list.
-fn new_keys(who: &mut impl Person, memory_kib: u32) -> Result<(String, String)> {
-    who.say(
-        "This makes the keys that sign PrettyBigRock's releases. You need two sheets of paper.\n",
-    );
-
+/// Makes a pair of release keys. Answers the locked file, and the keys.
+fn new_release_keys(who: &mut impl Person, memory_kib: u32) -> Result<(String, SigningKeys)> {
     // The passphrase: chosen here, since people choose what others guess.
     let numbers = random(2 * PASSPHRASE_WORDS)?;
     let words: Vec<usize> = numbers
@@ -253,6 +307,37 @@ fn new_keys(who: &mut impl Person, memory_kib: u32) -> Result<(String, String)> 
     }
     let release = random(32)?;
     let locked = lock(&release, &passphrase, &random(16)?, &random(12)?, memory_kib)?;
+    // Opened again, as it will be the day it is needed.
+    if unlock(&locked, &passphrase)? != release {
+        return Err("the locked file doesn't open; nothing was made".into());
+    }
+    Ok((locked, SigningKeys::from_seed(Trust::Release, seed_array(&release)?)))
+}
+
+/// Makes new release keys, to replace those in `old`, which are lost or stolen, and signs the list
+/// that says so with the root keys, from their paper. Answers the locked file, the new list and
+/// its signatures.
+fn replace_release_keys(
+    who: &mut impl Person,
+    old: &KeyList,
+    memory_kib: u32,
+) -> Result<(String, String, String)> {
+    who.say("This replaces the keys that sign releases. You need the root keys' paper.\n");
+    // The paper first: without it there is no use in making anything.
+    let root = SigningKeys::from_seed(Trust::Root, seed_array(&ask_root(who)?)?);
+    in_list(&root, Trust::Root, old)?;
+    let (locked, release) = new_release_keys(who, memory_kib)?;
+    let list = with_release_keys(old, &release).to_text();
+    let signatures = sign_list(&root, &list, old)?;
+    Ok((locked, list, signatures))
+}
+
+/// Makes both pairs. Answers the locked file, and the public key list.
+fn new_keys(who: &mut impl Person, memory_kib: u32) -> Result<(String, String)> {
+    who.say(
+        "This makes the keys that sign PrettyBigRock's releases. You need two sheets of paper.\n",
+    );
+    let (locked, release) = new_release_keys(who, memory_kib)?;
 
     let root = random(32)?;
     who.say("\nThe root keys, to be kept on paper only, in two safe places. Copy every line:\n");
@@ -264,14 +349,8 @@ fn new_keys(who: &mut impl Person, memory_kib: u32) -> Result<(String, String)> 
         return Err("those aren't the words; nothing was made".into());
     }
 
-    let mut keys = SigningKeys::from_seed(Trust::Release, seed_array(&release)?)
-        .public(Trust::Release)
-        .to_vec();
+    let mut keys = release.public(Trust::Release).to_vec();
     keys.extend(SigningKeys::from_seed(Trust::Root, seed_array(&root)?).public(Trust::Root));
-    // Opened again, as it will be the day it is needed.
-    if unlock(&locked, &passphrase)? != release {
-        return Err("the locked file doesn't open; nothing was made".into());
-    }
     Ok((locked, KeyList { version: 1, keys }.to_text()))
 }
 
@@ -481,7 +560,9 @@ mod tests {
                 Some(n) => format!("    {}: ", &n[..1]),
                 None => "    ".into(),
             };
-            let line = self.shown.iter().find_map(|s| s.strip_prefix(&start)).expect("shown");
+            // (The passphrase has no number before it, as the root words' lines have.)
+            let mut lines = self.shown.iter().filter_map(|s| s.strip_prefix(&start));
+            let line = lines.find(|l| !l.contains(':')).expect("shown");
             if question.starts_with("Line ") && self.slips > 0 {
                 self.slips -= 1;
                 // Two words the wrong way round.
@@ -571,6 +652,10 @@ mod tests {
         }
     }
 
+    fn test_list() -> KeyList {
+        KeyList::parse(pbr_release::TRUSTED).unwrap()
+    }
+
     /// `keys/test/keys.txt` is what [`TEST_SEED`] gives. (`PBR_UPDATE_TEST_KEYS=1` writes it.)
     #[test]
     fn the_test_keys_are_the_ones_in_the_repository() {
@@ -611,5 +696,20 @@ mod tests {
         // The root keys don't sign releases, nor do anyone else's.
         let other = SigningKeys::from_seed(Trust::Release, &[1; 32]);
         assert!(sign_text(&other, text.as_bytes(), &list).is_err());
+
+        // The release keys are stolen, and replaced with the root words from the paper.
+        let mut again = Copier::default();
+        again.shown.extend(who.shown.iter().filter(|s| s.contains(": ")).cloned());
+        let (locked, new, by) = replace_release_keys(&mut again, &list, 64).unwrap();
+        assert!(again.asked.iter().all(|hidden| *hidden), "nothing typed is shown");
+        let new = list.check_new_list(new.as_bytes(), by.as_bytes()).unwrap();
+        assert_eq!(new.version, 2);
+        assert!(new.keys.iter().all(|k| k.trust == Trust::Root || !list.keys.contains(k)));
+        assert!(belongs(&keys, &new).is_err(), "the stolen keys are out");
+        let passphrase = again.shown.iter().find(|s| s.starts_with("    ") && !s.contains(':'));
+        let seed = unlock(&locked, &tidy(passphrase.unwrap().as_bytes())).unwrap();
+        belongs(&SigningKeys::from_seed(Trust::Release, seed_array(&seed).unwrap()), &new).unwrap();
+        // Nobody else's paper will do.
+        assert!(replace_release_keys(&mut again, &next_test_list(&test_list()), 64).is_err());
     }
 }

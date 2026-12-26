@@ -476,6 +476,9 @@ PrettyBigRock build tool
                                          LIST is the public list; the root keys go on paper
   cargo xtask keys check FILE LIST       check that the passphrase opens FILE
   cargo xtask keys check-root LIST       check the root keys' words, typed from the paper
+  cargo xtask keys replace LIST FILE NEWLIST
+                                         new release keys, in FILE, for lost or stolen ones;
+                                         NEWLIST names them, signed with the root keys
   cargo xtask sign MANIFEST FILE LIST    sign a release manifest, into MANIFEST.sig
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
@@ -911,9 +914,10 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         system.push(("loader/bios.bin".into(), &bios));
         system.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
         // The ordinary system also as an update file, and in the text-mode test image one to install
-        // (as a version of its own, so that it can be told from the one that is there).
+        // (as a version of its own, so that it can be told from the one that is there, and signed
+        // with new keys, whose list it brings).
         if name == "prettybigrock.img" {
-            let update = slot::update(root, version, &system)?;
+            let update = slot::update(root, version, &system, false)?;
             write_out(root, &format!("build/{profile}/prettybigrock-{version}.pbu"), &update)?;
         }
         let next = if name == "prettybigrock-texttest.img" {
@@ -923,7 +927,7 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
                     *data = changed;
                 }
             }
-            Some(slot::update(root, &format!("{version}{TEST_UPDATE}"), &next)?)
+            Some(slot::update(root, &format!("{version}{TEST_UPDATE}"), &next, true)?)
         } else {
             None
         };

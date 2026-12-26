@@ -11,7 +11,7 @@
 
 use crate::{keys, repeat, write_out};
 use pbr_crypto::sha2::Sha256;
-use pbr_release::{FileEntry, KeyList, Manifest, TRUSTED};
+use pbr_release::{FileEntry, KeyList, Manifest, NEW_KEYS, TRUSTED};
 use std::fs;
 use std::path::Path;
 
@@ -23,19 +23,57 @@ const SECURITY: u32 = 1;
 pub type Files<'a> = Vec<(String, &'a [u8])>;
 
 /// An update file (`.pbu`, note 0042, section 6) of `version` with these files: an archive of the
-/// manifest, its signatures, and what it lists.
-pub fn update(root: &Path, version: &str, files: &[(String, &[u8])]) -> Result<Vec<u8>, String> {
-    let (files, manifest, signatures) = signed(root, version, files)?;
+/// manifest, its signatures, and what it lists. With `new_keys` it is signed with the second pair of
+/// test keys, which nothing trusts yet, and brings the list that names them, as the first release
+/// after the release keys are replaced will.
+pub fn update(
+    root: &Path,
+    version: &str,
+    files: &[(String, &[u8])],
+    new_keys: bool,
+) -> Result<Vec<u8>, String> {
+    let now = trusted()?;
+    let next = keys::next_test_list(&now);
+    let list = if new_keys { &next } else { &now };
+    let sign = if new_keys { keys::sign_with_next_test_keys } else { keys::sign_with_test_keys };
+    let (files, manifest, signatures) = signed_by(root, version, files, list, sign)?;
     let mut all = vec![("manifest", manifest.as_bytes()), ("manifest.sig", signatures.as_bytes())];
+    let text = next.to_text();
+    let by;
+    if new_keys {
+        by = kept(
+            root,
+            &text,
+            |s| now.check_new_list(text.as_bytes(), s.as_bytes()).is_ok(),
+            || keys::sign_list_with_test_keys(&text, &now),
+        )?;
+        all.extend([(NEW_KEYS[0], text.as_bytes()), (NEW_KEYS[1], by.as_bytes())]);
+    }
     all.extend(files.iter().map(|(p, d)| (p.as_str(), *d)));
     pbr_archive::build(&all).map_err(|e| format!("the update file: {e}"))
 }
 
-/// A system's files, sorted, with their manifest and its signatures.
+/// The keys everything built here trusts.
+fn trusted() -> Result<KeyList, String> {
+    KeyList::parse(TRUSTED).map_err(|e| format!("keys/test/keys.txt: {e}"))
+}
+
+/// A system's files, sorted, with their manifest and the test keys' signatures of it.
 pub fn signed<'a>(
     root: &Path,
     version: &str,
     files: &[(String, &'a [u8])],
+) -> Result<(Files<'a>, String, String), String> {
+    signed_by(root, version, files, &trusted()?, keys::sign_with_test_keys)
+}
+
+/// The same, signed by `sign`, whose keys are in `list`.
+fn signed_by<'a>(
+    root: &Path,
+    version: &str,
+    files: &[(String, &'a [u8])],
+    list: &KeyList,
+    sign: impl Fn(&[u8], &KeyList) -> Result<String, String>,
 ) -> Result<(Files<'a>, String, String), String> {
     let mut files = files.to_vec();
     // As a manifest lists them: by path, capitals and small letters alike.
@@ -44,26 +82,36 @@ pub fn signed<'a>(
         version: version.into(),
         security: SECURITY,
         date: date(repeat::source_time()),
-        keys: KeyList::parse(TRUSTED).map_err(|e| format!("keys/test/keys.txt: {e}"))?.version,
+        keys: list.version,
         files: files.iter().map(|(p, d)| FileEntry::of(p, d)).collect(),
     };
     let text = manifest.to_text().map_err(|e| format!("a slot's manifest: {e}"))?;
-    let signatures = signatures(root, &text)?;
+    let signatures = kept(
+        root,
+        &text,
+        |s| list.check_manifest(text.as_bytes(), s.as_bytes()).is_ok(),
+        || sign(text.as_bytes(), list),
+    )?;
     Ok((files, text, signatures))
 }
 
-/// The test keys' signatures of `text`. SLH-DSA takes seconds to sign and always gives the same
-/// signature for the same text, so they are kept in `build/signatures` for the next build.
-fn signatures(root: &Path, text: &str) -> Result<String, String> {
-    let list = KeyList::parse(TRUSTED).map_err(|e| e.to_string())?;
+/// The signatures of `text`: those in `build/signatures` if they are `good`, or else what `make`
+/// makes, kept there for the next build. SLH-DSA takes seconds to sign, and always gives the same
+/// signature for the same text.
+fn kept(
+    root: &Path,
+    text: &str,
+    good: impl Fn(&str) -> bool,
+    make: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
     let name: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     let rel = format!("build/signatures/{name}.sig");
     if let Ok(kept) = fs::read_to_string(root.join(&rel))
-        && list.check_manifest(text.as_bytes(), kept.as_bytes()).is_ok()
+        && good(&kept)
     {
         return Ok(kept);
     }
-    let made = keys::sign_with_test_keys(text.as_bytes(), &list)?;
+    let made = make()?;
     write_out(root, &rel, made.as_bytes())?;
     Ok(made)
 }

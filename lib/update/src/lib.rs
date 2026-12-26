@@ -30,7 +30,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use pbr_crypto::sha2::Sha512;
-use pbr_release::{KeyList, MAX_SIGNATURES, MAX_TEXT, Manifest};
+use pbr_release::{KeyList, MAX_SIGNATURES, MAX_TEXT, Manifest, NEW_KEYS};
 use pbr_slots::{COPIES, SECTOR, Slot, State, Try};
 
 /// How much is copied at a time: the most one `pbr.file` request carries.
@@ -107,13 +107,16 @@ pub struct Update {
     /// The manifest and its signatures, as they were checked: these very bytes are written.
     text: Vec<u8>,
     signatures: Vec<u8>,
+    /// The key list it brought and that list's signatures, if it did. They are written as they are:
+    /// whoever needs the list checks it (`KeyList::check_system`), and a bad one adds nothing.
+    keys: Option<(Vec<u8>, Vec<u8>)>,
     /// Where in the file each of the manifest's files starts, in the manifest's order.
     starts: Vec<u64>,
 }
 
 impl Update {
     /// Reads and checks an update file: an archive (`lib/archive`) with `manifest`, `manifest.sig`
-    /// and the files the manifest lists. The archive's own checksum isn't looked at: it covers
+    /// and the files the manifest lists, and perhaps a new key list. The archive's own checksum isn't looked at: it covers
     /// the whole file, which is too big to hold in memory, and the signatures say more.
     pub fn open(source: &mut impl Source, keys: &KeyList) -> Result<Update, Problem> {
         let index = index(source)?;
@@ -129,12 +132,30 @@ impl Update {
         };
         let text = whole("manifest", MAX_TEXT)?;
         let signatures = whole("manifest.sig", MAX_SIGNATURES)?;
-        let manifest = keys.check_manifest(&text, &signatures).map_err(Problem::NotTrusted)?;
+        let new = match NEW_KEYS.map(|name| find(name).is_some()) {
+            [false, false] => None,
+            _ => Some((whole(NEW_KEYS[0], MAX_TEXT)?, whole(NEW_KEYS[1], MAX_SIGNATURES)?)),
+        };
+        let manifest = keys
+            .check_system(&text, &signatures, || new.as_ref().map(|(list, by)| (list, by)))
+            .map_err(Problem::NotTrusted)?;
         let start = |f: &pbr_release::FileEntry| {
             find(&f.path).filter(|(_, size)| *size == f.size).map(|(start, _)| start)
         };
         let starts: Option<Vec<u64>> = manifest.files.iter().map(start).collect();
-        Ok(Update { starts: starts.ok_or(Problem::NotAnUpdate)?, manifest, text, signatures })
+        let starts = starts.ok_or(Problem::NotAnUpdate)?;
+        Ok(Update { starts, manifest, text, signatures, keys: new })
+    }
+
+    /// The files beside the manifest's own: what says who made it. The manifest is last, since the
+    /// loader finds nothing in a slot without one.
+    fn papers(&self) -> Vec<(&'static str, &[u8])> {
+        let mut all = Vec::new();
+        if let Some((list, by)) = &self.keys {
+            all.extend([(NEW_KEYS[0], &list[..]), (NEW_KEYS[1], &by[..])]);
+        }
+        all.extend([("manifest.sig", &self.signatures[..]), ("manifest", &self.text[..])]);
+        all
     }
 }
 
@@ -200,7 +221,8 @@ pub fn installed(disk: &mut impl Disk, slot: Slot, keys: &KeyList) -> Option<Man
     };
     let text = whole("manifest", MAX_TEXT)?;
     let signatures = whole("manifest.sig", MAX_SIGNATURES)?;
-    keys.check_manifest(&text, &signatures).ok()
+    let brought = || Some((whole(NEW_KEYS[0], MAX_TEXT)?, whole(NEW_KEYS[1], MAX_SIGNATURES)?));
+    keys.check_system(&text, &signatures, brought).ok()
 }
 
 /// Writes `update` to the slot not in use, to be tried at the next start. `running` is the slot of the
@@ -222,10 +244,9 @@ pub fn install(
         return Err(Problem::WrongComputer);
     }
     let blocks = |size: u64| size.div_ceil(BLOCK).saturating_mul(BLOCK);
-    let need = m.files.iter().map(|f| blocks(f.size)).fold(
-        blocks(update.text.len() as u64) + blocks(update.signatures.len() as u64),
-        u64::saturating_add,
-    );
+    let ours = update.papers();
+    let sizes = m.files.iter().map(|f| f.size).chain(ours.iter().map(|(_, b)| b.len() as u64));
+    let need = sizes.map(blocks).fold(0, u64::saturating_add);
     let mut now = state(disk, running)?;
     let slot = now.target(running).ok_or(Problem::NotYet)?;
     if disk.room(slot).map_err(|_| Problem::Disk)? < need {
@@ -250,8 +271,7 @@ pub fn install(
         }
         disk.finish().map_err(|_| Problem::Disk)?;
     }
-    let ours = [("manifest.sig", &update.signatures), ("manifest", &update.text)];
-    for (path, bytes) in ours {
+    for &(path, bytes) in &ours {
         disk.create(slot, path).map_err(|_| Problem::Disk)?;
         for part in bytes.chunks(PIECE) {
             disk.write(part).map_err(|_| Problem::Disk)?;
@@ -259,7 +279,7 @@ pub fn install(
         disk.finish().map_err(|_| Problem::Disk)?;
     }
     // ... and read back.
-    let own = ours.map(|(path, bytes)| (path, bytes.len() as u64, Sha512::digest(bytes)));
+    let own = ours.iter().map(|(path, bytes)| (*path, bytes.len() as u64, Sha512::digest(bytes)));
     let files = m.files.iter().map(|f| (f.path.as_str(), f.size, f.sha512));
     for (path, size, sha512) in files.chain(own) {
         if disk.size(slot, path).map_err(|_| Problem::Disk)? != size {

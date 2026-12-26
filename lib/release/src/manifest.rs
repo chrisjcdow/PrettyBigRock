@@ -133,8 +133,11 @@ fn good_name(s: &str) -> bool {
         && !s.ends_with('.')
 }
 
+/// A path in a system. Not one of the files that say who made it, which lie beside the others: a
+/// manifest can't list itself, and none may be written over.
 fn good_path(s: &str) -> bool {
-    s.len() <= 255 && s.split('/').all(good_name)
+    let ours = ["manifest", "manifest.sig", crate::NEW_KEYS[0], crate::NEW_KEYS[1]];
+    s.len() <= 255 && s.split('/').all(good_name) && !ours.iter().any(|o| o.eq_ignore_ascii_case(s))
 }
 
 /// A day written `YYYY-MM-DD`. It is shown to people; nothing is decided by it.

@@ -333,6 +333,10 @@ server, written separately in Python, in the boot tests; and the fuzzers.
     rounds of a run, so never called a leak: the rule misses a small difference that is always there.
     The test now also adds its rounds together, with their sign, and has the two controls for that
     function too.
+  - **Second answer** (12 fresh processes on each, about 60 million measurements a run, each also
+    settled): nothing, for the real key or either control. The rounds together gave at most 3.6 on
+    ARM64 and 3.1 on x86-64, one run each, the rest under 3. So the difference is neither confirmed
+    nor explained; the nightly run goes on looking.
 - 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
   part each. What it found, and what changed (the kernel's generator is in note 0036):
   - **Secrets left in memory.** Hash states, HMACs and GCM's hash key wipe themselves when
