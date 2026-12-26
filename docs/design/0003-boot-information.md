@@ -87,8 +87,8 @@ two `u64`s: `base` and `len` (in bytes; `len = 0` means "none").
 |-------:|-----:|-------|---------|
 | 0 | 8 | `magic` | `"PBRBOOT\0"` as bytes, so `0x00544F4F42524250` as a `u64` |
 | 8 | 2 | `version_major` | 1 |
-| 10 | 2 | `version_minor` | 1 (0 before M7) |
-| 12 | 4 | `size` | Size in bytes of the structure as written: 536 for version 1.0, 552 for 1.1 |
+| 10 | 2 | `version_minor` | 2 (0 before M7, 1 before M8) |
+| 12 | 4 | `size` | Size in bytes of the structure as written: 536 for version 1.0, 552 for 1.1, 560 for 1.2 |
 | 16 | 4 | `loader` | 1 UEFI, 2 BIOS, 3 Raspberry Pi stage, 4 test harness, 0 unknown. For logs only |
 | 20 | 4 | `flags` | Bit 0: `FLAG_EL2_STUB` (Arm). Other bits zero |
 | 24 | 16 | `memory_map` | Array of `MemoryRegion`s |
@@ -109,6 +109,8 @@ two `u64`s: `base` and `len` (in bytes; `len = 0` means "none").
 | 496 | 32 | `random_seed` | Random bytes, or all zero if none were available |
 | 528 | 8 | `boot_cpu_id` | x86 APIC ID, or Arm `MPIDR_EL1` affinity bits, of the core running the kernel |
 | 536 | 16 | `boot_partition` | (1.1) The unique GUID of the GPT partition the loader read the kernel from, as stored in its GPT entry, or all zero if not known (note 0027, section 4) |
+| 552 | 4 | `system` | (1.2) Which system was started (note 0042, section 5): 1 for slot A, 2 for slot B, 0 if not said; plus 0x100 if it is an update having its one try, and 0x200 if the last update couldn't be started or never came to a good start |
+| 556 | 4 | reserved | 0 |
 
 `MemoryRegion` (24 bytes):
 - `range` (`PhysRange`);
@@ -192,6 +194,7 @@ table.
 - A fuller EL2 stub interface on Arm, if the virtual-machine work needs one.
 
 ## Changes
+- 26 December 2026: version 1.2 (M8 stage 9, note 0042, section 5): `system` at 552, `size` 560.
 - 27 November 2026: version 1.1 (M7 stage 1b, note 0027, section 4): `boot_partition` at 536,
   `size` 552. The kernel copies only `size` bytes, so a 1.0 loader's information still reads,
   with the field zero.

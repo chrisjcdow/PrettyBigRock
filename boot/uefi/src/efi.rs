@@ -24,6 +24,8 @@ pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 
 pub const LOADED_IMAGE: Guid =
     Guid(0x5B1B31A1, 0x9562, 0x11D2, [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
+pub const BLOCK_IO: Guid =
+    Guid(0x964E5B21, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 pub const DEVICE_PATH: Guid =
     Guid(0x09576E91, 0x6D3F, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 pub const SIMPLE_FILE_SYSTEM: Guid =
@@ -197,6 +199,33 @@ pub struct File {
 }
 
 pub const FILE_MODE_READ: u64 = 1;
+
+/// A disk, or one of its partitions, by blocks.
+#[repr(C)]
+pub struct BlockIo {
+    pub revision: u64,
+    pub media: *const BlockMedia,
+    pub reset: usize,
+    pub read_blocks:
+        unsafe extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut c_void) -> Status,
+    pub write_blocks:
+        unsafe extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *const c_void) -> Status,
+    pub flush_blocks: unsafe extern "efiapi" fn(*mut BlockIo) -> Status,
+}
+
+#[repr(C)]
+pub struct BlockMedia {
+    pub media_id: u32,
+    pub removable: bool,
+    pub present: bool,
+    /// It is a partition, not the whole disk.
+    pub logical_partition: bool,
+    pub read_only: bool,
+    pub write_caching: bool,
+    pub block_size: u32,
+    pub io_align: u32,
+    pub last_block: u64,
+}
 
 #[repr(C)]
 pub struct GraphicsOutput {

@@ -99,11 +99,13 @@ pub fn build(c: &Contents<'_>) -> Result<Vec<u8>, String> {
     disk[..c.mbr_code.len()].copy_from_slice(c.mbr_code);
     protective_mbr(&mut disk[..SECTOR], total);
 
-    if c.bios_partition.len() as u64 > BIOS_SECTORS * SECTOR as u64 {
+    if c.bios_partition.len() as u64 > (BIOS_SECTORS - STATE_FROM_END[0]) * SECTOR as u64 {
         return Err("the BIOS loader doesn't fit in the BIOS boot partition".into());
     }
     let b = BIOS_START as usize * SECTOR;
     disk[b..b + c.bios_partition.len()].copy_from_slice(c.bios_partition);
+    // The boot state of a new disk: one system, in slot A (note 0042, section 5).
+    write_state(&mut disk, &pbr_slots::State::new());
 
     let fat = fat32(c.esp_files, ESP_START, ESP_SECTORS)?;
     let e = ESP_START as usize * SECTOR;
@@ -120,6 +122,17 @@ pub fn build(c: &Contents<'_>) -> Result<Vec<u8>, String> {
 
     gpt(&mut disk, total, c.version, c.system_volume.is_some());
     Ok(disk)
+}
+
+/// Where the two copies of the boot state are, in sectors from the end of the BIOS boot partition
+/// (`boot/common/src/choose.rs`, `COPIES_FROM_END`).
+const STATE_FROM_END: [u64; 2] = [16, 8];
+
+/// Writes a boot state where the loaders look for it.
+pub fn write_state(disk: &mut [u8], state: &pbr_slots::State) {
+    let (copy, sector) = state.to_write();
+    let at = (ESP_START - STATE_FROM_END[copy]) as usize * SECTOR;
+    disk[at..at + SECTOR].copy_from_slice(&sector);
 }
 
 /// Writes `bytes` to `path`, leaving holes where 64 KiB pieces are all zeros, so that a mostly

@@ -5,6 +5,7 @@
 
 use crate::memory;
 use pbr_boot_common::bootpart::{self, MAX_ENTRIES_BYTES};
+use pbr_boot_common::choose::Writable;
 use pbr_boot_common::fat32::{SECTOR, Sectors, Volume};
 
 /// Where `bios_call` finds and leaves the registers, and other low memory it needs
@@ -63,31 +64,14 @@ pub fn set_screen(mode: u16) -> bool {
 }
 
 /// The disk the BIOS started us from.
-struct Disk;
+pub struct Disk;
 
 impl Sectors for Disk {
     fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
-        // SAFETY: the first stage put the drive's number there.
-        let drive = unsafe { (BOOT_DRIVE as *const u8).read() };
         for (i, part) in buf.chunks_mut(BUFFER_SECTORS * SECTOR).enumerate() {
             let sector = at + (i * BUFFER_SECTORS) as u64;
             let count = part.len().div_ceil(SECTOR) as u16;
-            // The "disk address packet": its size, how many sectors, where to (segment and
-            // offset), and from which sector.
-            let mut packet = [0u8; 16];
-            packet[0] = 16;
-            packet[2..4].copy_from_slice(&count.to_le_bytes());
-            packet[6..8].copy_from_slice(&((BUFFER >> 4) as u16).to_le_bytes());
-            packet[8..16].copy_from_slice(&sector.to_le_bytes());
-            // (A stick may fail once and then not, as it wakes up.)
-            let read = (0..3).any(|_| {
-                // SAFETY: this low memory is set aside for the packet, which the BIOS may change.
-                unsafe { (PACKET as *mut [u8; 16]).write(packet) };
-                let (eax, edx, esi) = (0x4200, u32::from(drive), PACKET as u32);
-                let r = Registers { eax, edx, esi, ..Registers::default() };
-                call(0x13, r).flags & CARRY == 0
-            });
-            if !read {
+            if !transfer(0x4200, sector, count) {
                 return false;
             }
             // SAFETY: the BIOS has filled `count` sectors of the buffer, which is ours.
@@ -97,6 +81,36 @@ impl Sectors for Disk {
         }
         true
     }
+}
+
+impl Writable for Disk {
+    fn write(&mut self, at: u64, sector: &[u8; SECTOR]) -> bool {
+        // SAFETY: the buffer is ours, and has room for far more than a sector.
+        unsafe { (BUFFER as *mut [u8; SECTOR]).write(*sector) };
+        transfer(0x4300, at, 1)
+    }
+}
+
+/// Has the BIOS move `count` sectors between the disk, from `sector`, and the buffer: `function` is
+/// 0x4200 to read, 0x4300 to write.
+fn transfer(function: u32, sector: u64, count: u16) -> bool {
+    // SAFETY: the first stage put the drive's number there.
+    let drive = unsafe { (BOOT_DRIVE as *const u8).read() };
+    // The "disk address packet": its size, how many sectors, the memory (segment and offset), and
+    // the first sector.
+    let mut packet = [0u8; 16];
+    packet[0] = 16;
+    packet[2..4].copy_from_slice(&count.to_le_bytes());
+    packet[6..8].copy_from_slice(&((BUFFER >> 4) as u16).to_le_bytes());
+    packet[8..16].copy_from_slice(&sector.to_le_bytes());
+    // (A stick may fail once and then not, as it wakes up.)
+    (0..3).any(|_| {
+        // SAFETY: this low memory is set aside for the packet, which the BIOS may change.
+        unsafe { (PACKET as *mut [u8; 16]).write(packet) };
+        let (edx, esi) = (u32::from(drive), PACKET as u32);
+        let r = Registers { eax: function, edx, esi, ..Registers::default() };
+        call(0x13, r).flags & CARRY == 0
+    })
 }
 
 /// The boot disk's EFI system partition, where the systems are, under BIOS as under UEFI.

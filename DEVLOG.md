@@ -2318,3 +2318,12 @@ call the BIOS it could read the EFI system partition, so the second copy of the 
   signature unoptimised. Its pages are taken only from what the memory map calls usable and nothing
   else claims, and are handed over stretch by stretch, where one range from 1 MiB up used to be.
 - **To try on Roxy**: a real BIOS's `int 13h` from a stick, thousands of times, and how long it takes.
+
+26 December, stage 9: the boot state in both loaders (note 0042, Changes; boot information 1.2).
+- An update gets one try, written down and read back before it is made. `verified.rs` has two new cases
+  and starts the disk a second time as the first left it: an update stopped before a good start goes
+  back to slot A, and one that isn't whole never starts.
+- I pushed `f5ebd62` with a failing host test (the stick image's sizes were in the test too): its result
+  was lost among a page of numbers printed by another failure. Fixed in `85466d6`. A failing `assert_ne!`
+  on a large buffer prints all of it; compare first, then assert.
+- Next: `services/update`, which writes a slot, sets the try, and records a good start.

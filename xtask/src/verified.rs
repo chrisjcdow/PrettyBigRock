@@ -7,6 +7,7 @@
 //! the loader says. The kernel is never waited for, so each takes seconds.
 
 use crate::{image, qemu};
+use pbr_slots::State;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -21,6 +22,8 @@ struct Case {
     change: fn(&mut [u8], &str) -> Result<(), String>,
     says: &'static [&'static str],
     starts: bool,
+    /// What it must say at the start after that, from the disk as the first left it.
+    then: &'static [&'static str],
 }
 
 const CASES: &[Case] = &[
@@ -35,6 +38,7 @@ const CASES: &[Case] = &[
         },
         says: &["Slot A can't be started", "startup.arc: a file isn't what the manifest says"],
         starts: false,
+        then: &[],
     },
     Case {
         name: "the kernel changed",
@@ -45,6 +49,7 @@ const CASES: &[Case] = &[
         },
         says: &["Slot A can't be started", "kernel.elf: a file isn't what the manifest says"],
         starts: false,
+        then: &[],
     },
     Case {
         name: "the manifest changed",
@@ -58,6 +63,7 @@ const CASES: &[Case] = &[
         },
         says: &["its manifest: it has no good ed25519 signature by a trusted key"],
         starts: false,
+        then: &[],
     },
     Case {
         name: "only one kind of signature",
@@ -72,6 +78,7 @@ const CASES: &[Case] = &[
         },
         says: &["its manifest: it has no good slh-dsa-shake-256s signature by a trusted key"],
         starts: false,
+        then: &[],
     },
     Case {
         name: "slot A gone, and B good",
@@ -82,8 +89,46 @@ const CASES: &[Case] = &[
         },
         says: &["Slot A can't be started", "Slot B: PrettyBigRock", "signed and whole"],
         starts: true,
+        then: &[],
+    },
+    Case {
+        name: "an update waiting",
+        change: |disk, _| {
+            // Slot B holds the same system as A: its folder is A's.
+            twin(disk, "PBR/A", b"B          ")?;
+            image::write_state(disk, &State::new().installed());
+            Ok(())
+        },
+        says: &["Slot B: PrettyBigRock", "an update, signed and whole; trying it once"],
+        starts: true,
+        // It was stopped before it came to a good start, as if it had hung.
+        then: &["The update in slot B didn't come to a good start", "Slot A: PrettyBigRock"],
+    },
+    Case {
+        name: "an update that isn't whole",
+        change: |disk, _| {
+            // Slot B is a folder with no manifest in it.
+            twin(disk, "EFI/BOOT", b"B          ")?;
+            image::write_state(disk, &State::new().installed());
+            Ok(())
+        },
+        says: &["Slot B can't be started: manifest can't be read", "Slot A: PrettyBigRock"],
+        starts: true,
+        then: &["Slot A: PrettyBigRock"],
     },
 ];
+
+/// Adds an entry `name` to the folder `PBR`, for the folder at `path`.
+fn twin(disk: &mut [u8], path: &str, name: &[u8; 11]) -> Result<(), String> {
+    let from = entry(disk, path)?;
+    let mut copy: [u8; 32] = disk[from..from + 32].try_into().map_err(|_| "an entry")?;
+    copy[..11].copy_from_slice(name);
+    // The entries of `PBR` start with `.` and fit in one sector, zeros after the last.
+    let folder = Fat::on(disk).cluster(first_cluster(disk, entry(disk, "PBR")?));
+    let free = (0..16).map(|i| folder + 32 * i).find(|e| disk[*e] == 0).ok_or("no room")?;
+    disk[free..free + 32].copy_from_slice(&copy);
+    Ok(())
+}
 
 /// Runs every case on one configuration, from `boot`, an image that starts.
 pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> {
@@ -94,16 +139,22 @@ pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> 
         let mut disk = good.clone();
         (case.change)(&mut disk, cfg.arch).map_err(fail)?;
         image::write_sparse(&path, &disk).map_err(fail)?;
-        let said = qemu::says(cfg, &path, work, &[STARTING, REFUSED], Duration::from_secs(300));
-        let said = said.map_err(fail)?;
-        for line in case.says {
-            if !said.contains(line) {
-                return Err(fail(format!("the loader didn't say \"{line}\", but:\n{said}")));
+        for (says, starts, fresh) in [(case.says, case.starts, true), (case.then, true, false)] {
+            if says.is_empty() {
+                continue;
             }
-        }
-        if said.contains(STARTING) != case.starts {
-            let did = if case.starts { "started nothing" } else { "started it" };
-            return Err(fail(format!("the loader {did}:\n{said}")));
+            let until = [STARTING, REFUSED];
+            let said = qemu::says(cfg, &path, work, &until, Duration::from_secs(300), fresh);
+            let said = said.map_err(fail)?;
+            for line in says {
+                if !said.contains(line) {
+                    return Err(fail(format!("the loader didn't say \"{line}\", but:\n{said}")));
+                }
+            }
+            if said.contains(STARTING) != starts {
+                let did = if starts { "started nothing" } else { "started it" };
+                return Err(fail(format!("the loader {did}:\n{said}")));
+            }
         }
     }
     let _ = fs::remove_file(&path);

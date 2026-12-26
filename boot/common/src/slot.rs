@@ -11,9 +11,11 @@
 //! Each file is read into memory once, checked there, and used from there: reading it again
 //! afterwards would let a disk that lies give something else the second time.
 
+use crate::choose::Choice;
 use alloc::format;
 use alloc::string::{String, ToString};
 use pbr_release::{KeyList, MAX_SIGNATURES, MAX_TEXT, Manifest};
+use pbr_slots::Slot;
 
 /// The keys that are trusted: the public test keys, in everything built from the repository.
 static KEYS: &[u8] = include_bytes!("../../../keys/test/keys.txt");
@@ -68,4 +70,64 @@ pub fn load(
         },
         version: manifest.version,
     })
+}
+
+/// Loads the system `choice` says, or the one to fall back on. `say` tells the person what
+/// happens. `None`: nothing may be started.
+pub fn start(
+    choice: &Choice,
+    mut read: impl FnMut(&str, usize) -> Option<&'static [u8]>,
+    arch: &str,
+    microcode: Option<&str>,
+    mut say: impl FnMut(&str),
+) -> Option<(System, Started)> {
+    let mut failed = choice.failed;
+    if failed {
+        let other = choice.first.other().name();
+        say(&format!("The update in slot {other} didn't come to a good start."));
+    }
+    for (slot, trying) in [(Some(choice.first), choice.trying), (choice.second, false)] {
+        let Some(slot) = slot else { continue };
+        let name = slot.name();
+        match load(&mut read, name, arch, microcode) {
+            Ok(system) => {
+                let what = if trying {
+                    "an update, signed and whole; trying it once"
+                } else {
+                    "signed and whole"
+                };
+                say(&format!("Slot {name}: PrettyBigRock {}, {what}.", system.version));
+                return Some((system, Started { slot, trying, failed }));
+            }
+            Err(why) => {
+                say(&format!("Slot {name} can't be started: {why}."));
+                failed |= trying;
+            }
+        }
+    }
+    None
+}
+
+/// Which slot was started, and what became of the last update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Started {
+    /// The slot.
+    pub slot: Slot,
+    /// It is an update, having its one try.
+    pub trying: bool,
+    /// The last update couldn't be started, or never came to a good start.
+    pub failed: bool,
+}
+
+impl Started {
+    /// As the kernel is told (`BootInfo::system`).
+    pub fn word(&self) -> u32 {
+        let slot = match self.slot {
+            Slot::A => pbr_bootinfo::SYSTEM_SLOT_A,
+            Slot::B => pbr_bootinfo::SYSTEM_SLOT_B,
+        };
+        let flag = |on: bool, bit| if on { bit } else { 0 };
+        slot | flag(self.trying, pbr_bootinfo::SYSTEM_TRYING)
+            | flag(self.failed, pbr_bootinfo::SYSTEM_UPDATE_FAILED)
+    }
 }

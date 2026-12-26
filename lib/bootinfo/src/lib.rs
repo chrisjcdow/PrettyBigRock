@@ -21,7 +21,7 @@ pub const VERSION_MAJOR: u16 = 1;
 
 /// The minor version. New minor versions only add fields at the end, so a kernel accepts any
 /// minor version, using [`BootInfo::size`] to tell which fields are present.
-pub const VERSION_MINOR: u16 = 1;
+pub const VERSION_MINOR: u16 = 2;
 
 /// The size of version 1.0's structure, the smallest a kernel accepts. Version 1.1 added
 /// [`BootInfo::boot_partition`] after it (note 0027, section 4).
@@ -289,7 +289,23 @@ pub struct BootInfo {
     /// (1.1) The unique GUID of the GPT partition the loader read the kernel from, as its 16
     /// bytes are stored in the partition entry; all zero if not known.
     pub boot_partition: [u8; 16],
+
+    /// (1.2) Which of the boot partition's two systems this is (`SYSTEM_*`, note 0042, section 5),
+    /// or 0 if the loader doesn't say.
+    pub system: u32,
+    /// Reserved; loaders write zero.
+    pub reserved2: u32,
 }
+
+/// [`BootInfo::system`]: the system in slot A.
+pub const SYSTEM_SLOT_A: u32 = 1;
+/// The system in slot B.
+pub const SYSTEM_SLOT_B: u32 = 2;
+/// It is an update, having its one try: it has to come to a good start, or the other system is
+/// started next time.
+pub const SYSTEM_TRYING: u32 = 1 << 8;
+/// The last update couldn't be started, or never came to a good start.
+pub const SYSTEM_UPDATE_FAILED: u32 = 1 << 9;
 
 /// Why a [`BootInfo`] was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +364,8 @@ impl BootInfo {
             random_seed: [0; 32],
             boot_cpu_id: 0,
             boot_partition: [0; 16],
+            system: 0,
+            reserved2: 0,
         }
     }
 
@@ -459,7 +477,7 @@ const _: () = {
     assert!(offset_of!(BootInfo, boot_time_ns) == 488);
     assert!(offset_of!(BootInfo, random_seed) == 496);
     assert!(offset_of!(BootInfo, boot_cpu_id) == 528);
-    assert!(size_of::<BootInfo>() == 552);
+    assert!(size_of::<BootInfo>() == 560);
     assert!(offset_of!(BootInfo, boot_partition) == SIZE_1_0 as usize);
 };
 

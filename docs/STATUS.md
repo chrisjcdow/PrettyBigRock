@@ -52,8 +52,9 @@ rounds 2 and 3 on the fixes, the last finding six small faults, also fixed. **St
 `lib/release` (signed manifests, key lists; fuzzed), `cargo xtask keys` and `sign`, `lib/slots` (which
 of two systems starts), and public test keys in `keys/test`. Both loaders check a
 slot's signatures and files before they start it, from the same files on the EFI system partition,
-which has room for two systems. Next in it: the boot state (`lib/slots`) in both, then the update
-service. A
+which has room for two systems. Both keep to the boot state
+(`lib/slots`): an update gets one try, then the other slot. Next in it: the update service, which
+writes a slot and records a good start. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

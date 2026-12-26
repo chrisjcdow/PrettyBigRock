@@ -67,6 +67,8 @@ struct Boot {
     seeded: bool,
     /// The GPT partition the loader read the kernel from, or all zero (note 0027, section 4).
     boot_partition: [u8; 16],
+    /// Which of the boot partition's two systems this is (note 0042, section 5).
+    system: u32,
     /// The start-up archive (note 0009), copied before the loader's memory is reused.
     startup: Option<Vec<u8>>,
 }
@@ -209,6 +211,7 @@ pub fn kernel_main(boot_info: u64, direct_map_base: u64) -> ! {
         boot_time_ns: info.boot_time_ns,
         seeded: info.random_seed.iter().any(|&b| b != 0),
         boot_partition: info.boot_partition,
+        system: info.system,
         startup,
     });
     KERNEL_PHYS.store(info.kernel_physical.base, Ordering::Relaxed);
@@ -356,6 +359,18 @@ fn report(boot: &Boot) {
     } else {
         kprintln!("Started from:  partition {}", pbr_bootinfo::GuidText(boot.boot_partition));
     }
+    let slot = match boot.system & 0xFF {
+        pbr_bootinfo::SYSTEM_SLOT_A => "slot A",
+        pbr_bootinfo::SYSTEM_SLOT_B => "slot B",
+        _ => "unknown",
+    };
+    let trying = boot.system & pbr_bootinfo::SYSTEM_TRYING != 0;
+    let failed = boot.system & pbr_bootinfo::SYSTEM_UPDATE_FAILED != 0;
+    kprintln!(
+        "System:        {slot}{}{}",
+        if trying { ", an update being tried" } else { "" },
+        if failed { ", as the last update didn't start" } else { "" }
+    );
     kprintln!("Random:        {}", rng::sources());
     if boot.boot_time_ns == 0 {
         kprintln!("Time:          unknown");

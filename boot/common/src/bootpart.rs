@@ -110,26 +110,50 @@ pub fn from_gpt(header: &[u8; 512], entries: &[u8], first: u64) -> Option<[u8; 1
     (hits.next().is_none() && g != [0; 16]).then_some(g)
 }
 
-/// The type GUID of an EFI system partition, as GPT stores it.
+/// The type GUIDs of the boot disk's first two partitions, as GPT stores them: an EFI system
+/// partition, and a BIOS boot partition.
 const ESP_TYPE: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
 ];
+const BIOS_BOOT_TYPE: [u8; 16] = *b"Hah!IdontNeedEFI";
 
-/// The EFI system partition's first sector and how many it has, from a GPT checked as
+/// The one partition of a type: its first sector and how many it has, from a GPT checked as
 /// [`from_gpt`] does. `None` if there is none, or more than one.
-pub fn efi_system_partition(header: &[u8; 512], entries: &[u8]) -> Option<(u64, u64)> {
-    gpt_entries_at(header)?;
-    let (count, entry) = (u32_at(header, 80) as usize, u32_at(header, 84) as usize);
-    let list = entries.get(..count * entry)?;
-    (pbr_crc::crc32(list) == u32_at(header, 88)).then_some(())?;
-    let mut hits = list.chunks_exact(entry).filter(|e| e[..16] == ESP_TYPE);
+fn only(header: &[u8; 512], entries: &[u8], kind: &[u8; 16]) -> Option<(u64, u64)> {
+    let mut hits = checked(header, entries)?.filter(|e| e[..16] == *kind);
     let e = hits.next()?;
     let (first, last) = (u64_at(e, 32), u64_at(e, 40));
     (hits.next().is_none() && first <= last).then(|| (first, last - first + 1))
 }
 
+/// Where the EFI system partition is.
+pub fn efi_system_partition(header: &[u8; 512], entries: &[u8]) -> Option<(u64, u64)> {
+    only(header, entries, &ESP_TYPE)
+}
+
+/// Where the BIOS boot partition is.
+pub fn bios_boot_partition(header: &[u8; 512], entries: &[u8]) -> Option<(u64, u64)> {
+    only(header, entries, &BIOS_BOOT_TYPE)
+}
+
+/// Whether the disk has a partition with unique GUID `guid`.
+pub fn has(header: &[u8; 512], entries: &[u8], guid: &[u8; 16]) -> bool {
+    checked(header, entries).is_some_and(|mut l| l.any(|e| e[16..32] == *guid))
+}
+
+/// The entries of a GPT whose header and list are sound.
+fn checked<'a>(
+    header: &[u8; 512],
+    entries: &'a [u8],
+) -> Option<impl Iterator<Item = &'a [u8]> + use<'a>> {
+    gpt_entries_at(header)?;
+    let (count, entry) = (u32_at(header, 80) as usize, u32_at(header, 84) as usize);
+    let list = entries.get(..count * entry)?;
+    (pbr_crc::crc32(list) == u32_at(header, 88)).then(|| list.chunks_exact(entry))
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ESP: [u8; 16] = [
@@ -206,6 +230,27 @@ mod tests {
         h[16..20].fill(0);
         let c = pbr_crc::crc32(&h[..92]);
         h[16..20].copy_from_slice(&c.to_le_bytes());
+    }
+
+    /// The GPT of a disk with only a BIOS boot partition, of `sectors` from `first`.
+    pub(crate) fn bios_boot(first: u64, sectors: u64) -> ([u8; 512], Vec<u8>) {
+        let (mut h, mut list) = gpt(128, &[([7; 16], first)]);
+        list[..16].copy_from_slice(&BIOS_BOOT_TYPE);
+        list[40..48].copy_from_slice(&(first + sectors - 1).to_le_bytes());
+        h[88..92].copy_from_slice(&pbr_crc::crc32(&list).to_le_bytes());
+        seal(&mut h);
+        (h, list)
+    }
+
+    #[test]
+    fn partitions_by_their_type() {
+        let (h, list) = bios_boot(40, 32);
+        assert_eq!(bios_boot_partition(&h, &list), Some((40, 32)));
+        assert_eq!(efi_system_partition(&h, &list), None);
+        assert!(has(&h, &list, &[7; 16]) && !has(&h, &list, &[8; 16]));
+        // Two of a type: neither is taken.
+        let (h, list) = gpt(128, &[([1; 16], 2048), ([2; 16], 4096)]);
+        assert_eq!(efi_system_partition(&h, &list), None);
     }
 
     #[test]

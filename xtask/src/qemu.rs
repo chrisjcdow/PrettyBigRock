@@ -878,17 +878,26 @@ pub fn run(cfg: &Config, image: &Path, work: &Path) -> Result<(), String> {
 }
 
 /// Starts `image` and answers what is on the serial console once one of `until` is there, then
-/// stops the machine. For what happens before the kernel (`verified.rs`).
+/// stops the machine. For what happens before the kernel (`verified.rs`). What the loader writes to
+/// the disk stays there, as on a real one: with `fresh` false, it starts from what the last left.
+/// (The configuration that starts from a USB stick makes one from the image when `fresh`.)
 pub fn says(
     cfg: &Config,
     image: &Path,
     work: &Path,
     until: &[&str],
     limit: Duration,
+    fresh: bool,
 ) -> Result<String, String> {
     let log = work.join("serial-loader.txt");
     let _ = fs::remove_file(&log);
-    let (mut cmd, _testnet) = command(cfg, image, work, true)?;
+    let (with_snapshot, _testnet) = command_on(cfg, image, work, true, fresh, false, None)?;
+    let mut cmd = Command::new(with_snapshot.get_program());
+    let throws_away = format!("{},snapshot=on", image.display());
+    for a in with_snapshot.get_args() {
+        let a = a.to_string_lossy();
+        cmd.arg(a.replace(&throws_away, &image.display().to_string()));
+    }
     cmd.args(["-display", "none", "-monitor", "none"]);
     cmd.arg("-serial").arg(format!("file:{}", log.display()));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());

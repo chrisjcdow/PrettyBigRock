@@ -337,6 +337,18 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **both loaders use the boot state** (section 5), through one piece of
+  code (`boot/common/src/choose.rs`) with the decisions from `lib/slots`.
+  - Its two copies are in the *last* 8 KiB of the BIOS boot partition, each at the start of its own
+    4 KiB, not in the first two sectors: a stick may rewrite 4 KiB at a time, and a power cut must not
+    take both. New images say "slot A, nothing to try".
+  - The try is written down, read back, and only then made. If it can't be written, the update isn't
+    started: one that hangs would otherwise be started for ever.
+  - A disk without a readable state starts slot A, then B.
+  - The kernel is told the slot, whether this is a try, and whether the last update failed (boot
+    information 1.2, note 0003), and prints it.
+  - Still to come: the update service, which writes the state after an update and after a good start.
+    Until then an update that was tried goes back at the next start, however well it ran.
 - 26 December 2026 (M8 stage 9): **verified boot in the BIOS loader too, from the same files**, which
   changes sections 5's layout: the BIOS boot partition no longer holds payloads of its own. The BIOS
   loader's Rust part goes back to 16-bit mode to have the BIOS read sectors (`bios_call`), finds the EFI

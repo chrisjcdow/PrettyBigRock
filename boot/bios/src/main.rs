@@ -28,7 +28,9 @@ use pbr_boot_common::handover::{Handover, jump};
 use pbr_boot_common::memmap::{MapBuilder, from_e820};
 use pbr_boot_common::paging::{BumpAlloc, Format};
 use pbr_boot_common::tables::build_standard;
-use pbr_boot_common::{DIRECT_MAP_BASE, IdentityMapped, PAGE, PhysMemory, acpi, align_up, slot};
+use pbr_boot_common::{
+    DIRECT_MAP_BASE, IdentityMapped, PAGE, PhysMemory, acpi, align_up, choose, slot,
+};
 use pbr_bootinfo::{
     BootInfo, Framebuffer, LoaderKind, MemoryKind, MemoryRegion, Module, PhysRange, PixelFormat,
 };
@@ -274,25 +276,18 @@ extern "C" fn on_own_stack() -> ! {
     }
     say!("PrettyBigRock loader (BIOS, x86_64)");
 
-    // A system whose signatures and files are right: from slot A, or failing that slot B.
     let processor = core::arch::x86_64::__cpuid(1).eax;
     let ucode = pbr_microcode::file_name(processor);
     let ucode = core::str::from_utf8(&ucode).ok();
-    let system = ["A", "B"]
-        .into_iter()
-        .find_map(|name| {
-            match slot::load(|path, most| files.read(path, most), name, "x86_64", ucode) {
-                Ok(s) => {
-                    say!("Slot {name}: PrettyBigRock {}, signed and whole.", s.version);
-                    Some(s)
-                }
-                Err(why) => {
-                    say!("Slot {name} can't be started: {why}.");
-                    None
-                }
-            }
-        })
-        .unwrap_or_else(|| fail("neither slot holds a system that is whole and signed"));
+    // Which slot: the boot state says.
+    let mut entries = [0; pbr_boot_common::bootpart::MAX_ENTRIES_BYTES];
+    let choice = choose::choose(&mut disk::Disk, &mut entries);
+    let read_file = |path: &str, most: usize| files.read(path, most);
+    let started = slot::start(&choice, read_file, "x86_64", ucode, |line| {
+        say!("{line}");
+    });
+    let (system, started) =
+        started.unwrap_or_else(|| fail("neither slot holds a system that is whole and signed"));
     let kernel = Kernel::parse(system.kernel, EM_X86_64)
         .unwrap_or_else(|_| fail("the kernel file is damaged"));
     let mem = Memory;
@@ -333,6 +328,7 @@ extern "C" fn on_own_stack() -> ! {
     info.smbios = find_smbios();
     info.early_console = console;
     info.boot_partition = boot_partition;
+    info.system = started.word();
     info.boot_time_ns = clock_ns();
     info.boot_cpu_id = u64::from(core::arch::x86_64::__cpuid(1).ebx >> 24);
     if core::arch::x86_64::__cpuid(1).ecx & (1 << 30) != 0 {

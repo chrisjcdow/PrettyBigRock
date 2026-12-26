@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+mod disk;
 mod efi;
 mod heap;
 
@@ -26,7 +27,7 @@ use pbr_boot_common::handover::{Handover, jump};
 use pbr_boot_common::memmap::{MapBuilder, from_uefi};
 use pbr_boot_common::paging::BumpAlloc;
 use pbr_boot_common::tables::build_standard;
-use pbr_boot_common::{DIRECT_MAP_BASE, PAGE, align_up, fdt, slot};
+use pbr_boot_common::{DIRECT_MAP_BASE, PAGE, align_up, choose, fdt, slot};
 use pbr_boot_common::{IdentityMapped, acpi};
 use pbr_bootinfo::{
     BootInfo, Framebuffer, LoaderKind, MAX_FRAMEBUFFERS, MemoryKind, MemoryRegion, Module,
@@ -476,7 +477,13 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     unsafe { ((*fw.bs).set_watchdog_timer)(0, 0, 0, null()) };
     say!("PrettyBigRock loader (UEFI, {})", arch::NAME);
 
-    // A system whose signatures and files are right: from slot A, or failing that slot B.
+    // Which slot: the boot state says, on the same disk.
+    let partition = fw.boot_partition();
+    let mut entries = [0; pbr_boot_common::bootpart::MAX_ENTRIES_BYTES];
+    let choice = match disk::Disk::with(&fw, &partition, &mut entries) {
+        Some(mut d) => choose::choose(&mut d, &mut entries),
+        None => choose::UNKNOWN,
+    };
     let root = fw.boot_volume();
     let read = |path: &str, most: usize| {
         let path = alloc::format!("\\{}", path.replace('/', "\\"));
@@ -491,19 +498,9 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let ucode = core::str::from_utf8(&ucode).ok();
     #[cfg(not(target_arch = "x86_64"))]
     let ucode = None;
-    let system = ["A", "B"]
-        .into_iter()
-        .find_map(|name| match slot::load(read, name, arch::NAME, ucode) {
-            Ok(s) => {
-                say!("Slot {name}: PrettyBigRock {}, signed and whole.", s.version);
-                Some(s)
-            }
-            Err(why) => {
-                say!("Slot {name} can't be started: {why}.");
-                None
-            }
-        })
-        .unwrap_or_else(|| fail("neither slot holds a system that is whole and signed"));
+    let started = slot::start(&choice, read, arch::NAME, ucode, |line| say!("{line}"));
+    let (system, started) =
+        started.unwrap_or_else(|| fail("neither slot holds a system that is whole and signed"));
     let kbytes = system.kernel;
     let kernel =
         Kernel::parse(kbytes, arch::MACHINE).unwrap_or_else(|_| fail("the kernel file is damaged"));
@@ -555,7 +552,8 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         info.modules = PhysRange { base: list, len: 64 * n as u64 };
     }
     info.framebuffer_count = fw.framebuffers(&mut info.framebuffers);
-    info.boot_partition = fw.boot_partition();
+    info.boot_partition = partition;
+    info.system = started.word();
     fw.random(&mut info.random_seed);
     info.boot_time_ns = fw.time_ns();
     // The serial console (note 0027, section 3): the command line's `console=` first.

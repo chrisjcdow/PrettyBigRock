@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod bootpart;
+pub mod choose;
 pub mod console;
 pub mod elf;
 pub mod fat32;
