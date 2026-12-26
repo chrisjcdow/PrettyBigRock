@@ -18,7 +18,6 @@
 //! `yes`; it checks the release's signatures before it opens the drive; and it reads everything
 //! back.
 
-mod ids;
 // The part that differs between systems is one module with the same functions on each.
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -28,20 +27,17 @@ mod system;
 mod system;
 #[cfg(windows)]
 mod window;
-mod write;
 
 use pbr_crypto::sha2::Sha512;
 use pbr_deflate::zip::{ZipError, unzip};
 use pbr_partition::{Disk, Filesystem, ReadError, Table};
 use pbr_release::{FileEntry, KeyList};
+use pbr_writer::MIB;
+use pbr_writer::write::{self, Drive, Step};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use write::{Drive, Step};
-
-/// How much is read and written at a time.
-const MIB: usize = 1 << 20;
 
 /// A drive that can be taken out of the computer.
 #[derive(Clone, Debug, PartialEq, Eq)]

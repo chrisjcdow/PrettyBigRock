@@ -11,7 +11,7 @@
 //! program write to the part of a disk where a volume is until the volume is locked, which fails if
 //! any file on it is open, and dismounted.
 
-use crate::{Found, MIB, write::Drive};
+use crate::{Drive, Found, MIB};
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
@@ -19,7 +19,7 @@ use std::os::windows::io::AsRawHandle;
 
 // `raw-dylib`: the functions are found in the DLL itself when the program starts, so building it
 // needs no import library.
-#[link(name = "kernel32", kind = "raw-dylib")]
+#[link(name = "kernel32")]
 unsafe extern "system" {
     fn DeviceIoControl(
         device: *mut c_void,
@@ -38,9 +38,9 @@ unsafe extern "system" {
     fn GetVolumePathNameW(path: *const u16, root: *mut u16, len: u32) -> i32;
     fn GetVolumeNameForVolumeMountPointW(root: *const u16, name: *mut u16, len: u32) -> i32;
 }
-#[link(name = "bcryptprimitives", kind = "raw-dylib")]
+#[link(name = "bcrypt")]
 unsafe extern "system" {
-    fn ProcessPrng(data: *mut u8, len: usize) -> i32;
+    fn BCryptGenRandom(which: *mut c_void, data: *mut u8, len: u32, flags: u32) -> i32;
 }
 
 // The questions (from Windows' `winioctl.h`).
@@ -316,9 +316,11 @@ impl Drive for OpenDrive {
 /// Fills `into` with random bytes from the system.
 pub fn random(into: &mut [u8]) -> Result<(), String> {
     // SAFETY: the pointer and the length are the same slice's.
-    match unsafe { ProcessPrng(into.as_mut_ptr(), into.len()) } {
-        0 => Err("Windows gave no random numbers".into()),
-        _ => Ok(()),
+    // (2: the system's own generator, so none has to be named. 0 is good.)
+    match unsafe { BCryptGenRandom(std::ptr::null_mut(), into.as_mut_ptr(), into.len() as u32, 2) }
+    {
+        0 => Ok(()),
+        _ => Err("Windows gave no random numbers".into()),
     }
 }
 

@@ -29,6 +29,7 @@ pbr-release = { path = "../lib/release" }
 pbr-rockfs = { path = "../lib/rockfs" }
 pbr-slots = { path = "../lib/slots" }
 pbr-tz = { path = "../lib/tz" }
+pbr-writer = { path = "../tools/writer" }
 
 [dev-dependencies]
 pbr-partition = { path = "../lib/partition" }

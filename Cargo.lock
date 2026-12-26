@@ -1082,4 +1082,5 @@ dependencies = [
  "pbr-slots",
  "pbr-testpng",
  "pbr-tz",
+ "pbr-writer",
 ]

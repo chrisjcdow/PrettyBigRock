@@ -8,6 +8,7 @@ use super::*;
 use pbr_crc::crc32;
 use pbr_partition::Problem;
 use pbr_release::{Manifest, SigningKeys, Trust};
+use pbr_writer::ids;
 use std::fs;
 
 /// A drive in memory.
@@ -440,6 +441,13 @@ fn an_image_is_checked_against_the_signed_list() {
     let e = Image::check_with(&folder.join("other.img"), &keys).err().unwrap();
     assert!(e.contains("other.img isn't in"));
     let _ = fs::remove_dir_all(folder);
+}
+
+/// The keys built into this program can be read, on whatever system it was built: Git for Windows
+/// once changed how the list's lines end.
+#[test]
+fn the_built_in_keys_are_good() {
+    assert!(KeyList::parse(pbr_release::TRUSTED).is_ok());
 }
 
 #[test]

@@ -1168,6 +1168,10 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
                 true => Ok(()),
                 false => verified::test(cfg, &imgs.selftest, &work),
             })
+            .and_then(|_| match cfg.el2 {
+                true => Ok(()),
+                false => verified::written(cfg, &imgs.desktop, &work),
+            })
             // Secure Boot is the firmware's, and tested on PCs' alone.
             .and_then(|_| match cfg.arch == "x86_64" && !cfg.bios {
                 true => secureboot::test(cfg, &imgs.selftest, &work),

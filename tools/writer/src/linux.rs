@@ -6,7 +6,7 @@
 //! Linux describes every drive in files under `/sys/block`, a folder for each, and `/proc` says which
 //! folders their filesystems appear at. Nothing here needs more than reading those.
 
-use crate::{Found, MIB, write::Drive};
+use crate::{Drive, Found, MIB};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};

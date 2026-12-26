@@ -7,7 +7,9 @@
 //! the loader says. The kernel is never waited for, so each takes seconds.
 
 use crate::{image, qemu};
+use pbr_crypto::sha2::Sha512;
 use pbr_slots::State;
+use pbr_writer::write::{Drive, write};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -164,6 +166,58 @@ pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> 
                 return Err(fail(format!("the loader {did}:\n{said}")));
             }
         }
+    }
+    let _ = fs::remove_file(&path);
+    Ok(())
+}
+
+/// A drive in memory, for the image writer.
+struct Stick(Vec<u8>);
+
+impl Drive for Stick {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn write(&mut self, at: u64, data: &[u8]) -> Result<(), String> {
+        self.0[at as usize..at as usize + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self, at: u64, into: &mut [u8]) -> Result<(), String> {
+        into.copy_from_slice(&self.0[at as usize..at as usize + into.len()]);
+        Ok(())
+    }
+}
+
+/// A disk made by the image writer (`tools/writer`, note 0042, section 8) starts. It is larger than the
+/// image, as sticks are, and its IDs are its own: the loader tells the system the ID of the
+/// partition it came from, and the storage service must find that one among the disks.
+/// (`boot` is an ordinary system: the self-test's waits for a runner to press keys for it.)
+pub fn written(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> {
+    let fail = |why: String| format!("a disk from the image writer: {why}");
+    let image = fs::read(boot).map_err(|e| fail(format!("{}: {e}", boot.display())))?;
+    let mut stick = Stick(vec![0; image.len() + (3 << 20) + 9 * 512]);
+    // Not random, so that each run is the same: they need only differ from the image's.
+    let mut next = 0;
+    let ids = |b: &mut [u8]| {
+        next += 1;
+        b.fill(next);
+        Ok(())
+    };
+    let sha512 = Sha512::digest(&image);
+    write(&mut stick, &mut &*image, image.len() as u64, &sha512, ids, |_, _| true).map_err(fail)?;
+    if stick.0[..1 << 20] == image[..1 << 20] {
+        return Err(fail("it has the image's own IDs".into()));
+    }
+    let path = work.join("written.img");
+    image::write_sparse(&path, &stick.0).map_err(fail)?;
+    let until = ["is the one the machine started from", REFUSED];
+    let limit = Duration::from_secs(300);
+    let said = qemu::says(cfg, &path, work, &until, limit, true, Duration::ZERO).map_err(fail)?;
+    if !said.contains(until[0]) {
+        return Err(fail(format!("the system didn't find it:\n{said}")));
     }
     let _ = fs::remove_file(&path);
     Ok(())
