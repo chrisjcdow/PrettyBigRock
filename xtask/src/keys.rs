@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> Result {
         ["new", file, list] => {
             at_a_terminal()?;
             let (file, list) = (Path::new(file), Path::new(list));
-            not_there(&[file, list])?;
+            can_be_made(&[file, list])?;
             let made = new_keys(&mut Terminal, MEMORY_KIB);
             clear_screen();
             let (locked, keys) = made?;
@@ -139,7 +139,7 @@ pub fn run(args: &[String]) -> Result {
             let old = read_list(Path::new(list))?;
             let signatures = format!("{new}.sig");
             let paths = [file, new, &signatures].map(Path::new);
-            not_there(&paths)?;
+            can_be_made(&paths)?;
             let made = replace_release_keys(&mut Terminal, &old, MEMORY_KIB);
             clear_screen();
             let (locked, keys, signed) = made?;
@@ -188,12 +188,21 @@ pub fn sign(args: &[String]) -> Result {
     Ok(())
 }
 
-/// Keys are never written over: a lost one can't be made again.
-fn not_there(paths: &[&Path]) -> Result {
-    match paths.iter().find(|p| p.exists()) {
-        Some(p) => Err(format!("{} is already there; keys are never written over", p.display())),
-        None => Ok(()),
+/// Checks, before anyone copies words onto paper, that the files can be made at the end: none is
+/// there yet, for keys are never written over (a lost one can't be made again), and each can be
+/// written, which is found out by doing it. Makes the folders they go in.
+fn can_be_made(paths: &[&Path]) -> Result {
+    if let Some(p) = paths.iter().find(|p| p.exists()) {
+        return Err(format!("{} is already there; keys are never written over", p.display()));
     }
+    for path in paths {
+        let fail = |e: std::io::Error| format!("{}: {e}; nothing was made", path.display());
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(fail)?;
+        }
+        fs::File::create_new(path).and_then(|_| fs::remove_file(path)).map_err(fail)?;
+    }
+    Ok(())
 }
 
 /// Clears the screen and what can be scrolled back to: words that open keys were on it.
@@ -699,6 +708,22 @@ mod tests {
 
     fn test_list() -> KeyList {
         KeyList::parse(pbr_release::TRUSTED).unwrap()
+    }
+
+    #[test]
+    fn files_that_cannot_be_made_are_found_out_first() {
+        let folder = std::env::temp_dir().join(format!("pbr-keys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        // As the first time, when there is no `keys/release` yet.
+        let (file, list) = (folder.join("locked"), folder.join("keys/release/keys.txt"));
+        assert_eq!(can_be_made(&[&file, &list]), Ok(()));
+        assert!(!file.exists() && !list.exists());
+        write_new(&list, b"a list").unwrap();
+        assert!(can_be_made(&[&file, &list]).unwrap_err().contains("already there"));
+        // A folder that can't be: there is a file of that name.
+        let inside = list.join("more");
+        assert!(can_be_made(&[&file, &inside]).unwrap_err().contains("nothing was made"));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// `keys/test/keys.txt` is what [`TEST_SEED`] gives. (`PBR_UPDATE_TEST_KEYS=1` writes it.)

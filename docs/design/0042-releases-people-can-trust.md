@@ -358,6 +358,8 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
   - Both come out the same from different folders. The `reproduce` job compares them, and another starts
     the Windows one on a Windows machine that has nothing of ours.
   - Like the loaders, they are refused as parts unless they trust the release keys and only those.
+  - The whole release was tried with throwaway keys: parts built in two folders, signed, and the images,
+    packed and not, accepted by the released writer and refused by a development one.
   - The disk images it writes are tested as a whole too: a boot test starts from a disk that the
     writer's own code wrote, larger than the image and with new IDs.
 - 26 December 2026 (M8 stage 9): **the image writer** (section 8; `tools/writer`), on the command line.

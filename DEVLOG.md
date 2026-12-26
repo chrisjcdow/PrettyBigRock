@@ -2409,4 +2409,7 @@ Linux, where it can be checked but neither linked nor run: CI presses its button
   their own, and the check that a window had come up was content with the box that said so. Look at
   what a program shows, not only at what a check says of it.
 - Both writers are now built on Linux with nothing but Rust's own downloads, and are in the release.
+- **`keys new` would have failed at its very end**, after both sheets of paper were written, since
+  `keys/release` doesn't exist yet. It now makes its folders and tries its files first. A trial from a
+  fresh copy, with throwaway keys, found it; the earlier trial had made the folder by hand.
 - The writer's CI jobs really wrote to their disks, on both systems (seen in their logs).
