@@ -310,6 +310,12 @@ server, written separately in Python, in the boot tests; and the fuzzers.
 
 ## Changes
 
+- 26 December 2026: **the first nightly timing run reported a leak on ARM64** in checking whether a P-256
+  private key is in range (`t` near 9 in all three rounds). The function hadn't changed since it passed
+  with 122 million measurements the day before, and its machine code branches only on the answer. The test
+  made the fixed key in more steps than the random ones, so the two lay in different parts of memory, and
+  the copy made just before the clock starts could finish at different times. Every secret now waits in
+  one list, both classes alike. **Not yet shown to be the cause**: the next long run on ARM64 will say.
 - 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
   part each. What it found, and what changed (the kernel's generator is in note 0036):
   - **Secrets left in memory.** Hash states, HMACs and GCM's hash key wipe themselves when

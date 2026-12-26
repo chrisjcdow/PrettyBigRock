@@ -146,17 +146,23 @@ fn round(
     let mut buffer = [0u8; LARGEST];
     let until = Instant::now() + length;
     while Instant::now() < until {
-        let batch: Vec<(bool, Vec<u8>)> = (0..BATCH)
+        // The secrets wait side by side in one list. If each were left where `secret` made it, a
+        // class made in more steps than the other would lie elsewhere in memory, and how long the
+        // copy above takes to finish, which runs on into what is timed, would tell them apart.
+        let mut secrets = Vec::new();
+        let randoms: Vec<bool> = (0..BATCH)
             .map(|_| {
                 let random = rng.next() >> 63 == 1;
-                (random, secret(rng, random))
+                secrets.extend_from_slice(&secret(rng, random));
+                random
             })
             .collect();
-        let times: Vec<u64> = batch
-            .iter()
-            .map(|(_, s)| {
-                buffer[..s.len()].copy_from_slice(s);
-                let s = black_box(&buffer[..s.len()]);
+        let len = secrets.len() / BATCH;
+        let times: Vec<u64> = secrets
+            .chunks_exact(len)
+            .map(|s| {
+                buffer[..len].copy_from_slice(s);
+                let s = black_box(&buffer[..len]);
                 let start = ticks();
                 work(s);
                 ticks().wrapping_sub(start)
@@ -172,7 +178,7 @@ fn round(
             }));
             continue;
         };
-        for ((random, _), time) in batch.iter().zip(times) {
+        for (random, time) in randoms.iter().zip(times) {
             for (class, cut) in classes.iter_mut().zip(cuts) {
                 if time <= cut {
                     class[usize::from(*random)].add(time as f64);
@@ -228,6 +234,12 @@ fn one_or_random<const N: usize>(rng: &mut Rng, random: bool) -> Vec<u8> {
 fn first<const N: usize>(s: &[u8]) -> [u8; N] {
     s[..N].try_into().expect("the secret is long enough")
 }
+
+/// P-256's largest private key: the curve's order, less 1.
+const P256_LARGEST_KEY: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, //
+    0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x50,
+];
 
 /// The two controls: what everything else here must not do.
 fn controls() -> [Subject; 2] {
@@ -321,10 +333,7 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
         |rng, random| {
             let mut key = rng.bytes(32);
             if !random {
-                key = vec![0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
-                key.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7]);
-                key.extend_from_slice(&[0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63]);
-                key.extend_from_slice(&[0x25, 0x50]);
+                key.copy_from_slice(&P256_LARGEST_KEY);
             }
             key
         },
