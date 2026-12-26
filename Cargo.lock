@@ -1030,6 +1030,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-writer"
+version = "0.0.0"
+dependencies = [
+ "pbr-crc",
+ "pbr-crypto",
+ "pbr-manifest",
+ "pbr-partition",
+ "pbr-release",
+]
+
+[[package]]
 name = "pbr-x509"
 version = "0.0.0"
 dependencies = [

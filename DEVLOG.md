@@ -2388,3 +2388,6 @@ signatures in `lib/crypto`, Microsoft's Authenticode format and the certificate 
 26 December, stage 9: **the release step** (note 0042, Changes; `xtask/src/release.rs`): parts anyone can
 build again, compared before anything is signed, and builds for a release that trust only the release
 keys. Everything else now says that it is a development build.
+
+26 December, stage 9: **the image writer** (note 0042, Changes; `tools/writer`), on Linux. Its tests pull the
+drive out after every single write, and it has written only to files and memory so far: no real stick.

@@ -123,6 +123,7 @@ members = [
     "tests/programs/windowprobe",
     "tests/programs/wintest",
     "tools/rockfs-rs",
+    "tools/writer",
     "xtask",
 ]
 

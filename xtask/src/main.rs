@@ -331,6 +331,7 @@ const HOST_CRATES: &[&str] = &[
     "pbr-tls",
     "pbr-x509",
     "rockfs-rs",
+    "pbr-writer",
     "xtask",
 ];
 
