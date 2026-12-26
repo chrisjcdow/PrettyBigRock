@@ -105,7 +105,7 @@ clearing bit 12 of `CR3`, without reading memory. Both point to the same lower-l
 the program's half, so a mapping change made below the top level is seen by both; a change to a
 top-level entry in the program's half is written to both. The extra page is charged to the
 process's budget with the first (note 0006, section 9). Kernel threads, which never return to a
-program, use the kernel's own table as today.
+program, use the kernel's own table as today; it must be at an even page too (Changes).
 
 **The entry area** is a new region of the kernel's address space (note 0005, section 2,
 gains a row): `0xFFFF_D000_0000_0000` to `0xFFFF_D000_4000_0000`, mapped identically in every
@@ -524,6 +524,16 @@ Note 0028 (section 8) adds call 89, `interrupt_configure`, and the interrupt rig
 - **Two disks with one boot partition GUID** (section 4): note 0030.
 
 ## Changes
+- 26 December 2026: **an NMI, double fault or machine check could restart the machine without a word**
+  (section 1b). Their way into the kernel clears bit 12 of `CR3` to be sure of the kernel copy, which
+  was wrong in two cases:
+  - with KPTI, on an idle core or in a kernel thread: they use the kernel's own table, which was
+    allocated without regard to this, and was at an odd page on both x86-64 test machines. It is
+    now always at an even one;
+  - without KPTI, in a program whose only table was at an odd page. The entry code now asks whether
+    KPTI is on first, as the other ways in do.
+  - It was found because a boot test asks a stuck machine for its state with an NMI, and QEMU was
+    then gone. The kernel's self-test takes an NMI on both kinds of table (`arch::check_nmi`).
 - 27 November 2026, M7 stage 1b, as built so far:
   - **Sharing** (section 2): `interrupt_trigger` on a line masked while a sharer still owes an
     acknowledgement reports 1 and triggers nothing, as a real device's interrupt wouldn't get

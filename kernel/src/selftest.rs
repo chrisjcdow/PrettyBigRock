@@ -42,6 +42,8 @@ pub fn run() -> Result<String, String> {
     let slept = sleep()?;
     let (switches, cores_used) = threads()?;
     #[cfg(target_arch = "x86_64")]
+    arch::check_nmi().map_err(|e| format!("exceptions: {e}"))?;
+    #[cfg(target_arch = "x86_64")]
     let kpti = separate_tables()?;
     #[cfg(not(target_arch = "x86_64"))]
     let kpti = "";

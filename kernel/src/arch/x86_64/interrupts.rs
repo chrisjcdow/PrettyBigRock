@@ -145,6 +145,9 @@ pub(super) extern "C" fn dispatch(f: &mut Frame) {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
         }
         2 if crate::panicking() => super::halt_forever(),
+        2 if TESTING_NMI.load(Ordering::SeqCst) => {
+            NMIS.fetch_add(1, Ordering::SeqCst);
+        }
         2 => asked_for_state(),
         0..=31 => fatal(f),
         TIMER => {
@@ -176,6 +179,25 @@ pub(super) extern "C" fn dispatch(f: &mut Frame) {
             sched::interrupt_exit();
         }
     }
+}
+
+/// Set while the self-test sends itself non-maskable interrupts, which are then only counted.
+static TESTING_NMI: AtomicBool = AtomicBool::new(false);
+/// How many it has taken.
+static NMIS: AtomicU64 = AtomicU64::new(0);
+
+/// Sends this core a non-maskable interrupt and waits for it, for the self-test. False if it
+/// hasn't arrived after a second. The caller has interrupts masked, so stays on this core.
+pub fn take_nmi() -> bool {
+    let before = NMIS.load(Ordering::SeqCst);
+    TESTING_NMI.store(true, Ordering::SeqCst);
+    apic::send_nmi(super::this_core_hw_id() as u32);
+    let end = crate::time::now_ns() + 1_000_000_000;
+    while NMIS.load(Ordering::SeqCst) == before && crate::time::now_ns() < end {
+        core::hint::spin_loop();
+    }
+    TESTING_NMI.store(false, Ordering::SeqCst);
+    NMIS.load(Ordering::SeqCst) != before
 }
 
 /// Set once a non-maskable interrupt has printed the scheduler's state.

@@ -266,6 +266,44 @@ pub fn breakpoints() -> u64 {
     interrupts::BREAKPOINTS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The self-test's check that a non-maskable interrupt can be taken whichever page tables are
+/// loaded (note 0027, Changes). The entry code clears bit 12 of `CR3` to be sure of the kernel's
+/// copy, which is right only for tables made as a pair. So: the kernel's own table must be at
+/// an even page, and, without KPTI, a table at an odd page must be left alone. A mistake here
+/// restarts the machine without a word, on an NMI, a double fault or a machine check.
+pub fn check_nmi() -> Result<(), &'static str> {
+    use crate::mem::{PAGE, phys_ptr, pmm, vm};
+    let root = vm::root();
+    if root & PAGE != 0 {
+        return Err("the kernel's own page table is at an odd page");
+    }
+    // Interrupts stay masked, so that this thread stays here and nothing else loads tables.
+    let irq = irq_save();
+    activate_kernel_tables(root);
+    let mut taken = interrupts::take_nmi();
+    if taken && separate_user_tables().is_none() {
+        let Some(pair) = pmm::alloc(2, 2, u64::MAX) else {
+            irq_restore(irq);
+            return Err("no memory for a page table");
+        };
+        // SAFETY: the second of two pages just allocated, so ours alone; the kernel's top-level
+        // entries don't change once the first program could exist (`ensure_top_entries`).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                phys_ptr::<u64>(root),
+                phys_ptr::<u64>(pair + PAGE),
+                512,
+            );
+        }
+        activate_kernel_tables(pair + PAGE);
+        taken = interrupts::take_nmi();
+        activate_kernel_tables(root);
+        pmm::free(pair, 2);
+    }
+    irq_restore(irq);
+    if taken { Ok(()) } else { Err("a non-maskable interrupt didn't arrive") }
+}
+
 /// Facts about the processor worth reporting at start-up.
 pub fn describe(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
     let mut vendor = [0u8; 12];

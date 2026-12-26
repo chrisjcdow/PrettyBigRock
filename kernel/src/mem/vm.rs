@@ -26,14 +26,11 @@ pub const STACK_SLOT: u64 = 256 * 1024;
 pub const MAX_STACK_PAGES: u64 = STACK_SLOT / 2 / PAGE;
 
 /// Page-table frames from the page allocator, reached through the direct map.
-pub struct Frames {
-    /// Only hand out frames below this physical address.
-    pub below: u64,
-}
+pub struct Frames;
 
 impl FrameAlloc for Frames {
     fn alloc(&mut self) -> Option<u64> {
-        pmm::alloc(1, 1, self.below)
+        pmm::alloc_page()
     }
     fn table(&mut self, phys: u64) -> &mut [u64; 512] {
         // SAFETY: page-table frames are pages this allocator handed out, used for nothing else.
@@ -64,10 +61,12 @@ unsafe extern "C" {
 /// map) and switches to them. `kernel_phys` and `kernel_virt` are where the kernel image is.
 pub fn init(map: &[MemoryRegion], kernel_phys: u64, kernel_virt: u64) {
     // On x86-64 the start-up trampoline loads the root with a 32-bit instruction, so keep it
-    // below 4 GiB.
-    let mut fa = Frames { below: 1 << 32 };
-    let mut t = PageTables::new(&mut fa, arch::PAGE_FORMAT).expect("out of memory for page tables");
-    fa.below = u64::MAX;
+    // below 4 GiB. It must also be at an even page: with KPTI, an odd one means a program's
+    // table, and the way into the kernel would "correct" it to the page before (note 0027,
+    // section 1b).
+    let root = pmm::alloc(1, 2, 1 << 32).expect("out of memory for page tables");
+    let mut t = PageTables::from_root(root, arch::PAGE_FORMAT);
+    let mut fa = Frames;
     let sym = |s: *const u8| s as u64;
     let parts = {
         [
@@ -121,9 +120,7 @@ pub fn map_device(phys: u64, len: u64) -> u64 {
     assert!(virt + size <= AREA_END, "out of space for device mappings");
     k.next_device += size + PAGE; // leave a gap, so overruns fault
     let attr = Attr { write: true, exec: false, mem: Memory::Device, user: false };
-    k.tables
-        .map(&mut Frames { below: u64::MAX }, virt, base, size, attr)
-        .expect("can't map a device");
+    k.tables.map(&mut Frames, virt, base, size, attr).expect("can't map a device");
     virt + (phys - base)
 }
 
@@ -133,7 +130,7 @@ pub fn map_device(phys: u64, len: u64) -> u64 {
 pub fn map_at(virt: u64, phys: u64, len: u64, attr: Attr) {
     let mut g = KERNEL.lock();
     let k = g.as_mut().expect("kernel page tables not set up");
-    k.tables.map(&mut Frames { below: u64::MAX }, virt, phys, len, attr).expect("can't map");
+    k.tables.map(&mut Frames, virt, phys, len, attr).expect("can't map");
 }
 
 /// A kernel stack: `pages` pages, with an unmapped guard page below. Returns the address just
@@ -151,7 +148,7 @@ pub fn alloc_stack(pages: u64) -> Option<u64> {
     }
     k.next_stack = slot + STACK_SLOT;
     let bottom = slot + STACK_SLOT - pages * PAGE;
-    let mut fa = Frames { below: u64::MAX };
+    let mut fa = Frames;
     for i in 0..pages {
         let frame = pmm::alloc_page()?;
         k.tables.map(&mut fa, bottom + i * PAGE, frame, PAGE, Attr::DATA).ok()?;
@@ -173,9 +170,7 @@ pub fn identity_map(phys: u64, len: u64) {
     let mut g = KERNEL.lock();
     let k = g.as_mut().expect("kernel page tables not set up");
     let attr = Attr { write: true, exec: true, mem: Memory::Normal, user: false };
-    k.tables
-        .map(&mut Frames { below: u64::MAX }, phys, phys, align_up(len, PAGE), attr)
-        .expect("can't identity-map");
+    k.tables.map(&mut Frames, phys, phys, align_up(len, PAGE), attr).expect("can't identity-map");
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -185,7 +180,7 @@ pub fn identity_unmap(phys: u64, len: u64) {
     let k = g.as_mut().expect("kernel page tables not set up");
     let mut p = phys;
     while p < phys + len {
-        k.tables.unmap_page(&mut Frames { below: u64::MAX }, p);
+        k.tables.unmap_page(&mut Frames, p);
         arch::tlb_flush_page(p);
         p += PAGE;
     }
@@ -195,7 +190,7 @@ pub fn identity_unmap(phys: u64, len: u64) {
 /// A separate tree that identity-maps `[phys, phys + len)` as executable: what an ARM core
 /// needs in its lower half while it switches its MMU on. Returns the tree's root.
 pub fn identity_tree(phys: u64, len: u64) -> u64 {
-    let mut fa = Frames { below: u64::MAX };
+    let mut fa = Frames;
     let mut t = PageTables::new(&mut fa, arch::PAGE_FORMAT).expect("out of memory for page tables");
     let base = phys & !(PAGE - 1);
     let attr = Attr { write: true, exec: true, mem: Memory::Normal, user: false };

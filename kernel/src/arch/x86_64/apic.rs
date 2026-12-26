@@ -140,6 +140,11 @@ pub fn send(dest: u32, vector: u32) {
     send_raw(dest, vector);
 }
 
+/// Sends the core with APIC ID `dest` an interrupt it can't mask (an NMI).
+pub fn send_nmi(dest: u32) {
+    send_raw(dest, 0x4400);
+}
+
 /// Sends an INIT signal (the first step in starting a core).
 pub fn send_init(dest: u32) {
     send_raw(dest, 0x4500);

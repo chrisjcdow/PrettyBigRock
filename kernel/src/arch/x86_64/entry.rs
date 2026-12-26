@@ -18,7 +18,8 @@
 //!
 //! The two top-level tables are allocated together, the kernel's first, so the program's is at
 //! the kernel's address plus 4096: the entry code switches between them by setting or clearing
-//! bit 12 of `CR3` (the register holding the top table's address), without reading memory.
+//! bit 12 of `CR3` (the register holding the top table's address), without reading memory. So
+//! every table the kernel runs on must be at an even page, its own among them (`mem::vm::init`).
 //! When KPTI is off, the same area and code are used and only those two writes are skipped, so
 //! QEMU's runs without it still test everything else.
 //!
@@ -378,6 +379,10 @@ core::arch::global_asm!(
     "1:",
     "lfence",
     "mov r12, cr3",
+    // Only with KPTI is an odd page a program's copy; without it, it is any table (the flag is
+    // read through `GS`, which is the kernel's by now).
+    "test byte ptr gs:[32], 1",
+    "jz 2f",
     "mov rax, r12",
     "and rax, -4097",
     "cmp rax, r12",
