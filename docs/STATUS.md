@@ -60,7 +60,9 @@ the root program's `good` after a good start (the user can work, and a minute wi
 restarting or given up on). The build makes `.pbu` files; `PBR_DESKTOP_ONLY=text` runs just the boots
 that install one. After a good start the
 update's loaders replace the old ones. An update can bring a new key list, signed by the root
-keys (`cargo xtask keys replace`). Next in it: Secure Boot, then the image writer. A
+keys (`cargo xtask keys replace`). The UEFI loaders are signed for Secure Boot, with
+a public test key (`xtask/src/authenticode.rs`, `secureboot.rs`). Next in it: release images and what
+signs them, then the image writer. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

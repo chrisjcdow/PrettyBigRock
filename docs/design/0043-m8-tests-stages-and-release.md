@@ -220,6 +220,8 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   to check their network, later.
 
 ## Changes
+- 26 December 2026: Secure Boot is tested by three short boots in the x86-64 UEFI configuration instead of
+  a fifth configuration (section 3; note 0042, Changes).
 
 - 25 December 2026: **the nightly workflows are on `main` as well** (Chris agreed), since GitHub
   runs scheduled workflows only from there; until then neither had run. Each names the branch it

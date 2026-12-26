@@ -8,16 +8,19 @@
 //! An RSA public key is two numbers, a modulus n (the product of two secret primes) and an
 //! exponent e (almost always 65537). A signature s is checked by working out s^e modulo n and
 //! seeing whether the result is the expected encoding of the message's hash. Only public values
-//! are involved, so nothing here needs to take the same time for every input; making RSA
-//! signatures (which needs the secret primes) is deliberately left out (note 0039, section 1).
+//! are involved, so nothing here needs to take the same time for every input. Making signatures,
+//! which needs a secret, is in `rsa_key` and used only to sign the loaders for Secure Boot; the
+//! arithmetic both share ([`Modulus`]) is written so as not to give a secret away.
 //!
 //! The numbers are thousands of bits long, so they are kept as arrays of 64-bit words ("limbs",
 //! least significant first) and multiplied in **Montgomery form** (as `ecc` does with
 //! fiat-crypto's code, here written out for any size): x is kept as x × R modulo n, with R a
 //! power of two, which makes each multiplication's reduction a matter of shifts and additions.
 
+use crate::hide::{hidden, mask};
 use crate::hmac::Hash;
 use crate::sha2::{Sha256, Sha384, Sha512};
+use crate::wipe::wipe_u64;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -37,7 +40,7 @@ pub enum HashKind {
 }
 
 impl HashKind {
-    fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self {
             HashKind::Sha256 => 32,
             HashKind::Sha384 => 48,
@@ -81,14 +84,19 @@ impl HashKind {
     }
 }
 
-/// An RSA public key, ready to check signatures with.
-pub struct PublicKey {
-    /// n, as limbs.
-    n: Vec<u64>,
+/// An odd number to work modulo, with what Montgomery multiplication needs to know about it.
+pub(crate) struct Modulus {
+    /// The number, as limbs.
+    pub n: Vec<u64>,
     /// −1/n modulo 2^64, for Montgomery reduction.
     n0: u64,
     /// R² modulo n, to bring numbers into Montgomery form.
     rr: Vec<u64>,
+}
+
+/// An RSA public key, ready to check signatures with.
+pub struct PublicKey {
+    n: Modulus,
     e: Vec<u8>,
     /// The modulus's length in bytes (signatures are exactly this long).
     len: usize,
@@ -97,7 +105,7 @@ pub struct PublicKey {
 }
 
 /// Big-endian bytes to limbs (`count` of them).
-fn limbs(be: &[u8], count: usize) -> Vec<u64> {
+pub(crate) fn limbs(be: &[u8], count: usize) -> Vec<u64> {
     let mut out = vec![0u64; count];
     for (i, b) in be.iter().rev().enumerate() {
         out[i / 8] |= u64::from(*b) << (8 * (i % 8));
@@ -106,7 +114,7 @@ fn limbs(be: &[u8], count: usize) -> Vec<u64> {
 }
 
 /// Limbs to `len` big-endian bytes.
-fn bytes(l: &[u64], len: usize) -> Vec<u8> {
+pub(crate) fn bytes(l: &[u64], len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     for (i, v) in out.iter_mut().rev().enumerate() {
         *v = (l[i / 8] >> (8 * (i % 8))) as u8;
@@ -115,7 +123,7 @@ fn bytes(l: &[u64], len: usize) -> Vec<u8> {
 }
 
 /// a ≥ b (same length).
-fn ge(a: &[u64], b: &[u64]) -> bool {
+pub(crate) fn ge(a: &[u64], b: &[u64]) -> bool {
     for i in (0..a.len()).rev() {
         if a[i] != b[i] {
             return a[i] > b[i];
@@ -125,7 +133,7 @@ fn ge(a: &[u64], b: &[u64]) -> bool {
 }
 
 /// a −= b, answering the borrow out.
-fn sub_in_place(a: &mut [u64], b: &[u64]) -> bool {
+pub(crate) fn sub_in_place(a: &mut [u64], b: &[u64]) -> bool {
     let mut borrow = false;
     for (x, y) in a.iter_mut().zip(b) {
         let (d, b1) = x.overflowing_sub(*y);
@@ -136,28 +144,14 @@ fn sub_in_place(a: &mut [u64], b: &[u64]) -> bool {
     borrow
 }
 
-impl PublicKey {
-    /// The key with modulus `n` and exponent `e` (both big-endian, as certificates carry them),
-    /// if n is odd and 2048 to 8192 bits long, and e is odd, at least 3 and at most 32 bits long
-    /// (nearly every key's is 65537). The standard allows e up to 256 bits (FIPS 186-5, 5.4), but
-    /// checking a signature takes time in proportion to e's length, and whoever makes the key
-    /// chooses it: a stranger's key mustn't be able to keep us busy.
-    pub fn new(n: &[u8], e: &[u8]) -> Option<PublicKey> {
-        let n = &n[n.iter().position(|b| *b != 0)?..];
-        let e = &e[e.iter().position(|b| *b != 0)?..];
-        let bits = 8 * n.len() - n[0].leading_zeros() as usize;
-        if !(MIN_BITS..=MAX_BITS).contains(&bits) || n[n.len() - 1] & 1 == 0 {
-            return None;
-        }
-        if e[e.len() - 1] & 1 == 0 || e.len() > 4 || (e.len() == 1 && e[0] < 3) {
-            return None;
-        }
-        let count = n.len().div_ceil(8);
-        let nl = limbs(n, count);
+impl Modulus {
+    /// For the odd number `n`.
+    pub fn new(n: Vec<u64>) -> Modulus {
+        let count = n.len();
         // −1/n mod 2^64 by Newton's method: each step doubles the bits that are right.
         let mut inv: u64 = 1;
         for _ in 0..6 {
-            inv = inv.wrapping_mul(2u64.wrapping_sub(nl[0].wrapping_mul(inv)));
+            inv = inv.wrapping_mul(2u64.wrapping_sub(n[0].wrapping_mul(inv)));
         }
         let n0 = inv.wrapping_neg();
         // R² mod n, by doubling 1 modulo n, 2 × 64 × count times.
@@ -169,21 +163,33 @@ impl PublicKey {
                 rr[i] = rr[i] << 1 | rr[i - 1] >> 63;
             }
             rr[0] <<= 1;
-            if carry == 1 || ge(&rr, &nl) {
-                sub_in_place(&mut rr, &nl);
+            if carry == 1 || ge(&rr, &n) {
+                sub_in_place(&mut rr, &n);
             }
         }
-        Some(PublicKey { n: nl, n0, rr, e: e.to_vec(), len: n.len(), bits })
+        Modulus { n, n0, rr }
     }
 
-    /// The modulus's length in bits.
-    pub fn bits(&self) -> usize {
-        self.bits
+    /// x × R mod n: x in Montgomery form, for x below n.
+    pub fn enter(&self, x: &[u64]) -> Vec<u64> {
+        self.mul(x, &self.rr)
+    }
+
+    /// And back.
+    pub fn leave(&self, x: &[u64]) -> Vec<u64> {
+        self.mul(x, &self.one())
+    }
+
+    /// The number 1 (not in Montgomery form).
+    pub fn one(&self) -> Vec<u64> {
+        let mut one = vec![0u64; self.n.len()];
+        one[0] = 1;
+        one
     }
 
     /// a × b × R⁻¹ mod n (Montgomery multiplication, the "CIOS" way: one limb of a at a time,
     /// reducing as it goes).
-    fn mont_mul(&self, a: &[u64], b: &[u64]) -> Vec<u64> {
+    pub fn mul(&self, a: &[u64], b: &[u64]) -> Vec<u64> {
         let k = self.n.len();
         let mut t = vec![0u64; k + 2];
         for &ai in a {
@@ -207,11 +213,59 @@ impl PublicKey {
             t[k - 1] = v as u64;
             t[k] = t[k + 1] + (v >> 64) as u64;
         }
+        // The answer is t or t − n, whichever is below n. Both are worked out and one is chosen by a
+        // mask, so that the time doesn't say which.
         let mut out = t[..k].to_vec();
-        if t[k] != 0 || ge(&out, &self.n) {
-            sub_in_place(&mut out, &self.n);
+        let below = sub_in_place(&mut out, &self.n);
+        let keep = mask(below) & mask(hidden(t[k]) == 0);
+        for (o, t) in out.iter_mut().zip(&t) {
+            *o = (*t & keep) | (*o & !keep);
         }
+        wipe_u64(&mut t);
         out
+    }
+}
+
+/// What a PKCS #1 v1.5 signature of `hash` is a power of: 0, 1, a run of 0xff, 0, and the hash with its
+/// name, `len` bytes in all (RFC 8017, section 9.2). `None` if that is too short.
+pub(crate) fn pkcs1(kind: HashKind, hash: &[u8], len: usize) -> Option<Vec<u8>> {
+    let info = kind.digest_info();
+    let t_len = info.len() + hash.len();
+    if hash.len() != kind.len() || len < t_len + 11 {
+        return None;
+    }
+    let mut out = vec![0xffu8; len];
+    out[0] = 0;
+    out[1] = 1;
+    out[len - t_len - 1] = 0;
+    out[len - t_len..len - hash.len()].copy_from_slice(info);
+    out[len - hash.len()..].copy_from_slice(hash);
+    Some(out)
+}
+
+impl PublicKey {
+    /// The key with modulus `n` and exponent `e` (both big-endian, as certificates carry them),
+    /// if n is odd and 2048 to 8192 bits long, and e is odd, at least 3 and at most 32 bits long
+    /// (nearly every key's is 65537). The standard allows e up to 256 bits (FIPS 186-5, 5.4), but
+    /// checking a signature takes time in proportion to e's length, and whoever makes the key
+    /// chooses it: a stranger's key mustn't be able to keep us busy.
+    pub fn new(n: &[u8], e: &[u8]) -> Option<PublicKey> {
+        let n = &n[n.iter().position(|b| *b != 0)?..];
+        let e = &e[e.iter().position(|b| *b != 0)?..];
+        let bits = 8 * n.len() - n[0].leading_zeros() as usize;
+        if !(MIN_BITS..=MAX_BITS).contains(&bits) || n[n.len() - 1] & 1 == 0 {
+            return None;
+        }
+        if e[e.len() - 1] & 1 == 0 || e.len() > 4 || (e.len() == 1 && e[0] < 3) {
+            return None;
+        }
+        let modulus = Modulus::new(limbs(n, n.len().div_ceil(8)));
+        Some(PublicKey { n: modulus, e: e.to_vec(), len: n.len(), bits })
+    }
+
+    /// The modulus's length in bits.
+    pub fn bits(&self) -> usize {
+        self.bits
     }
 
     /// s^e mod n, as `len` big-endian bytes, or `None` unless s < n.
@@ -219,23 +273,21 @@ impl PublicKey {
         if s.len() != self.len {
             return None;
         }
-        let sl = limbs(s, self.n.len());
-        if ge(&sl, &self.n) {
+        let sl = limbs(s, self.n.n.len());
+        if ge(&sl, &self.n.n) {
             return None;
         }
-        let base = self.mont_mul(&sl, &self.rr);
-        let mut one = vec![0u64; self.n.len()];
-        one[0] = 1;
-        let mut acc = self.mont_mul(&one, &self.rr);
+        let base = self.n.enter(&sl);
+        let mut acc = self.n.enter(&self.n.one());
         for byte in &self.e {
             for bit in (0..8).rev() {
-                acc = self.mont_mul(&acc, &acc);
+                acc = self.n.mul(&acc, &acc);
                 if (byte >> bit) & 1 == 1 {
-                    acc = self.mont_mul(&acc, &base);
+                    acc = self.n.mul(&acc, &base);
                 }
             }
         }
-        Some(bytes(&self.mont_mul(&acc, &one), self.len))
+        Some(bytes(&self.n.leave(&acc), self.len))
     }
 
     /// Checks a PKCS #1 v1.5 signature over a message whose `hash` (of kind `kind`) is given
@@ -246,18 +298,7 @@ impl PublicKey {
             return false;
         }
         let Some(em) = self.public_op(signature) else { return false };
-        let info = kind.digest_info();
-        let t_len = info.len() + hash.len();
-        if self.len < t_len + 11 {
-            return false;
-        }
-        let mut want = vec![0xffu8; self.len];
-        want[0] = 0;
-        want[1] = 1;
-        want[self.len - t_len - 1] = 0;
-        want[self.len - t_len..self.len - hash.len()].copy_from_slice(info);
-        want[self.len - hash.len()..].copy_from_slice(hash);
-        em == want
+        pkcs1(kind, hash, self.len).is_some_and(|want| em == want)
     }
 
     /// Checks a PSS signature over a message whose `hash` (of kind `kind`) is given, with MGF1

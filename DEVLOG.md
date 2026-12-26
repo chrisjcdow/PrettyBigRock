@@ -2378,3 +2378,9 @@ keys** (note 0042, Changes).
   block cache wrote every 4 KiB page by itself (note 0015, Changes). A trace of the stick's requests
   (`-trace usb_msd_cmd_submit`) showed it at once.
 - ChaCha20-Poly1305's timing signal didn't come back in 12 new processes on each processor (note 0039).
+- A test left over from the network review had been running on Impala for 21 hours, from a folder long
+  deleted. When a session is done with a worktree, look for what still runs from it.
+
+26 December, stage 9: **the UEFI loaders are signed for Secure Boot** (note 0042, Changes): RSA keys and
+signatures in `lib/crypto`, Microsoft's Authenticode format and the certificate in
+`xtask/src/authenticode.rs`, both checked against `sbverify` and OpenSSL.

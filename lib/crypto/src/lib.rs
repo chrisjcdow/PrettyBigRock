@@ -45,6 +45,7 @@ pub mod hmac;
 pub mod ml_kem;
 pub mod poly1305;
 pub mod rsa;
+pub mod rsa_key;
 pub mod sha2;
 pub mod sha3;
 pub mod slhdsa;

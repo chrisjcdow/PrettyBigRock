@@ -436,6 +436,31 @@ impl Firmware {
             + i64::from(t.second);
         (secs.max(0) as u64) * 1_000_000_000 + u64::from(t.nanosecond)
     }
+
+    /// Whether the firmware checks who signed what it starts (note 0042, section 7). That it started
+    /// this loader then means that it knows our certificate. It is only for people to read: this
+    /// loader checks what *it* starts either way.
+    fn secure_boot(&self) -> bool {
+        // UEFI's strings are UTF-16, ending in a zero.
+        let mut name = [0u16; 11];
+        for (n, c) in name.iter_mut().zip("SecureBoot".encode_utf16()) {
+            *n = c;
+        }
+        let mut value = 0u8;
+        let mut size = 1;
+        // SAFETY: runtime services are always available; the name ends in a zero, and the firmware
+        // writes no more than `size` bytes to `value`.
+        let status = unsafe {
+            ((*(*self.st).runtime_services).get_variable)(
+                name.as_ptr(),
+                &efi::GLOBAL_VARIABLE,
+                null_mut(),
+                &mut size,
+                (&raw mut value).cast(),
+            )
+        };
+        !is_error(status) && size == 1 && value == 1
+    }
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's algorithm).
@@ -476,6 +501,9 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     // SAFETY: boot services are running. Turn off the five-minute watchdog.
     unsafe { ((*fw.bs).set_watchdog_timer)(0, 0, 0, null()) };
     say!("PrettyBigRock loader (UEFI, {})", arch::NAME);
+    if fw.secure_boot() {
+        say!("Secure Boot is on.");
+    }
 
     // Which slot: the boot state says, on the same disk.
     let partition = fw.boot_partition();

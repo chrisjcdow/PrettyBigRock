@@ -44,6 +44,9 @@ pub struct Config {
     pub usb: Usb,
     /// The network it is on (note 0043, section 3).
     pub net: Net,
+    /// Its firmware has Secure Boot on, and knows only the certificate in `secureboot.der`
+    /// (x86-64 UEFI only; `secureboot.rs`).
+    pub secure_boot: bool,
 }
 
 /// The network a configuration is on (note 0043, section 3). Neither kind can reach anything
@@ -172,6 +175,7 @@ pub const TESTS: &[Config] = &[
         ahci: Ahci::None,
         usb: Usb::None,
         net: Net::Testnet,
+        secure_boot: false,
     },
     Config {
         name: "x86-64, BIOS",
@@ -226,6 +230,7 @@ pub const TESTS: &[Config] = &[
         ahci: Ahci::Foreign,
         usb: Usb::Two,
         net: Net::Slirp,
+        secure_boot: false,
     },
     Config {
         name: "ARM64, UEFI",
@@ -280,6 +285,7 @@ pub const TESTS: &[Config] = &[
         ahci: Ahci::System,
         usb: Usb::One,
         net: Net::Testnet6,
+        secure_boot: false,
     },
     Config {
         name: "ARM64, UEFI, starting at EL2",
@@ -317,6 +323,7 @@ pub const TESTS: &[Config] = &[
         ahci: Ahci::None,
         usb: Usb::None,
         net: Net::None,
+        secure_boot: false,
     },
 ];
 
@@ -604,7 +611,15 @@ pub(crate) fn command_on(
         // crashed program's memory, for a debugger to read afterwards) leaves out the guest's
         // memory. The dump is then QEMU's own state, megabytes instead of gigabytes, which
         // the Stress workflow can keep and get a backtrace from.
-        cmd.args(["-machine", "q35,dump-guest-core=off", "-m", MEMORY_MIB_X86]);
+        // With Secure Boot the firmware keeps its variables where only it can write, which takes
+        // the processor's "system management mode" and a flash chip that knows of it.
+        let machine = if cfg.secure_boot {
+            cmd.args(["-global", "driver=cfi.pflash01,property=secure,value=on"]);
+            "q35,smm=on,dump-guest-core=off"
+        } else {
+            "q35,dump-guest-core=off"
+        };
+        cmd.args(["-machine", machine, "-m", MEMORY_MIB_X86]);
         // PBR_QEMU_KVM=1 runs the x86-64 machines on the processor itself, through Linux's
         // KVM, instead of emulating every instruction: much faster where /dev/kvm can be
         // opened. It is opt-in because the boot tests' timings were all measured emulated,
@@ -617,13 +632,18 @@ pub(crate) fn command_on(
         }
         cmd.arg("-smp").arg(cfg.cores.to_string());
         if !cfg.bios {
-            let code = first_existing(&[
-                "/usr/share/OVMF/OVMF_CODE_4M.fd",
-                "/usr/share/OVMF/OVMF_CODE.fd",
-                "/usr/share/ovmf/OVMF.fd",
-                "/usr/share/edk2/x64/OVMF_CODE.fd",
-                "/usr/share/qemu/edk2-x86_64-code.fd",
-            ])
+            let secure = ["/usr/share/OVMF/OVMF_CODE_4M.secboot.fd"];
+            let code = first_existing(if cfg.secure_boot {
+                &secure
+            } else {
+                &[
+                    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+                    "/usr/share/OVMF/OVMF_CODE.fd",
+                    "/usr/share/ovmf/OVMF.fd",
+                    "/usr/share/edk2/x64/OVMF_CODE.fd",
+                    "/usr/share/qemu/edk2-x86_64-code.fd",
+                ]
+            })
             .ok_or("can't find OVMF (UEFI for QEMU): install the `ovmf` package")?;
             cmd.arg("-drive")
                 .arg(format!("if=pflash,format=raw,readonly=on,file={}", code.display()));
@@ -633,7 +653,12 @@ pub(crate) fn command_on(
             ]);
             if let Some(src) = vars_src {
                 let vars = work.join("ovmf-vars.fd");
-                fs::copy(src, &vars).map_err(|e| e.to_string())?;
+                let mut bytes = fs::read(src).map_err(|e| e.to_string())?;
+                if cfg.secure_boot {
+                    let cert = fs::read(work.join("secureboot.der")).map_err(|e| e.to_string())?;
+                    bytes = crate::secureboot::variables(&bytes, &cert)?;
+                }
+                fs::write(&vars, bytes).map_err(|e| e.to_string())?;
                 cmd.arg("-drive").arg(format!("if=pflash,format=raw,file={}", vars.display()));
             }
         }

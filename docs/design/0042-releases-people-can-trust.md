@@ -337,6 +337,22 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **the loaders are signed for Secure Boot** (section 7; the signing and
+  its test are built, the release's part isn't).
+  - **The key comes from the release seed**, as the signing keys do, so the locked file holds it without
+    being any longer (`secure_boot_key` in `xtask/src/keys.rs`). So replacing stolen release keys
+    replaces it too, and owners who use Secure Boot then have to add the new certificate, and take
+    the old one out: only the firmware's own list can make it forget a key.
+  - **RSA signing** is in `lib/crypto/src/rsa_key.rs`. It signs without the usual shortcut through the two
+    primes, by which one slip of the processor gives the key away, and checks each signature.
+  - **The signature has no date**, so that the same loader and key always give the same file, and
+    `authenticode::attach` puts a published signature on a loader anyone built.
+  - **Everything built here is signed with the public test key**, whose certificate is on no image and
+    must never be added to a real computer: anyone could then sign what that computer starts.
+  - **The test is three short boots** in the x86-64 UEFI configuration, not a fifth configuration (note
+    0043, section 3): nothing after the loader differs. Our loader must start; the same with one
+    letter changed, and one on firmware that knows another certificate, must be refused.
+  - The loader says "Secure Boot is on." when it is.
 - 26 December 2026 (M8 stage 9): **updates that bring new keys** (section 4; built).
   - **The list travels with the system it came with**, as `keys` and `keys.sig` beside the manifest, in
     the update file and then in the slot. One list for the whole disk would have broken falling

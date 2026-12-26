@@ -18,7 +18,9 @@
 
 use pbr_crypto::argon2::{self, Params};
 use pbr_crypto::poly1305 as aead;
+use pbr_crypto::rsa_key::SecretKey;
 use pbr_crypto::sha2::Sha256;
+use pbr_crypto::sha3::Shake256;
 use pbr_crypto::wipe::Secret;
 use pbr_release::text::{Lines, base64, number, put_base64};
 use pbr_release::{KeyList, Manifest, SigningKeys, Trust};
@@ -196,6 +198,26 @@ fn not_there(paths: &[&Path]) -> Result {
 /// Clears the screen and what can be scrolled back to: words that open keys were on it.
 fn clear_screen() {
     print!("\x1b[H\x1b[2J\x1b[3J");
+}
+
+/// The Secure Boot key that comes from `seed`, a release seed (note 0042, section 7): another key the
+/// locked file holds without being any longer. Its bytes come from SHAKE256, as the signing keys' do,
+/// under a name of their own, so that no two of them tell anything about each other.
+fn secure_boot_key(seed: &[u8; 32]) -> SecretKey {
+    let mut h = Shake256::new();
+    h.update(b"PrettyBigRock Secure Boot key 1 ");
+    h.update(seed);
+    SecretKey::new(|out| h.squeeze(out))
+}
+
+/// The public test key for Secure Boot. **No real computer should trust it**: anyone can sign with it.
+pub fn test_secure_boot_key() -> SecretKey {
+    secure_boot_key(TEST_SEED)
+}
+
+/// Another, which the tests' firmware trusts in its place.
+pub fn other_secure_boot_key() -> SecretKey {
+    secure_boot_key(NEXT_TEST_SEED)
 }
 
 /// The test keys' second list: other release keys, and the same root keys.

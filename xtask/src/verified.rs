@@ -221,7 +221,7 @@ fn entry(disk: &[u8], path: &str) -> Result<usize, String> {
 }
 
 /// Where a file's bytes are, and how many. (The image writer keeps every file in one piece.)
-fn file(disk: &[u8], path: &str) -> Result<(usize, usize), String> {
+pub fn file(disk: &[u8], path: &str) -> Result<(usize, usize), String> {
     let e = entry(disk, path)?;
     let len = u32::from_le_bytes([disk[e + 28], disk[e + 29], disk[e + 30], disk[e + 31]]);
     Ok((Fat::on(disk).cluster(first_cluster(disk, e)), len as usize))

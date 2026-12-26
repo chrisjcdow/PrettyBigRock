@@ -32,6 +32,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 mod acpidump;
+mod authenticode;
 mod classicdisk;
 mod datadisk;
 mod desktop;
@@ -45,6 +46,7 @@ mod pictures;
 mod qemu;
 mod repeat;
 mod roots;
+mod secureboot;
 mod slot;
 mod symbols;
 mod testdisks;
@@ -411,6 +413,7 @@ fn run(args: &[String]) -> Result {
                 // The test network, as the boot tests' x86-64 UEFI machine has: its pages and
                 // names are there to try by hand (`fetch http://www.test.pbr/`).
                 net: qemu::Net::Testnet,
+                secure_boot: false,
             };
             qemu::run(&cfg, &img, &work_dir(&root)?)
         }
@@ -833,7 +836,7 @@ fn write_out(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf> {
 fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<Images> {
     let profile = if release { "release" } else { "debug" };
     let mut kernels = Vec::new();
-    let mut loaders = Vec::new();
+    let mut unsigned = Vec::new();
     let mut archives = Vec::new();
     let fw = firmware::from_env(root)?;
     for arch in ARCHES {
@@ -850,9 +853,16 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
             arch.uefi_target,
             release,
         )?;
-        write_out(root, &format!("build/{}/{profile}/{}", arch.name, arch.uefi_file), &l)?;
         kernels.push(k);
-        loaders.push(l);
+        unsigned.push(l);
+    }
+    // Signed for Secure Boot with the public test key (note 0042, section 7). The key takes a moment to
+    // make, and is made once.
+    let key = keys::test_secure_boot_key();
+    let sign = |l: &[u8]| authenticode::signed(l, &key, secureboot::TEST_NAME);
+    let loaders: Vec<Vec<u8>> = unsigned.iter().map(|l| sign(l)).collect::<Result<_>>()?;
+    for (arch, l) in ARCHES.iter().zip(&loaders) {
+        write_out(root, &format!("build/{}/{profile}/{}", arch.name, arch.uefi_file), l)?;
     }
     // Six images: the ordinary one, without the test programs, and three whose command lines
     // ask for the boot tests: the self-test, the desktop test (note 0026, section 6), and the
@@ -875,8 +885,8 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
     // firmware nor the first stage minds, so that there is something to replace.
     let longer = |l: &[u8]| [l, &[0x55; 512][..]].concat();
     let mut other_loaders = std::collections::BTreeMap::new();
-    for (arch, l) in ARCHES.iter().zip(&loaders) {
-        other_loaders.insert(format!("loader/{}", arch.uefi_file), longer(l));
+    for (arch, l) in ARCHES.iter().zip(&unsigned) {
+        other_loaders.insert(format!("loader/{}", arch.uefi_file), sign(&longer(l))?);
     }
     other_loaders.insert("loader/bios.bin".to_string(), longer(&bios));
     let mut paths = Vec::new();
@@ -1114,6 +1124,11 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
             .and_then(|_| match cfg.el2 {
                 true => Ok(()),
                 false => verified::test(cfg, &imgs.selftest, &work),
+            })
+            // Secure Boot is the firmware's, and tested on PCs' alone.
+            .and_then(|_| match cfg.arch == "x86_64" && !cfg.bios {
+                true => secureboot::test(cfg, &imgs.selftest, &work),
+                false => Ok(()),
             }) {
             Ok(_) => println!("ok"),
             Err(e) => {

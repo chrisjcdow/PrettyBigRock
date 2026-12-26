@@ -104,7 +104,25 @@ pub struct Time {
 pub struct RuntimeServices {
     pub hdr: TableHeader,
     pub get_time: unsafe extern "efiapi" fn(*mut Time, *mut c_void) -> Status,
+    pub set_time: usize,
+    pub get_wakeup_time: usize,
+    pub set_wakeup_time: usize,
+    pub set_virtual_address_map: usize,
+    pub convert_pointer: usize,
+    /// The variable's name (UTF-16, ending in 0) and its owner; then its attributes, its size (in: the
+    /// room for it; out: what it takes) and its value.
+    pub get_variable: unsafe extern "efiapi" fn(
+        *const u16,
+        *const Guid,
+        *mut u32,
+        *mut usize,
+        *mut c_void,
+    ) -> Status,
 }
+
+/// The owner of the variables UEFI itself defines.
+pub const GLOBAL_VARIABLE: Guid =
+    Guid(0x8BE4_DF61, 0x93CA, 0x11D2, [0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C]);
 
 #[repr(C)]
 pub struct BootServices {
