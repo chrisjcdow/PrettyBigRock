@@ -131,13 +131,17 @@ type Work = dyn Fn(&[u8]);
 /// the slowest 0%, 1%, 10%, 25% and 50%. The cuts are the same for both classes.
 const KEPT: [f64; 5] = [1.0, 0.99, 0.9, 0.75, 0.5];
 
-/// One round of measuring: `t` for each of [`KEPT`], and how many times were taken.
+/// Which of [`KEPT`] the size of a difference is given for: without the slowest tenth.
+const SIZE_OF: usize = 2;
+
+/// One round of measuring: `t` for each of [`KEPT`], how much longer the fixed secret took than the
+/// random ones (in the clock's ticks), and how many times were taken.
 fn round(
     rng: &mut Rng,
     length: Duration,
     secret: &mut MakeSecret,
     work: &Work,
-) -> ([f64; KEPT.len()], usize) {
+) -> ([f64; KEPT.len()], f64, usize) {
     let mut classes = [[Times::default(); 2]; KEPT.len()];
     let mut cuts: Option<[u64; KEPT.len()]> = None;
     let mut count = 0;
@@ -187,7 +191,8 @@ fn round(
         }
         count += BATCH;
     }
-    (classes.map(t_value), count)
+    let [fixed, random] = classes[SIZE_OF];
+    (classes.map(t_value), fixed.average - random.average, count)
 }
 
 /// Whether one place in every round's results is over [`SURE`], always in the same direction.
@@ -303,6 +308,18 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
     all.push(subject("Poly1305, the key", zeros_or_random::<32>, |s| {
         black_box(poly1305::poly1305(&first(s), &[0xff; 256]));
     }));
+    // The same with an ordinary key as the fixed one. A processor may treat zeros in a way of its
+    // own (some don't write out a line of zeros over zeros): if only the subject above shows a
+    // difference, it is that, and says nothing of real keys.
+    all.push(subject(
+        "Poly1305, one ordinary key or others",
+        |rng, random| {
+            if random { rng.bytes(32) } else { (1..=32u8).map(|i| i.wrapping_mul(0x9d)).collect() }
+        },
+        |s| {
+            black_box(poly1305::poly1305(&first(s), &[0xff; 256]));
+        },
+    ));
     all.push(subject("HMAC-SHA-256, the key", zeros_or_random::<32>, |s| {
         black_box(Hmac::<Sha256>::mac(s, &[0x5a; 256]));
     }));
@@ -433,11 +450,12 @@ fn times_do_not_depend_on_secrets() {
         // (A control's leak shows within a fraction of a second.)
         let seconds = if s.control { seconds.min(1.0) } else { seconds };
         let length = Duration::from_secs_f64(seconds / ROUNDS as f64);
-        let mut rounds = Vec::new();
+        let (mut rounds, mut sizes) = (Vec::new(), Vec::new());
         let mut count = 0;
         for _ in 0..ROUNDS {
-            let (t, n) = round(&mut rng, length, &mut *s.secret, &*s.work);
+            let (t, size, n) = round(&mut rng, length, &mut *s.secret, &*s.work);
             rounds.push(t);
+            sizes.push(size);
             count += n;
         }
         let leaking = leaks(&rounds);
@@ -453,8 +471,12 @@ fn times_do_not_depend_on_secrets() {
         );
         if leaking != s.control {
             wrong.push(s.name);
-            for t in &rounds {
-                println!("    t, keeping {KEPT:?}: {t:.1?}");
+        }
+        // Everything there is to know about a round over the line, even if the others weren't: it
+        // may be chance, or a leak almost too small to see.
+        if !s.control && rounds.iter().any(|t| largest(t) > SURE) {
+            for (t, size) in rounds.iter().zip(&sizes) {
+                println!("    t, keeping {KEPT:?}: {t:.1?}; fixed - random: {size:+.4} ticks");
             }
         }
     }

@@ -315,7 +315,14 @@ server, written separately in Python, in the boot tests; and the fuzzers.
   with 122 million measurements the day before, and its machine code branches only on the answer. The test
   made the fixed key in more steps than the random ones, so the two lay in different parts of memory, and
   the copy made just before the clock starts could finish at different times. Every secret now waits in
-  one list, both classes alike. **Not yet shown to be the cause**: the next long run on ARM64 will say.
+  one list, both classes alike. A long run with the corrected
+  test, 99 million measurements on ARM64, found nothing (`t` at most 2.2), as it would if that was the
+  cause.
+- 26 December 2026: **Poly1305 on x86-64 is being watched.** Two of three long runs gave a `t` over 5 in
+  some rounds (5.8, 5.1, 2.9 and 3.8, 4.4, 6.0), over 570 million measurements each, though never in all
+  three rounds, which is what counts as a leak. The code has no branch or table that depends on the key.
+  The test's fixed key is all zeros, which a processor may treat in a way of its own, so there is now a
+  second subject with an ordinary fixed key, and the test prints how large any such difference is.
 - 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
   part each. What it found, and what changed (the kernel's generator is in note 0036):
   - **Secrets left in memory.** Hash states, HMACs and GCM's hash key wipe themselves when
