@@ -2338,3 +2338,14 @@ call the BIOS it could read the EFI system partition, so the second copy of the 
 - Next, `services/update` around it: the kernel's machine description has to say which slot runs, the
   root program has to judge a good start (the login screen drawn, and a minute without a service
   restarting), and `pbr.users` hands `pbr.update` to administrators for the shell's `update FILE`.
+
+26 December: the first nightly runs, and three failures to look into before the update service.
+- **Fuzzing found a real one**: a table whose `_HID` is kept in its own device's configuration space ran
+  the ACPI service out of stack. Looking for others like it found two more (note 0028, Changes). Each was
+  first made a test that overflowed.
+- **The timing test reported P-256's range check on ARM64.** The test treated its two classes of key
+  differently; it doesn't now. Whether that was the cause waits for a long run (note 0039, Changes).
+- **CI on `574537a`**: a desktop start on x86-64 with UEFI stopped between the loader's last line and the
+  kernel's first, and QEMU's control socket answered nothing for 40 seconds. QEMU answers it whatever
+  the machine inside does, so QEMU itself was stuck; why isn't known. It is the first time. The runner
+  now writes down what QEMU's own threads are doing when that happens (`host_threads`).

@@ -1642,6 +1642,43 @@ pub(crate) struct Qmp {
     input: (&'static str, u32),
 }
 
+/// What the threads of the QEMU whose control socket is `socket` are doing, as Linux sees them: for
+/// each, whether it runs or sleeps, how much processor time it used in a second, and where in
+/// Linux it waits. A thread that uses the whole second is going round in circles; all of them
+/// asleep means they wait for each other. On other systems it says it can't tell.
+fn host_threads(socket: &Path) -> String {
+    let socket = socket.to_string_lossy().into_owned();
+    let is_ours = |pid: &PathBuf| {
+        fs::read(pid.join("cmdline"))
+            .is_ok_and(|c| String::from_utf8_lossy(&c).contains(socket.as_str()))
+    };
+    let mut processes = fs::read_dir("/proc").into_iter().flatten().flatten().map(|e| e.path());
+    let Some(process) = processes.find(is_ours) else {
+        return "(can't tell what its threads are doing)\n".into();
+    };
+    // The state and the time used so far, in hundredths of a second. The fields come after the
+    // name, which is in brackets and may hold anything.
+    let stat = |thread: &Path| {
+        let text = fs::read_to_string(thread.join("stat")).unwrap_or_default();
+        let fields: Vec<&str> =
+            text.rsplit_once(')').map_or("", |(_, f)| f).split_whitespace().collect();
+        let ticks = |i: usize| fields.get(i).and_then(|f| f.parse::<u64>().ok()).unwrap_or(0);
+        (fields.first().map_or("?".to_string(), |f| f.to_string()), ticks(11) + ticks(12))
+    };
+    let list = fs::read_dir(process.join("task")).into_iter().flatten().flatten();
+    let threads: Vec<(PathBuf, u64)> =
+        list.map(|e| e.path()).map(|t| (t.clone(), stat(&t).1)).collect();
+    std::thread::sleep(Duration::from_secs(1));
+    let mut out = String::from("QEMU's threads: name, state, processor time in 1 s, waiting in\n");
+    for (thread, before) in threads {
+        let text = |f| fs::read_to_string(thread.join(f)).unwrap_or_default().trim().to_string();
+        let (state, after) = stat(&thread);
+        let used = after.saturating_sub(before) * 10;
+        out.push_str(&format!("  {:20} {state} {used:5} ms  {}\n", text("comm"), text("wchan")));
+    }
+    out
+}
+
 impl Qmp {
     pub(crate) fn new(path: PathBuf, input: (&'static str, u32)) -> Qmp {
         Qmp { path, conn: None, events: Vec::new(), input }
@@ -1728,9 +1765,17 @@ impl Qmp {
     /// that faults on a broken stack often stops halfway through its own report.)
     pub(crate) fn registers(&mut self, cores: u32) -> String {
         if let Err(e) = self.connect() {
-            return format!("(couldn't ask QEMU for the registers: {e})");
+            return format!(
+                "(couldn't ask QEMU for the registers: {e})\n{}",
+                host_threads(&self.path)
+            );
         }
         let mut out = String::new();
+        // QEMU answers this from its own main loop, whatever the machine inside is doing. If it
+        // doesn't, it is QEMU that is stuck, and asking for each core would only take longer.
+        if let Err(e) = self.command(r#"{"execute":"query-status"}"#) {
+            return format!("(QEMU itself doesn't answer: {e})\n{}", host_threads(&self.path));
+        }
         for cpu in 0..cores {
             let regs = self.hmp(cpu, "info registers");
             out.push_str(&format!("--- core {cpu}: registers (QEMU's view) ---\n{regs}\n"));
@@ -1982,5 +2027,32 @@ impl Qmp {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stuck_process_s_threads_are_listed() {
+        let socket = std::env::temp_dir().join(format!("qmp-test-{}.sock", std::process::id()));
+        // Found by the socket's name in its command line, as QEMU is; `sleep` stands in for it.
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30; true"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        for _ in 0..5 {
+            said = host_threads(&socket);
+            if said.contains(" S ") {
+                break;
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(said.lines().any(|l| l.contains("sh ") && l.contains(" S ")), "{said}");
     }
 }
