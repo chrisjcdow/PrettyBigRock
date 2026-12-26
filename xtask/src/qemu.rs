@@ -1838,6 +1838,25 @@ impl Qmp {
                 out.push_str(&format!("--- core {cpu}: stack from {sp} ---\n{stack}\n"));
             }
         }
+        out.push_str(&self.virtio_queues());
+        out
+    }
+
+    /// What QEMU knows of each virtio device's first queue: how many requests it has taken from the
+    /// machine (`last_avail_idx`), and how many it has answered (`used_idx`). It tells a device that
+    /// never answered from a request that was never sent.
+    fn virtio_queues(&mut self) -> String {
+        let mut out = String::new();
+        // One device a line: "/machine/peripheral/vkbd/virtio-backend [virtio-input]".
+        let list = self.hmp(0, "info virtio");
+        for line in list.lines().filter(|l| l.starts_with("/machine")) {
+            let path = line.split(' ').next().unwrap_or(line);
+            let status = self.hmp(0, &format!("info virtio-status {path}"));
+            let status = status.split("Guest features").next().unwrap_or_default();
+            let queue = self.hmp(0, &format!("info virtio-queue-status {path} 0"));
+            let element = self.hmp(0, &format!("info virtio-queue-element {path} 0"));
+            out.push_str(&format!("--- {line} ---\n{status}\n{queue}\n{element}\n"));
+        }
         out
     }
 
