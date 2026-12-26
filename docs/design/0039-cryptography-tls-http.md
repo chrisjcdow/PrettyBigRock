@@ -318,11 +318,14 @@ server, written separately in Python, in the boot tests; and the fuzzers.
   one list, both classes alike. A long run with the corrected
   test, 99 million measurements on ARM64, found nothing (`t` at most 2.2), as it would if that was the
   cause.
-- 26 December 2026: **Poly1305 on x86-64 is being watched.** Two of three long runs gave a `t` over 5 in
-  some rounds (5.8, 5.1, 2.9 and 3.8, 4.4, 6.0), over 570 million measurements each, though never in all
-  three rounds, which is what counts as a leak. The code has no branch or table that depends on the key.
-  The test's fixed key is all zeros, which a processor may treat in a way of its own, so there is now a
-  second subject with an ordinary fixed key, and the test prints how large any such difference is.
+- 26 December 2026: **a small difference that comes and goes, not yet explained.** Poly1305 with an
+  all-zero key gave a `t` over 5 in some rounds of two long runs on x86-64, and in all three of one on
+  ARM64 (11.3, 11.0, 13.7; about 0.007 of a clock tick), and nothing in the runs before. An ordinary
+  fixed key showed nothing. So what P-256 showed above may be the same thing, and the reason given
+  there may be wrong. The code has no branch or table that depends on the key. To tell the code from
+  the measuring, there is now a subject that is handed the secret and never uses it, a way to wait
+  until the secret's copy has reached the cache (`PBR_TIMING_SETTLE`), and a way to repeat a run many
+  times over in fresh processes (the workflow's inputs).
 - 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
   part each. What it found, and what changed (the kernel's generator is in note 0036):
   - **Secrets left in memory.** Hash states, HMACs and GCM's hash key wipe themselves when

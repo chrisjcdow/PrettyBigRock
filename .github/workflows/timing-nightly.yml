@@ -12,7 +12,19 @@ name: Timing nightly
 on:
   schedule:
     - cron: "47 2 * * *"
+  # By hand, for looking into something: some functions only, for how long each, and how many times
+  # over (each a process of its own, with its memory in other places).
   workflow_dispatch:
+    inputs:
+      only:
+        description: Only functions whose name contains this
+        default: ""
+      seconds:
+        description: Seconds for each function
+        default: "120"
+      times:
+        description: How many times over, with and without waiting for writes to settle
+        default: "0"
 
 env:
   TESTED: ${{ github.ref_name == 'main' && 'm8' || github.ref }}
@@ -37,11 +49,23 @@ jobs:
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - name: Measure each function for two minutes
+        if: ${{ !(inputs.times > 0) }}
         run: cargo xtask timing
         env:
           PBR_TIMING_SECONDS: "120"
+      - name: The same again and again, by hand
+        if: ${{ !cancelled() && inputs.times > 0 }}
+        run: |
+          for i in $(seq "$TIMES"); do
+            cargo xtask timing || true
+            PBR_TIMING_SETTLE=1 cargo xtask timing | sed 's/largest t/settled, &/' || true
+          done
+        env:
+          TIMES: ${{ inputs.times }}
+          PBR_TIMING_ONLY: ${{ inputs.only }}
+          PBR_TIMING_SECONDS: ${{ inputs.seconds }}
       - name: Open an issue
-        if: failure()
+        if: ${{ failure() && github.event_name == 'schedule' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: "Timing tests failed on ${{ matrix.machine }}"

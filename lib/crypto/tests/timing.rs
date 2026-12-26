@@ -28,6 +28,7 @@
 //! Run with `cargo xtask timing`, on a machine doing nothing else.
 //! - `PBR_TIMING_SECONDS` (6): how long to measure each function.
 //! - `PBR_TIMING_ONLY`: only those whose name contains this.
+//! - `PBR_TIMING_SETTLE`: wait for the secret's copy to reach the cache before the clock starts.
 
 use pbr_crypto::aes::{AesGcm, AesSiv};
 use pbr_crypto::hmac::Hmac;
@@ -93,6 +94,22 @@ fn ticks() -> u64 {
     t
 }
 
+/// Waits until everything written so far has reached the cache. The fences in [`ticks`] stop later
+/// instructions from starting early, but a processor counts a write as done once it is in a queue
+/// on its way out, and goes on emptying the queue while the next work runs.
+fn settle() {
+    // SAFETY: these only wait.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::x86_64::_mm_mfence();
+    }
+    // SAFETY: as above.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
 /// The average and spread of one class's times, kept up to date a time at a time (Welford's
 /// method), so that millions needn't be stored.
 #[derive(Clone, Copy, Default)]
@@ -148,6 +165,7 @@ fn round(
     // Every secret is copied here before it is used, so that both classes are read from the
     // same memory, already in the processor's cache.
     let mut buffer = [0u8; LARGEST];
+    let drain = std::env::var_os("PBR_TIMING_SETTLE").is_some();
     let until = Instant::now() + length;
     while Instant::now() < until {
         // The secrets wait side by side in one list. If each were left where `secret` made it, a
@@ -167,6 +185,9 @@ fn round(
             .map(|s| {
                 buffer[..len].copy_from_slice(s);
                 let s = black_box(&buffer[..len]);
+                if drain {
+                    settle();
+                }
                 let start = ticks();
                 work(s);
                 ticks().wrapping_sub(start)
@@ -320,6 +341,12 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
             black_box(poly1305::poly1305(&first(s), &[0xff; 256]));
         },
     ));
+    // And with the secret handed over but never used: Poly1305 with a key of its own. Nothing in
+    // what is timed can depend on the secret, so a difference here is the measuring's own.
+    all.push(subject("Poly1305, a secret it doesn't use", zeros_or_random::<32>, |s| {
+        black_box(s);
+        black_box(poly1305::poly1305(black_box(&[0x9d; 32]), &[0xff; 256]));
+    }));
     all.push(subject("HMAC-SHA-256, the key", zeros_or_random::<32>, |s| {
         black_box(Hmac::<Sha256>::mac(s, &[0x5a; 256]));
     }));
