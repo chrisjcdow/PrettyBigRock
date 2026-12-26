@@ -96,7 +96,7 @@ let node = self.objects.get(badge)?;
   EL1 and EL2) twice each: the self-test boot, then the desktop boot (note 0026, section 6),
   which `xtask/src/desktop.rs` drives from outside. `PBR_QEMU_ONLY=ARM64` (any part of a
   configuration's name) picks configurations, and `PBR_QEMU_BOOT=selftest` or `desktop` one
-  kind of boot. Don't run two boot tests side by side.
+  kind of boot (`loader`: only the short starts that test the loader). Don't run two boot tests side by side.
 - `cargo xtask ci`: all of it. A change isn't finished until it passes.
 
 ### Working on Impala (Claude Code)

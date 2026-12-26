@@ -1137,7 +1137,8 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
             None
         }
     };
-    // PBR_QEMU_BOOT=selftest or =desktop runs only that boot of each configuration.
+    // PBR_QEMU_BOOT=selftest or =desktop runs only that boot of each configuration, and =loader
+    // only the short starts of the self-test's that are about the loader.
     let boot = std::env::var("PBR_QEMU_BOOT").unwrap_or_default();
     let chosen: Vec<&qemu::Config> =
         qemu::TESTS.iter().filter(|c| c.name.contains(&only)).collect();
@@ -1154,11 +1155,14 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
         print!("boot test: {} ... ", cfg.name);
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
-        match qemu::test(cfg, &imgs.selftest, &work, BOOT_TEST_LIMIT)
-            .and_then(|_| qemu::check_classic(cfg, &work, host.as_deref()))
-            .and_then(|_| qemu::check_fat(&work))
-            .and_then(|_| qemu::check_shell(cfg, &work))
-            .and_then(|_| after_ahci(cfg, &work))
+        let system = || {
+            qemu::test(cfg, &imgs.selftest, &work, BOOT_TEST_LIMIT)
+                .and_then(|_| qemu::check_classic(cfg, &work, host.as_deref()))
+                .and_then(|_| qemu::check_fat(&work))
+                .and_then(|_| qemu::check_shell(cfg, &work))
+                .and_then(|_| after_ahci(cfg, &work))
+        };
+        match if boot == "loader" { Ok(()) } else { system() }
             // (At EL2 it is the same loader as at EL1.)
             .and_then(|_| match cfg.el2 {
                 true => Ok(()),
@@ -1176,13 +1180,14 @@ fn qemu_test(root: &Path, imgs: &Images) -> Result {
                 failed.push(format!("{} (self-test)", cfg.name));
             }
         }
-        if boot != "selftest" {
+        if boot.is_empty() {
             desktop_boot(cfg, imgs, &work, &mut failed);
         }
     }
     if failed.is_empty() {
         let what = match boot.as_str() {
             "selftest" => "the self-test boot",
+            "loader" => "the loader's starts",
             "desktop" => "the desktop boot",
             _ => "both boots",
         };

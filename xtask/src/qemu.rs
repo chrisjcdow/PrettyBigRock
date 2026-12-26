@@ -938,6 +938,10 @@ pub fn says(
     let mut cmd = keeping(&with_snapshot, image);
     cmd.args(["-display", "none", "-monitor", "none"]);
     cmd.arg("-serial").arg(format!("file:{}", log.display()));
+    // QEMU's control socket, only for asking what a stuck machine is doing.
+    let qmp_path = work.join(format!("qmp-loader-{}.sock", tag(cfg)));
+    let _ = fs::remove_file(&qmp_path);
+    cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", qmp_path.display()));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start QEMU: {e}"))?;
     let start = Instant::now();
@@ -950,7 +954,13 @@ pub fn says(
             break Ok(read_log(&log));
         }
         if start.elapsed() > limit {
-            break Err(format!("nothing after {} s but:\n{text}", limit.as_secs()));
+            let mut qmp = Qmp::new(qmp_path.clone(), input_screen(cfg, true));
+            let regs = name_addresses(qmp.registers(cfg.cores), cfg, image);
+            let _ = fs::write(log.with_extension("registers.txt"), &regs);
+            break Err(format!(
+                "nothing after {} s but:\n{text}\n--- registers ---\n{regs}",
+                limit.as_secs()
+            ));
         }
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
             break Err(format!("QEMU ended by itself, having said:\n{text}"));
