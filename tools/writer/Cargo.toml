@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 pbr-crc = { path = "../../lib/crc" }
 pbr-crypto = { path = "../../lib/crypto" }
+pbr-deflate = { path = "../../lib/deflate" }
 pbr-manifest = { path = "../../lib/manifest" }
 pbr-partition = { path = "../../lib/partition" }
 pbr-release = { path = "../../lib/release" }

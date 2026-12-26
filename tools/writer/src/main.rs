@@ -22,10 +22,11 @@ mod linux;
 mod write;
 
 use pbr_crypto::sha2::Sha512;
+use pbr_deflate::zip::{ZipError, unzip};
 use pbr_partition::{Disk, Filesystem, ReadError, Table};
 use pbr_release::{FileEntry, KeyList};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use write::{Drive, Step};
@@ -116,7 +117,7 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     let written = write::write(
         &mut open,
-        &mut image.file,
+        &mut image.from,
         image.length,
         &image.sha512,
         linux::random,
@@ -141,14 +142,15 @@ fn list(drives: &[Found]) {
 
 /// An image that is what was released.
 struct Image {
-    file: File,
+    /// The image itself, from its start: a file, or what was in a `.zip`.
+    from: Box<dyn Read>,
     version: String,
     length: u64,
     sha512: [u8; 64],
 }
 
 impl Image {
-    /// Checks the image at `path` against the signed list beside it, `VERSION.manifest`, whose
+    /// Checks the image at `path`, or the one in the `.zip` there, against the signed list beside it, `VERSION.manifest`, whose
     /// signatures are in `VERSION.manifest.sig`.
     fn check(path: &Path) -> Result<Image, String> {
         let keys = KeyList::parse(pbr_release::TRUSTED)
@@ -175,6 +177,12 @@ impl Image {
         let manifest = keys
             .check_manifest(&text, &signatures)
             .map_err(|e| format!("{}: {e}; don't use this image", list.display()))?;
+        // `rock.img.zip` holds `rock.img`, and only that is in the list: how it was packed says
+        // nothing about what it is.
+        let (name, packed) = match name.strip_suffix(".zip") {
+            Some(inner) => (inner, true),
+            None => (name, false),
+        };
         let entry: &FileEntry = manifest
             .files
             .iter()
@@ -182,12 +190,30 @@ impl Image {
             .ok_or_else(|| format!("{name} isn't in {}", list.display()))?;
 
         let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-        let mut file = File::open(path).map_err(fail)?;
+        if packed {
+            let zip = std::fs::read(path).map_err(fail)?;
+            let image = usize::try_from(entry.size)
+                .map_err(|_| ZipError::Unsupported)
+                .and_then(|most| unzip(&zip, name, most))
+                .map_err(|e| format!("{}: {e}; download it again", path.display()))?;
+            return Image::of(Cursor::new(image), name, entry, &manifest.version).map_err(fail)?;
+        }
+        Image::of(File::open(path).map_err(fail)?, name, entry, &manifest.version).map_err(fail)?
+    }
+
+    /// The image `file`, called `name`, if it is what `entry` says. (The two `Result`s: whether it
+    /// could be read, and whether it was right.)
+    fn of(
+        mut file: impl Read + Seek + 'static,
+        name: &str,
+        entry: &FileEntry,
+        version: &str,
+    ) -> std::io::Result<Result<Image, String>> {
         let mut hash = Sha512::new();
         let mut buffer = vec![0; MIB];
         let mut length = 0;
         loop {
-            let n = file.read(&mut buffer).map_err(fail)?;
+            let n = file.read(&mut buffer)?;
             if n == 0 {
                 break;
             }
@@ -195,10 +221,11 @@ impl Image {
             length += n as u64;
         }
         if length != entry.size || hash.finish() != entry.sha512 {
-            return Err(format!("{name} isn't what was released; download it again"));
+            return Ok(Err(format!("{name} isn't what was released; download it again")));
         }
-        file.seek(SeekFrom::Start(0)).map_err(fail)?;
-        Ok(Image { file, version: manifest.version.clone(), length, sha512: entry.sha512 })
+        file.seek(SeekFrom::Start(0))?;
+        let from = Box::new(file);
+        Ok(Ok(Image { from, version: version.into(), length, sha512: entry.sha512 }))
     }
 }
 

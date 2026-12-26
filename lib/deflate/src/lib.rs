@@ -36,6 +36,7 @@ extern crate alloc;
 mod decode;
 mod encode;
 mod tables;
+pub mod zip;
 
 #[cfg(test)]
 mod tests;

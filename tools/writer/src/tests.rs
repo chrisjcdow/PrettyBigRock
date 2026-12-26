@@ -327,6 +327,20 @@ fn an_image_is_checked_against_the_signed_list() {
     assert_eq!(why(), "");
     assert_eq!(Image::check_with(&image, &keys).unwrap().length, bytes.len() as u64);
 
+    // The same in a `.zip`, and one with another image under the same name.
+    let packed = folder.join("rock.img.zip");
+    let pack = |b: &[u8]| pbr_deflate::zip::zip("rock.img", b, pbr_deflate::Level::Fast).unwrap();
+    fs::write(&packed, pack(&bytes)).unwrap();
+    let mut out = Vec::new();
+    Image::check_with(&packed, &keys).unwrap().from.read_to_end(&mut out).unwrap();
+    assert_eq!(out, bytes);
+    let mut other = bytes.clone();
+    other[5] = 8;
+    fs::write(&packed, pack(&other)).unwrap();
+    assert!(Image::check_with(&packed, &keys).err().unwrap().contains("isn't what was released"));
+    fs::write(&packed, &pack(&bytes)[..100]).unwrap();
+    assert!(Image::check_with(&packed, &keys).err().unwrap().contains("download it again"));
+
     let mut changed = bytes.clone();
     changed[MIB + 1] = 8;
     fs::write(&image, &changed).unwrap();

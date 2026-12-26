@@ -1035,6 +1035,7 @@ version = "0.0.0"
 dependencies = [
  "pbr-crc",
  "pbr-crypto",
+ "pbr-deflate",
  "pbr-manifest",
  "pbr-partition",
  "pbr-release",
@@ -1066,6 +1067,7 @@ dependencies = [
  "pbr-bootinfo",
  "pbr-crc",
  "pbr-crypto",
+ "pbr-deflate",
  "pbr-desktop",
  "pbr-devices",
  "pbr-draw",

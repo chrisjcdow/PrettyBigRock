@@ -18,6 +18,7 @@ use crate::{
     ARCHES, Parts, Toolchain, authenticode, datadisk, image, keys, repeat, slot, write_out,
 };
 use pbr_crypto::rsa_key::SecretKey;
+use pbr_deflate::{Level, zip::zip};
 use pbr_release::{KeyList, NEW_KEYS, SigningKeys};
 use std::fs;
 use std::path::Path;
@@ -105,6 +106,10 @@ pub fn run(root: &Path, tc: &mut Toolchain, args: &[String]) -> Result {
         if name.ends_with(".img") {
             fs::create_dir_all(root.join(DONE)).map_err(|e| format!("{DONE}: {e}"))?;
             image::write_sparse(&root.join(DONE).join(name), data)?;
+            // Mostly zeros, so this is what people download. It isn't in the signed list: what comes
+            // out of it is, whoever packs it (`tools/writer` checks that).
+            let zip = zip(name, data, Level::Default).ok_or_else(|| format!("{name}: too big"))?;
+            write_out(root, &format!("{DONE}/{name}.zip"), &zip)?;
         } else {
             write_out(root, &format!("{DONE}/{name}"), data)?;
         }
