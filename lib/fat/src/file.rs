@@ -5,11 +5,11 @@
 //! changes durable (note 0014, section 6; note 0016, section 3).
 //!
 //! RockFS writes a changed file to new blocks and switches to them in one write, so a crash
-//! leaves the file as it was. FAT cannot: a file is its folder entry (first cluster and size)
-//! plus a chain in the FAT, and the data sits in the clusters themselves, so overwriting part
-//! of a file overwrites it in place, and a crash then leaves new data in some places and old in
-//! others. Nothing cheaper exists. What we do is order the steps that *can* be ordered so that
-//! a crash does the least harm:
+//! leaves the file as it was. FAT cannot do that for part of a file: a file is its folder entry
+//! (first cluster and size) plus a chain in the FAT, and the data sits in the clusters
+//! themselves, so overwriting part of a file overwrites it in place, and a crash then leaves new
+//! data in some places and old in others. What we do is order the steps that *can* be ordered so
+//! that a crash does the least harm:
 //!
 //! - **growing** takes new clusters and links them into the FAT first, then writes the data
 //!   into them. Nothing on the disk refers to the new size yet, so a crash before the commit
@@ -23,10 +23,17 @@
 //! - **cutting** a file only changes it in memory until the commit. The released clusters
 //!   stay in its chain, are reused if the file grows again, and are freed by the commit.
 //!
+//! **Replacing a whole file** ([`Fat::file_replace`]) can be done in one step even here, at the
+//! price of room for both: the new contents go to clusters of their own, and then the folder
+//! entry, which is 32 bytes inside one sector, changes from the old chain to the new one. A disk
+//! writes a sector whole or not at all, so the file is always all old or all new. It is how
+//! drafts are published (note 0035), and how the loader on the start-up disk is updated (note
+//! 0042).
+//!
 //! A *flush* is a request to the disk to finish writing everything given to it so far, before
 //! anything given after (the disk and the cache above it may otherwise reorder writes).
 
-use crate::chain::Reach;
+use crate::chain::{Chain, Reach};
 use crate::dirent::{ATTR_DIR, ENTRY, set_cluster, touch};
 use crate::mount::{Fat, Node};
 use crate::table::END;
@@ -225,21 +232,7 @@ impl<D: BlockDevice> Fat<D> {
         }
 
         // 3. Update the entry: this is the moment the change takes effect.
-        let addr = self.entry_addr(parent, slot)?;
-        let mut entry = [0u8; ENTRY];
-        self.vol.read_bytes(addr, &mut entry)?;
-        // The entry must still be the file's own: a live short entry, not a folder.
-        if entry[0] == 0x00
-            || entry[0] == 0xE5
-            || entry[11] & 0x3F == 0x0F
-            || entry[11] & ATTR_DIR != 0
-        {
-            return Err(FsError::Damaged);
-        }
-        set_cluster(&mut entry, first);
-        entry[28..32].copy_from_slice(&size.to_le_bytes());
-        touch(&mut entry, modified, true);
-        self.vol.write_bytes(addr, &entry)?;
+        self.point_entry(parent, slot, first, size, modified)?;
         // 4. The change is now on the disk.
         self.vol.flush()?;
 
@@ -258,6 +251,83 @@ impl<D: BlockDevice> Fat<D> {
         node.chain.forget();
         node.dirty = false;
         node.trim = false;
+        Ok(())
+    }
+
+    /// Makes the folder entry in `slot` of `parent` say that the file is the `size` bytes in the
+    /// chain from `first`: one write, of one sector.
+    fn point_entry(
+        &mut self,
+        parent: NodeId,
+        slot: u32,
+        first: u32,
+        size: u32,
+        modified: u64,
+    ) -> Result<(), FsError> {
+        let addr = self.entry_addr(parent, slot)?;
+        let mut entry = [0u8; ENTRY];
+        self.vol.read_bytes(addr, &mut entry)?;
+        // The entry must still be the file's own: a live short entry, not a folder.
+        if entry[0] == 0x00
+            || entry[0] == 0xE5
+            || entry[11] & 0x3F == 0x0F
+            || entry[11] & ATTR_DIR != 0
+        {
+            return Err(FsError::Damaged);
+        }
+        set_cluster(&mut entry, first);
+        entry[28..32].copy_from_slice(&size.to_le_bytes());
+        touch(&mut entry, modified, true);
+        self.vol.write_bytes(addr, &entry)
+    }
+
+    /// Replaces a file's whole contents in one step (see the top of this file, and
+    /// [`pbr_fs::Filesystem::replace`]).
+    pub(crate) fn file_replace(&mut self, id: NodeId, data: &[u8]) -> Result<(), FsError> {
+        self.writable()?;
+        let now = (self.clock)();
+        let node = self.nodes.get_mut(&id).ok_or(FsError::Gone)?;
+        if node.kind != Kind::File {
+            return Err(FsError::NotAFile);
+        }
+        let size = u32::try_from(data.len()).map_err(|_| FsError::TooBig)?;
+        // The old chain is checked before anything changes, since it is freed at the end. (It has
+        // the clusters of changes that weren't committed too, which go with it.)
+        verify(&mut self.vol, node)?;
+        let (parent, slot, old) = (node.parent, node.slot, node.chain.first);
+        // 1. The new contents, in clusters nothing on the disk refers to: a crash from here to
+        // step 2 loses their space, and nothing else.
+        let mut chain = Chain::new(0);
+        let needed = size.div_ceil(self.vol.geo.cluster_bytes);
+        self.vol.grow(&mut chain, needed)?;
+        let written = (|| {
+            for (i, piece) in data.chunks(MAX_TRANSFER).enumerate() {
+                self.vol.write_chain(&mut chain, (i * MAX_TRANSFER) as u64, piece)?;
+            }
+            self.vol.flush()
+        })();
+        if let Err(e) = written {
+            // (If the disk is failing this may fail too; the first error is the one to tell.)
+            if chain.first != 0 {
+                let _ = self.vol.free_chain(chain.first);
+            }
+            return Err(e);
+        }
+        // 2. The switch.
+        self.point_entry(parent, slot, chain.first, size, now)?;
+        self.vol.flush()?;
+        let node = self.nodes.get_mut(&id).ok_or(FsError::Gone)?;
+        node.chain = chain;
+        node.size = size;
+        node.modified = now;
+        node.verified = true;
+        node.dirty = false;
+        node.trim = false;
+        // 3. The old clusters, which nothing refers to any more.
+        if old != 0 {
+            self.vol.free_chain(old)?;
+            self.vol.flush()?;
+        }
         Ok(())
     }
 }

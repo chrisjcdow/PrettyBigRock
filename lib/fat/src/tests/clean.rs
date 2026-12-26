@@ -198,3 +198,67 @@ fn the_check_for_a_clean_volume_does_catch_damage() {
     }));
     assert!(caught.is_err(), "a lost cluster must be noticed");
 }
+
+/// Replacing a file is one step whenever the power goes: it is all old or all new, no other file is
+/// touched, and what `fsck.fat` finds is at worst space that belongs to nothing.
+#[test]
+fn replacing_a_file_is_all_or_nothing() {
+    need_tools!("mkfs.fat", "fsck.fat");
+    let img = Image::mkfs(40_000, &["-s", "1"]);
+    let mut base = mount(img.disk());
+    let (old, other) = (bytes(1, 9_000), bytes(2, 3_000));
+    // The other file takes the clusters after the old contents, so the chains aren't neighbours.
+    put(&mut base, "loader", &old).unwrap();
+    put(&mut base, "other", &other).unwrap();
+    base.unmount().unwrap();
+    let image = base.into_device().data;
+    // Longer, shorter, the same size, and nothing at all.
+    for new in [bytes(3, 150_000), bytes(4, 700), bytes(5, 9_000), Vec::new()] {
+        let total = {
+            let mut fs = mount(MemDisk::from(image.clone()));
+            let f = node_at(&mut fs, "loader").unwrap();
+            // A change that was never committed goes too.
+            fs.write(f, 20_000, b"unsaved").unwrap();
+            let before = fs.device().writes;
+            assert!(fs.replace(f, &new).unwrap());
+            assert_eq!(read_all(&mut fs, f).unwrap(), new);
+            fs.device().writes - before
+        };
+        let mut seen = [0; 2];
+        for cut in 0..=total {
+            let mut fs = mount(MemDisk::from(image.clone()));
+            let f = node_at(&mut fs, "loader").unwrap();
+            fs.write(f, 20_000, b"unsaved").unwrap();
+            let at = fs.device().writes + cut;
+            fs.device_mut().fail_after_writes = Some(at);
+            // (With every write done, only the last flush can still fail.)
+            let _ = fs.replace(f, &new);
+            let mut fs = mount(MemDisk::from(fs.device().data.clone()));
+            let f = node_at(&mut fs, "loader").unwrap();
+            let now = read_all(&mut fs, f).unwrap();
+            assert!(now == old || now == new, "cut after {cut} writes of {total}: {}", now.len());
+            seen[usize::from(now == new)] += 1;
+            let o = node_at(&mut fs, "other").unwrap();
+            assert!(read_all(&mut fs, o).unwrap() == other, "cut after {cut} writes of {total}");
+            // And it can be done again on what the cut left.
+            assert!(fs.replace(f, &new).unwrap());
+            assert!(read_all(&mut fs, f).unwrap() == new);
+        }
+        assert!(seen[0] > 0 && seen[1] > 0, "the cuts fell on both sides of the switch");
+    }
+    // Done in full, there is nothing to repair.
+    let mut fs = mount(MemDisk::from(image));
+    let f = node_at(&mut fs, "loader").unwrap();
+    assert!(fs.replace(f, &bytes(6, 40_000)).unwrap());
+    let free = fs.info().free_clusters;
+    assert!(fs.replace(f, &bytes(7, 40_000)).unwrap());
+    assert_eq!(fs.info().free_clusters, free, "the old clusters are given back");
+    // Without room for both, it says so and leaves the file.
+    let huge = std::vec![7; (free as usize + 1) * SECTOR];
+    assert_eq!(fs.replace(f, &huge), Err(FsError::NoSpace));
+    assert_eq!(read_all(&mut fs, f).unwrap(), bytes(7, 40_000));
+    assert_eq!(fs.info().free_clusters, free);
+    fs.unmount().unwrap();
+    img.store(&fs.into_device());
+    img.assert_clean("replaced");
+}

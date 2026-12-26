@@ -243,6 +243,14 @@ pub trait Filesystem {
         let _ = draft;
         Ok(())
     }
+    /// Makes `data` the whole contents of the file `node`, durably and **in one step**: whenever the
+    /// power goes, the file is all as it was or all as it is now. Changes to it that aren't
+    /// committed are dropped. `Ok(false)`, with nothing done, if this filesystem can't. It is
+    /// how the server publishes a draft it keeps in memory.
+    fn replace(&mut self, node: NodeId, data: &[u8]) -> Result<bool, FsError> {
+        let _ = (node, data);
+        Ok(false)
+    }
     /// Commits every file and marks the volume as shut down cleanly. Nothing is called after.
     fn unmount(&mut self) -> Result<(), FsError>;
 }

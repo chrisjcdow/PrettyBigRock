@@ -419,6 +419,11 @@ impl<D: BlockDevice> Filesystem for Fat<D> {
         self.file_commit(node)
     }
 
+    fn replace(&mut self, node: NodeId, data: &[u8]) -> Result<bool, FsError> {
+        let result = self.file_replace(node, data);
+        self.track(result).map(|()| true)
+    }
+
     fn list(
         &mut self,
         folder: NodeId,

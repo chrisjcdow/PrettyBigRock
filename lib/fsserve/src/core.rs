@@ -874,10 +874,14 @@ impl<F: Filesystem> Core<F> {
                 }
             }
             Some(Store::Memory(bytes)) => {
-                // Without drafts of its own, the filesystem is given the whole file and one
-                // commit: as safe as that filesystem's commit is (on FAT32, not through a power
-                // cut, as note 0014's section 6 says).
-                let result = self.copy_in(o.node, &bytes);
+                // Without drafts of its own, the filesystem replaces the whole file in one step
+                // (FAT32 does), or, if it can't, is given it piece by piece and one commit: as
+                // safe through a power cut as that filesystem's commit is.
+                let result = match self.fs.replace(o.node, &bytes) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => self.copy_in(o.node, &bytes),
+                    Err(e) => Err(e.into()),
+                };
                 self.memory_drafts -= bytes.len();
                 if let Err(e) = result {
                     self.memory_drafts += bytes.len();

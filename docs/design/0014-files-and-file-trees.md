@@ -197,8 +197,9 @@ when the file is written, and recorded here.)
   write (ROCKFS.md, "Saving safely"; note 0016). So "write everything, then `sync`" is an
   atomic save, which is what Notepad wants.
 - **Folder changes** (`create`, `remove`, `rename`) are durable when the call returns.
-- On FAT32 there is no such guarantee: a crash during a change can leave a file partly changed
-  (note 0016).
+- On FAT32 there is no such guarantee for a file changed in place: a crash during a change can leave
+  it partly changed (note 0016). A file saved by publishing a draft (note 0035) is all old or all new
+  there too.
 
 ### 7. The server half: `lib/fsserve`
 

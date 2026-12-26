@@ -184,6 +184,12 @@ way open.
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **publishing on FAT32 is one step through a power cut**. Section 2 said
+  it couldn't be. The filesystem's new `replace` writes the draft to clusters of its own, then changes
+  the file's 32-byte folder entry, which lies in one sector, and frees the old clusters last. So a
+  saved file is all old or all new; a cut can only lose space. It needs room for both versions, and
+  says `NoSpace` otherwise, keeping the draft. Needed for replacing the loader on the start-up disk
+  (note 0042), and as good for anyone who saves to a USB stick.
 - 8 December 2026 (M8 stage 2, built): sections 1 to 4. What building settled:
   - **RockFS's change count** is ROCKFS.md's first feature flag, `change_counts` (compatible),
     in inode bytes 40 to 47, kept by the Rust and Python implementations (Chris chose it on the
@@ -194,7 +200,7 @@ way open.
     live in memory: a crash loses an unpublished draft, never the file.
   - **Filesystems without drafts (FAT32)**: the server keeps the draft in memory, at most
     16 MiB for all drafts together (`TooBig` beyond), and publishes by writing the whole file
-    and committing: as safe as FAT32's commit. Versions are counted per start of the server.
+    and committing: as safe as FAT32's commit (in one step since 26 December 2026, below). Versions are counted per start of the server.
     (Settles the open question: FAT32 drafts start as the file's contents.)
   - **A draft has its maker's rights, no more**: the server's hostile-client test found a draft
     that could read the file through a write-only capability.
