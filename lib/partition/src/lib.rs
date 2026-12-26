@@ -53,6 +53,8 @@ pub const ROCKFS_GPT_TYPE: [u8; 16] =
 /// The EFI system partition's GPT type.
 pub const ESP_GPT_TYPE: [u8; 16] =
     guid(0xC12A_7328, 0xF81F, 0x11D2, [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
+/// The BIOS boot partition's GPT type (the BIOS loader, and the boot state: note 0042).
+pub const BIOS_BOOT_GPT_TYPE: [u8; 16] = *b"Hah!IdontNeedEFI";
 /// The MBR partition type of a RockFS volume.
 pub const ROCKFS_MBR_TYPE: u8 = 0x7F;
 
@@ -118,6 +120,8 @@ pub struct Volume {
     /// On a GPT disk, its partition's unique GUID, as stored (part of the volume's identity,
     /// note 0030, section 5).
     pub unique: Option<[u8; 16]>,
+    /// On a GPT disk, its partition's type, as stored. What the volume *holds* is `filesystem`.
+    pub part_type: Option<[u8; 16]>,
     /// The filesystem's own number for itself, for the identity of a volume that isn't a GPT
     /// partition.
     pub own: Option<OwnId>,
@@ -380,7 +384,9 @@ fn gpt(disk: &mut impl Disk, total: u64, out: &mut Scan) -> Result<(), ReadError
         };
         let mut unique = [0u8; 16];
         unique.copy_from_slice(&e[16..32]);
-        uniques.push((i as u32 + 1, unique));
+        let mut kind = [0u8; 16];
+        kind.copy_from_slice(&e[..16]);
+        uniques.push((i as u32 + 1, unique, kind));
         parts.push((i as u32 + 1, first, len));
     }
     let end = h.last_usable.saturating_add(1);
@@ -391,7 +397,9 @@ fn gpt(disk: &mut impl Disk, total: u64, out: &mut Scan) -> Result<(), ReadError
     parts.sort_by_key(|p| p.0);
     for (number, start, len) in parts {
         let mut v = identify(disk, start, len, number)?;
-        v.unique = uniques.iter().find(|u| u.0 == number).map(|u| u.1);
+        let ids = uniques.iter().find(|u| u.0 == number);
+        v.unique = ids.map(|u| u.1);
+        v.part_type = ids.map(|u| u.2);
         out.volumes.push(v);
     }
     Ok(())
@@ -411,6 +419,7 @@ fn identify(
         filesystem: Filesystem::Unknown,
         label: String::new(),
         unique: None,
+        part_type: None,
         own: None,
     };
     // The first 4 KiB (8 sectors), or as much of the volume as there is.

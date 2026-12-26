@@ -476,6 +476,10 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   and accepted again (Chris, 4 December): it stays open until the kernel's notices change.
 
 ## Changes
+
+- 26 December 2026 (M8 stage 9, note 0042): **the EFI system partition the machine starts from is
+  read-only for everyone but the update service**, an exception to section 6's first rule. `Access`
+  gains `System @4`; the rest of the boot disk is written as before.
 - 26 November 2026: first draft, for discussion with Chris.
 - 26 November 2026: accepted by Chris from the summary of its decisions.
 - 26 November 2026: two disks holding the boot partition (two sticks written from one image):

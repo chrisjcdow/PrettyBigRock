@@ -3,11 +3,13 @@
 
 /// What a filesystem server says to whoever started it, normally the storage service
 /// (docs/design/0015-storage-and-the-block-cache.md, section 4).
-interface pbr.fs.host version 1;
+interface pbr.fs.host version 2;
 
-/// The volume is mounted: its root folder, and the server's control capability.
-@1 fn ready(root: handle<pbr.file>, control: handle<pbr.fs.control>, label: string<64>) -> ()
-    error HostError;
+/// The volume is mounted: its root folder, the same folder for reading only, and the server's
+/// control capability. (Both folders come at once because the storage service must never wait for
+/// a server, so it can't ask for the second later. Version 2, note 0042.)
+@1 fn ready(root: handle<pbr.file>, reading: handle<pbr.file>, control: handle<pbr.fs.control>,
+    label: string<64>) -> () error HostError;
 
 /// The volume can't be served.
 @2 fn failed(reason: FsFailure) -> () error HostError;

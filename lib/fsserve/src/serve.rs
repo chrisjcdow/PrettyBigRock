@@ -349,14 +349,17 @@ pub fn run<F: Filesystem>(
     // random numbers come (note 0036; note 0035, section 1).
     core.set_session(time::wall_now().unwrap_or(0) ^ time::now().rotate_left(32));
     let Ok(root) = core.root() else { return 1 };
-    // The root's capability is the only one the server mints itself; everything else is
-    // derived from it, or from something derived from it.
+    // The same folder for reading only, for a volume that not everyone may write (note 0042).
+    let Ok(reading) = core.reduce(root, crate::core::READ) else { return 1 };
+    // The root's two capabilities are the only ones for files the server mints itself; everything
+    // else is derived from them, or from something derived from them.
     let caps = rights::SEND | rights::TRANSFER | rights::DUPLICATE | rights::REVOKE;
-    let (root_cap, control_cap) = match (
+    let (root_cap, reading_cap, control_cap) = match (
         endpoint.mint_watched(root, caps),
+        endpoint.mint_watched(reading, caps),
         endpoint.mint(CONTROL, rights::SEND | rights::TRANSFER),
     ) {
-        (Ok(r), Ok(c)) => (r, c),
+        (Ok(r), Ok(o), Ok(c)) => (r, o, c),
         _ => {
             granite::error!("fs: can't make the root's capability");
             return 1;
@@ -364,7 +367,7 @@ pub fn run<F: Filesystem>(
     };
     let mut client = host::Client::new(parent);
     client.set_timeout_ms(30_000);
-    if let Err(e) = client.ready(root_cap, control_cap, label) {
+    if let Err(e) = client.ready(root_cap, reading_cap, control_cap, label) {
         granite::error!("fs: the host didn't take the root folder: {e}");
         return 1;
     }

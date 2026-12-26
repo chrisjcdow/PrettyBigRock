@@ -26,12 +26,14 @@ use pbr_interfaces::pbr_file::{self as file, FileError, FileRights, NodeKind};
 use pbr_interfaces::pbr_storage::{
     self as storage, BootDisk, Filesystem, StorageError, VolumeInfo, VolumeState,
 };
+use pbr_interfaces::pbr_storage_boot as storage_boot;
 use pbr_interfaces::pbr_storage_debug as storage_debug;
 
 /// Badges of the capabilities the root program mints from the storage service's endpoint
-/// (`services/storage`'s `ADMIN` and `DEBUG`).
+/// (`services/storage`'s `ADMIN`, `DEBUG` and `BOOT`).
 const ADMIN: u64 = 1;
 const DEBUG: u64 = 2;
+const BOOT: u64 = 3;
 const SECTOR: usize = 512;
 const MIB: u64 = 1024 * 1024;
 
@@ -40,6 +42,7 @@ pub struct Storage {
     pub process: Process,
     pub admin: storage::Client,
     pub debug: storage_debug::Client,
+    pub boot: storage_boot::Client,
 }
 
 /// The storage service the supervisor is running, with clients for it. (After it is restarted,
@@ -51,7 +54,9 @@ pub fn connect(sup: &Supervisor) -> Result<Storage, String> {
     // The service finds its disks before it answers, which can take a while.
     admin.set_timeout_ms(60_000);
     debug.set_timeout_ms(60_000);
-    Ok(Storage { process, admin, debug })
+    let mut boot = storage_boot::Client::new(sup.client(Kind::Storage, BOOT, 30)?);
+    boot.set_timeout_ms(60_000);
+    Ok(Storage { process, admin, debug, boot })
 }
 
 /// The one volume matching all of these, or an error saying which wasn't found.
@@ -302,6 +307,68 @@ pub fn run(s: &Storage, devmgr: &Devmgr) -> Result<String, String> {
     Ok(format!("{} volumes, volumes in memory, a driver crash{ahci}{boot}{plugged}", list.len()))
 }
 
+/// The partition the machine starts from (note 0042): everyone can read it, and only through
+/// `pbr.storage.boot` can it, and the boot state, be written.
+fn system_partition(s: &Storage, id: u32) -> Result<(), String> {
+    const FILE: &str = "PBR/TEST.TXT";
+    let both = FileRights(FileRights::READ.0 | FileRights::WRITE.0);
+    let mut root = file::Client::new(Endpoint(
+        s.admin.open(id).map_err(|e| format!("opening the system partition: {e}"))?,
+    ));
+    root.set_timeout_ms(30_000);
+    root.open("PBR/A/manifest", FileRights::READ)
+        .and_then(|o| o.node.read(0, 100))
+        .map_err(|e| format!("reading slot A's manifest: {e}"))?;
+    for (what, refused) in [
+        ("open for writing", root.open("PBR/A/manifest", both).err()),
+        ("make a file", root.create(FILE, NodeKind::File, both).err()),
+        ("remove", root.remove("PBR/A/manifest").err()),
+        ("rename", root.rename("PBR/A/manifest", "PBR/A/other", false).err()),
+        ("take every right", root.reduce(both).err()),
+    ] {
+        if !matches!(refused, Some(CallError::Service(FileError::NoRight))) {
+            return Err(format!("{what} on the system partition gave {refused:?}, not NoRight"));
+        }
+    }
+    let parts = s.boot.open().map_err(|e| format!("opening pbr.storage.boot: {e}"))?;
+    let mut system = file::Client::new(parts.system);
+    system.set_timeout_ms(30_000);
+    let written = system
+        .create(FILE, NodeKind::File, both)
+        .and_then(|o| o.node.write(0, b"an update").and_then(|_| o.node.sync()))
+        .map_err(|e| format!("writing to the system partition: {e}"));
+    written?;
+    let back = root
+        .open(FILE, FileRights::READ)
+        .and_then(|o| o.node.read(0, 100))
+        .map_err(|e| format!("reading it back: {e}"))?;
+    if back != b"an update" {
+        return Err(format!("the system partition gave back {back:?}"));
+    }
+    system.remove(FILE).map_err(|e| format!("removing it: {e}"))?;
+    // The boot state: two copies, in 16 sectors that are a disk of their own.
+    let mut state = block::Client::new(parts.state);
+    state.set_timeout_ms(30_000);
+    let info = state.info().map_err(|e| format!("asking about the boot state: {e}"))?;
+    if info.sector_count != 16 || info.read_only {
+        return Err(format!("the boot state's sectors are {info:?}"));
+    }
+    let sectors = read(&state, 0, 16)?;
+    let mut copies = [[0u8; SECTOR]; pbr_slots::COPIES];
+    for (copy, at) in copies.iter_mut().zip([0, 8]) {
+        copy.copy_from_slice(&sectors[at * SECTOR..][..SECTOR]);
+    }
+    if pbr_slots::State::read(&copies).is_none() {
+        return Err(String::from("there is no boot state where it should be"));
+    }
+    state.write(8, &copies[1]).map_err(|e| format!("writing the boot state: {e}"))?;
+    state.flush().map_err(|e| format!("flushing the boot state: {e}"))?;
+    refused("reading past the boot state", state.read(16, 1), BlockError::OutOfRange)?;
+    refused("reading across its end", state.read(15, 2), BlockError::OutOfRange)?;
+    refused("reading far away", state.read(u64::MAX, 1), BlockError::OutOfRange)?;
+    refused("writing past it", state.write(16, &copies[1]), BlockError::OutOfRange)
+}
+
 /// The label of the Roxy-like configuration's stick's third partition in the self-test boot
 /// (`xtask/src/testdisks.rs`, `STICK_LABEL`).
 const STICK_LABEL: &str = "Stick";
@@ -324,9 +391,14 @@ fn boot_disk(s: &Storage) -> Result<String, String> {
         .iter()
         .find(|v| v.filesystem == Filesystem::Fat32 && v.label == "PBR BOOT")
         .ok_or_else(|| format!("the boot disk's volumes are {boot:?}"))?;
-    if boot.iter().any(|v| v.disk != esp.disk || v.access != storage::Access::Writable) {
+    let access = |v: &VolumeInfo| {
+        if v.id == esp.id { storage::Access::System } else { storage::Access::Writable }
+    };
+    if boot.iter().any(|v| v.disk != esp.disk || v.access != access(v)) {
         return Err(format!("the boot disk's volumes are {boot:?}"));
     }
+    ready(s, &[esp.id])?;
+    system_partition(s, esp.id)?;
     let Some(stick) = boot.iter().find(|v| v.label == STICK_LABEL) else {
         return Ok(String::from(", the boot disk found"));
     };

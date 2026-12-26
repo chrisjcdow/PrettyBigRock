@@ -6,11 +6,13 @@
 //! all filesystems share, and gives each filesystem server a capability for its own volume
 //! alone.
 //!
-//! It serves three interfaces on one endpoint, told apart by the badge of the capability a
+//! It serves these interfaces on one endpoint, told apart by the badge of the capability a
 //! request comes through (a badge is a number the service stamps on each capability it hands
 //! out; note 0008):
 //! - [`ADMIN`]: `pbr.storage`, for the root program (and, from stage 6, the users service);
 //! - [`DEBUG`]: `pbr.storage.debug`, only in self-test runs;
+//! - [`BOOT`]: `pbr.storage.boot`, for the update service: the only way to write to the partition
+//!   the machine starts from (note 0042); and [`BOOT_STATE`], the `pbr.block` it hands out;
 //! - [`VOLUME_BASE`] + a volume's number: `pbr.block` for that volume, with sector numbers
 //!   counted from the volume's start, so nothing outside it can be named;
 //! - [`HOST_BASE`] + a volume's number: `pbr.fs.host`, for the filesystem server it started
@@ -57,6 +59,7 @@ use pbr_interfaces::pbr_fs_host::{self as host, FsFailure, HostError};
 use pbr_interfaces::pbr_storage::{
     self as storage, BootDisk, Filesystem, StorageError, VolumeInfo, VolumeState,
 };
+use pbr_interfaces::pbr_storage_boot::{self as boot, BootError};
 use pbr_interfaces::pbr_storage_debug::{self as debug, DebugError};
 use pbr_partition::rules::{self, Access, Answer, Bus, Facts};
 use pbr_supervise::{Decision, History};
@@ -79,6 +82,13 @@ const STOP_BIT: u64 = 1;
 pub const ADMIN: u64 = 1;
 /// The badge for `pbr.storage.debug` (self-test runs only).
 pub const DEBUG: u64 = 2;
+/// The badge for `pbr.storage.boot` (the update service).
+pub const BOOT: u64 = 3;
+/// The badge of the `pbr.block` for the boot state: the last [`STATE_SECTORS`] of the boot disk's
+/// BIOS boot partition.
+const BOOT_STATE: u64 = 4;
+/// As many sectors as the boot state's two copies take (`boot/common/src/choose.rs`).
+const STATE_SECTORS: u64 = 16;
 /// A volume's `pbr.block` capability carries this plus the volume's number.
 pub const VOLUME_BASE: u64 = 0x1000_0000;
 /// The `pbr.fs.host` capability of the server for a volume carries this plus its number.
@@ -127,6 +137,8 @@ struct Volume {
     in_memory: bool,
     /// On a GPT disk, its partition's unique GUID.
     unique: Option<[u8; 16]>,
+    /// On a GPT disk, its partition's type.
+    part_type: Option<[u8; 16]>,
     /// Its identity (note 0030, section 5): `gpt GUID`, `rockfs UUID`, `fat SERIAL DISKSERIAL`.
     identity: String,
     /// Its server is being stopped to be started again with other access (its disk became
@@ -158,6 +170,8 @@ struct Server {
     stop: Notification,
     /// The volume's root folder, once the server has said it is ready.
     root: Option<Endpoint>,
+    /// The same folder, for reading only.
+    reading: Option<Endpoint>,
     /// Its `pbr.fs.control`. This service doesn't call it (it must never wait for a server),
     /// but keeps it: it is the server's, and tests may ask for its records through it later.
     _control: Option<Endpoint>,
@@ -358,6 +372,7 @@ impl Storage {
                 self.add_volume(disk, v.partition, v.start, v.sectors, filesystem, v.label, access);
             if let Some(vol) = self.volume_mut(id) {
                 vol.unique = v.unique;
+                vol.part_type = v.part_type;
                 vol.identity = identity;
             }
         }
@@ -524,6 +539,7 @@ impl Storage {
             read_only: access != Access::Writable,
             in_memory,
             unique: None,
+            part_type: None,
             identity: String::new(),
             reopen: false,
             server: None,
@@ -613,6 +629,7 @@ impl Storage {
                     spawned,
                     stop,
                     root: None,
+                    reading: None,
                     _control: None,
                     unmounting: false,
                     gave_up: false,
@@ -845,6 +862,20 @@ impl Storage {
         self.volumes.iter().filter_map(|v| v.due).min().map(|ms| ms * 1_000_000)
     }
 
+    /// Whether `v` is the EFI system partition the machine starts from, which only the update
+    /// service writes to: it holds the loaders, which nothing checks on most machines.
+    fn is_system(&self, v: &Volume) -> bool {
+        v.part_type == Some(pbr_partition::ESP_GPT_TYPE) && self.boot.is_boot(v.disk)
+    }
+
+    /// The boot disk's BIOS boot partition, and where in it the boot state starts.
+    fn boot_state(&self) -> Option<(u32, u64)> {
+        let v = self.volumes.iter().find(|v| {
+            v.part_type == Some(pbr_partition::BIOS_BOOT_GPT_TYPE) && self.boot.is_boot(v.disk)
+        })?;
+        Some((v.id, v.sectors.checked_sub(STATE_SECTORS)?))
+    }
+
     /// A capability for volume `id`'s `pbr.block`. It can be sent (and moved, which is how it
     /// travels in a message), but not copied: it reaches only that one volume anyway.
     fn volume_cap(&self, id: u32) -> granite::Result<Endpoint> {
@@ -884,7 +915,14 @@ fn serve(s: &mut Storage, selftest: bool) {
                 } else if badge == DEBUG && selftest {
                     debug::dispatch(&mut Debug(s), msg, &buffer, reply)
                 } else if let Some(id) = in_range(badge, VOLUME_BASE) {
-                    block::dispatch(&mut Block { s, id }, msg, &buffer, reply)
+                    block::dispatch(&mut Block { s, id, only: None }, msg, &buffer, reply)
+                } else if badge == BOOT {
+                    boot::dispatch(&mut Boot(s), msg, &buffer, reply)
+                } else if badge == BOOT_STATE
+                    && let Some((id, first)) = s.boot_state()
+                {
+                    let only = Some((first, STATE_SECTORS));
+                    block::dispatch(&mut Block { s, id, only }, msg, &buffer, reply)
                 } else if let Some(id) = in_range(badge, HOST_BASE) {
                     host::dispatch(&mut Host { s, id }, msg, &buffer, reply)
                 } else {
@@ -946,6 +984,8 @@ fn answered(r: granite::Result<()>) {
 struct Block<'a> {
     s: &'a mut Storage,
     id: u32,
+    /// Only this part of it can be reached (its first sector, and how many), as if it were all.
+    only: Option<(u64, u64)>,
 }
 
 fn block_error(e: CacheError) -> BlockError {
@@ -973,6 +1013,16 @@ impl Block<'_> {
             return Err(BlockError::Gone);
         }
         Ok((v.disk, v.start, v.sectors, v.read_only, v.in_memory))
+    }
+
+    /// Where on the volume the `len` bytes at the caller's `sector` are: the same place, unless the
+    /// caller may reach only a part of the volume. Nothing outside that part can be named.
+    fn place(&self, sector: u64, len: usize) -> Result<u64, BlockError> {
+        let Some((first, count)) = self.only else { return Ok(sector) };
+        match sector.checked_add(len.div_ceil(SECTOR) as u64) {
+            Some(end) if end <= count => Ok(first + sector),
+            _ => Err(BlockError::OutOfRange),
+        }
     }
 
     /// The byte range of `len` bytes at the volume's `sector` in its disk in memory.
@@ -1006,7 +1056,7 @@ impl block::Server for Block<'_> {
         answered(match self.get() {
             Ok((_, _, sectors, read_only, _)) => reply.ok(&BlockInfo {
                 sector_size: SECTOR as u32,
-                sector_count: sectors,
+                sector_count: self.only.map_or(sectors, |(_, count)| count),
                 read_only,
             }),
             Err(e) => reply.err(e),
@@ -1017,6 +1067,7 @@ impl block::Server for Block<'_> {
         let r = (|| {
             let (disk, start, sectors, _, in_memory) = self.get()?;
             let len = (count as usize).checked_mul(SECTOR).ok_or(BlockError::BadArgument)?;
+            let sector = self.place(sector, len)?;
             if in_memory {
                 let range = self.ram_range(disk, start, sectors, sector, len)?;
                 return Ok(self.s.disks.ram[&disk][range].to_vec());
@@ -1043,6 +1094,7 @@ impl block::Server for Block<'_> {
             if read_only {
                 return Err(BlockError::ReadOnly);
             }
+            let sector = self.place(sector, data.len())?;
             if in_memory {
                 let range = self.ram_range(disk, start, sectors, sector, data.len())?;
                 if let Some(v) = self.s.disks.ram.get_mut(&disk) {
@@ -1118,6 +1170,7 @@ impl storage::Server for Admin<'_> {
                     size: v.sectors * SECTOR as u64,
                     in_memory: v.in_memory,
                     access: match v.access {
+                        Access::Writable if self.0.is_system(v) => storage::Access::System,
                         Access::Writable => storage::Access::Writable,
                         Access::OtherDisk => storage::Access::OtherDisk,
                         Access::WriteProtected => storage::Access::WriteProtected,
@@ -1132,18 +1185,18 @@ impl storage::Server for Admin<'_> {
         answered(reply.ok(&list))
     }
 
-    /// A copy of the volume's root folder capability. The copy has the rights the server gave
-    /// the original, which are every right a folder capability has.
+    /// A copy of the volume's root folder capability, with every right a folder capability has; or,
+    /// for the partition the machine starts from, one for reading only.
     fn open(&mut self, id: u32, reply: storage::open::Reply) {
         let s = &*self.0;
         let r = match s.volume(id) {
             None => Err(StorageError::NoSuchVolume),
             Some(_) if s.shut_down || s.shutting_down.is_some() => Err(StorageError::ShutDown),
             Some(v) => match (&v.server, v.state) {
-                (Some(Server { root: Some(root), .. }), VolumeState::Ready) => root
-                    .0
-                    .duplicate(rights::SEND | rights::TRANSFER | rights::DUPLICATE | rights::REVOKE)
-                    .map(Endpoint)
+                (
+                    Some(Server { root: Some(root), reading: Some(reading), .. }),
+                    VolumeState::Ready,
+                ) => copy(if s.is_system(v) { reading } else { root })
                     .map_err(|_| StorageError::NoMemory),
                 (_, VolumeState::Starting) => Err(StorageError::NotReady),
                 (_, VolumeState::Failed) => Err(StorageError::DiskError),
@@ -1315,6 +1368,7 @@ impl host::Server for Host<'_> {
     fn ready(
         &mut self,
         root: Endpoint,
+        reading: Endpoint,
         control: Endpoint,
         label: String,
         reply: host::ready::Reply,
@@ -1326,6 +1380,7 @@ impl host::Server for Host<'_> {
             return answered(reply.err(HostError::BadState));
         };
         server.root = Some(root);
+        server.reading = Some(reading);
         server._control = Some(control);
         v.state = VolumeState::Ready;
         // A volume just formatted held nothing before; now it holds RockFS.
@@ -1365,6 +1420,48 @@ impl host::Server for Host<'_> {
         }
         granite::warn!("storage: volume {} can't be served: {reason:?}.", v.id);
         answered(reply.ok())
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// `pbr.storage.boot`
+
+/// A copy of a folder's capability, to give away.
+fn copy(folder: &Endpoint) -> granite::Result<Endpoint> {
+    let all = rights::SEND | rights::TRANSFER | rights::DUPLICATE | rights::REVOKE;
+    folder.0.duplicate(all).map(Endpoint)
+}
+
+struct Boot<'a>(&'a mut Storage);
+
+impl Boot<'_> {
+    fn parts(&self) -> Result<(Endpoint, Endpoint), BootError> {
+        let s = &*self.0;
+        if s.shut_down || s.shutting_down.is_some() {
+            return Err(BootError::ShutDown);
+        }
+        if !matches!(s.boot.answer(), Answer::Found(_)) {
+            return Err(BootError::NoBootDisk);
+        }
+        let v = s.volumes.iter().find(|v| s.is_system(v)).ok_or(BootError::NoPartitions)?;
+        s.boot_state().ok_or(BootError::NoPartitions)?;
+        let root = match (&v.server, v.state) {
+            (Some(Server { root: Some(root), .. }), VolumeState::Ready) => root,
+            (_, VolumeState::Starting) => return Err(BootError::NotReady),
+            (_, VolumeState::Gone) => return Err(BootError::NoBootDisk),
+            _ => return Err(BootError::Damaged),
+        };
+        let state = s.endpoint.mint(BOOT_STATE, rights::SEND | rights::TRANSFER);
+        Ok((copy(root).map_err(|_| BootError::Damaged)?, state.map_err(|_| BootError::Damaged)?))
+    }
+}
+
+impl boot::Server for Boot<'_> {
+    fn open(&mut self, reply: boot::open::Reply) {
+        answered(match self.parts() {
+            Ok((system, state)) => reply.ok(system, state),
+            Err(e) => reply.err(e),
+        })
     }
 }
 

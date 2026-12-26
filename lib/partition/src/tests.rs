@@ -234,6 +234,8 @@ fn gpt_partitions_and_the_backup() {
     // byte).
     let first: Vec<_> = s.volumes.iter().map(|v| v.unique.map(|u| u[0])).collect();
     assert_eq!(first, [Some(1), Some(2)]);
+    let types: Vec<_> = s.volumes.iter().map(|v| v.part_type).collect();
+    assert_eq!(types, [Some(ROCKFS_GPT_TYPE), Some(ESP_GPT_TYPE)]);
 
     // The main header damaged: the backup is used, and said so.
     let mut broken = Mem { data: d.data.clone(), bad: Vec::new() };

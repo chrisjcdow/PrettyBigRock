@@ -337,13 +337,16 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
-- 26 December 2026 (M8 stage 9): **proposed, not accepted or built yet: how the update service reaches
-  the disk** (section 6), now that the systems are files on the EFI system partition.
+- 26 December 2026 (M8 stage 9): **how the update service reaches the disk** (section 6; accepted by
+  Chris on 26 December; the storage side is built, the service isn't yet), now that the systems are files on the EFI system partition.
   - **What is wrong today**: the storage service gives the users service every volume with every right,
     so an administrator's session, and an app given its whole file tree, can write to the EFI system
     partition: the slots, and the loaders, which nothing checks on a machine without Secure Boot.
   - **The boot disk's EFI system partition becomes read-only for everyone but the update service.**
-    `pbr.storage`'s `open` gives a root folder reduced to reading for that volume. Other FAT volumes,
+    `pbr.storage`'s `open` gives a root folder reduced to reading for that volume, and `list` says
+    its access is `System`. The storage service may never wait for a filesystem server, so it can't
+    ask for a reduced folder: every server hands over both when it is ready (`pbr.fs.host` version
+    2). Other FAT volumes,
     the stick's log partition among them, stay as they are.
   - **`pbr.storage.boot`**, a new interface under a badge of its own, which the root program's table
     gives to the update service alone. It answers with the partition's root folder with every right,
@@ -351,8 +354,8 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
   - **The FAT server stays the only program that writes that FAT.** The update service writes files
     through it (`pbr.file`), since two programs writing one FAT would ruin it. So "the only
     capability to the boot partition's sectors" becomes "the only capability that can write there".
-  - **`cmdline.txt`** can then no longer be changed from a session, only from another computer. If
-    that is missed, `pbr.update` can have an operation for it, for administrators.
+  - **`cmdline.txt`** can then no longer be changed from a session, only from another computer.
+    `pbr.update` gets an operation for it, for administrators, only once someone needs it (Chris).
 - 26 December 2026 (M8 stage 9): **both loaders use the boot state** (section 5), through one piece of
   code (`boot/common/src/choose.rs`) with the decisions from `lib/slots`.
   - Its two copies are in the *last* 8 KiB of the BIOS boot partition, each at the start of its own

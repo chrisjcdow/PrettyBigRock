@@ -33,6 +33,8 @@ const R: FileRights = FileRights::READ;
 #[derive(Default)]
 struct Host {
     root: Option<file::Client>,
+    /// The root for reading only.
+    reading: Option<file::Client>,
     control: Option<control::Client>,
 }
 
@@ -40,12 +42,14 @@ impl host::Server for Host {
     fn ready(
         &mut self,
         root: Endpoint,
+        reading: Endpoint,
         control: Endpoint,
         _label: String,
         reply: host::ready::Reply,
     ) {
         // A server is handed plain endpoints; a client wraps one to make typed calls on it.
         self.root = Some(file::Client::new(root));
+        self.reading = Some(file::Client::new(reading));
         self.control = Some(control::Client::new(control));
         let _ = reply.ok();
     }
@@ -119,6 +123,7 @@ pub fn run(archive: &Archive<'_>) -> Result<String, String> {
     root.set_deadline(time::FOREVER);
     ctl.set_timeout_ms(30_000);
     let r = (|| -> Result<String, String> {
+        reads_only(h.reading.as_ref().ok_or("memfs gave no root for reading only")?)?;
         let summary = client(&root, &ctl)?;
         sandboxed(archive, &root)?;
         Ok(summary)
@@ -126,6 +131,18 @@ pub fn run(archive: &Archive<'_>) -> Result<String, String> {
     let _ = server.process.stop(0);
     let _ = wait(&server, 10);
     r
+}
+
+/// The second root a server hands over (note 0042): the same folder, for reading only.
+fn reads_only(dir: &file::Client) -> Result<(), String> {
+    let rights = dir.info().map_err(fail("asking about the root for reading only"))?.rights;
+    if rights.0 != FileRights::READ.0 {
+        return Err(format!("the root for reading only has rights {rights:?}"));
+    }
+    match dir.create("no.txt", NodeKind::File, FileRights::READ) {
+        Err(CallError::Service(FileError::NoRight)) => Ok(()),
+        other => Err(format!("making a file through it gave {:?}", other.map(|_| ()))),
+    }
 }
 
 /// Opens `path` below `dir` with `rights`.

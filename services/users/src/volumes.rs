@@ -61,6 +61,8 @@ struct Root {
     /// Its name under `/Volumes`.
     name: String,
     client: file::Client,
+    /// What the root allows: reading only, for the partition the machine starts from.
+    rights: u32,
 }
 
 /// One `/Volumes` capability's state.
@@ -143,7 +145,11 @@ impl Volumes {
                 Ok(h) => {
                     let mut client = file::Client::new(Endpoint(h));
                     client.set_timeout_ms(CALL_MS);
-                    self.roots.push(Root { id: v.id, name: String::new(), client });
+                    let rights = match v.access {
+                        storage::Access::System => FileRights::READ.0,
+                        _ => ALL_RIGHTS,
+                    };
+                    self.roots.push(Root { id: v.id, name: String::new(), client, rights });
                     changed = true;
                 }
                 Err(e) => granite::warn!("users: volume {} can't be opened: {e}", v.id),
@@ -302,7 +308,9 @@ impl Volumes {
                 None => self.roots.iter().find(|r| r.id == id).map(|r| &r.client),
             }
             .ok_or(FileError::Gone)?;
-            let rights = FileRights(n.rights);
+            // (More rights than the root has can't be asked for.)
+            let allowed = self.roots.iter().find(|r| r.id == id).ok_or(FileError::Gone)?.rights;
+            let rights = FileRights(n.rights & allowed);
             let mut made = match n.records {
                 Some(records) => base.limit(rights, records),
                 None => base.reduce(rights),

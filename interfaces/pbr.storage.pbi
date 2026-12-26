@@ -41,6 +41,9 @@ flexible enum Access {
     OtherDisk @2,
     /// The disk itself refuses writes.
     WriteProtected @3,
+    /// It is the partition the machine starts from: only the update service writes to it (note
+    /// 0042), and `open` gives a folder for reading only.
+    System @4,
 }
 
 /// Whether the disk the machine started from has been found (note 0030, section 7; note 0031,
@@ -91,7 +94,8 @@ struct VolumeInfo {
 /// Every volume.
 @1 fn list() -> (volumes: list<VolumeInfo, 32>) error StorageError;
 
-/// A copy of the volume's root folder capability, with every right.
+/// A copy of the volume's root folder capability: with every right, or for reading only if its
+/// access is `System`.
 @2 fn open(id: u32) -> (root: handle<any>) error StorageError;
 
 /// Makes a volume in memory of `size` bytes (rounded down to 4 KiB), formatted as RockFS with

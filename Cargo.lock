@@ -696,6 +696,7 @@ dependencies = [
  "pbr-netdev",
  "pbr-partition",
  "pbr-platform",
+ "pbr-slots",
  "pbr-socket",
  "pbr-supervise",
  "pbr-test-protocol",

@@ -2327,3 +2327,9 @@ call the BIOS it could read the EFI system partition, so the second copy of the 
   was lost among a page of numbers printed by another failure. Fixed in `85466d6`. A failing `assert_ne!`
   on a large buffer prints all of it; compare first, then assert.
 - Next: `services/update`, which writes a slot, sets the try, and records a good start.
+
+26 December, stage 9: the partition the machine starts from is read-only (note 0042, Changes).
+- Until now an administrator's session, and any app given its whole tree, could write to the loaders.
+  Found while working out how the update service would reach the disk, not by a test; the self-test
+  now tries five ways to write there.
+- `pbr.storage.boot` is the only way in, for the update service, which comes next.
