@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every file is the same everywhere, to the byte. Git for Windows would otherwise end the lines of
+# texts its own way, and some of them go into programs as they are: the key lists, for one, which are
+# read strictly.
+* -text
