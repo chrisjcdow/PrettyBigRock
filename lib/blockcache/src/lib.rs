@@ -11,7 +11,9 @@
 //!
 //! The cache works in **pages** of 4 KiB: 8 sectors of 512 bytes, aligned to 4 KiB from the
 //! start of the disk. When a page is needed and the cache is full, the page used least
-//! recently is replaced; if it was changed ("dirty"), it's written to the disk first.
+//! recently is replaced; if it was changed ("dirty"), it's written to the disk first, along with
+//! its changed neighbours. One write of 64 KiB takes a disk little longer than one of 4 KiB, and
+//! USB sticks are at their slowest with small writes.
 //!
 //! **The ordering rules.** Write-back means writes can reach the disk in a different order from
 //! the one they were made in. Filesystems that care about order (RockFS's copy-on-write saving
@@ -94,6 +96,9 @@ struct Slot {
     dirty: bool,
     /// When it was first changed (for writing back pages that have been dirty a long time).
     dirty_since: u64,
+    /// Which change that was, counting from the start: many pages change in one tick of the clock,
+    /// and the oldest must still be the first of them.
+    change: u64,
     /// The volume that first changed it, which is charged for it (section 5, "Fairness").
     owner: u32,
     /// Its neighbours in the replacement list: `prev` is more recently used, `next` less.
@@ -130,16 +135,27 @@ pub struct Cache {
     volumes: BTreeMap<u32, Volume>,
     /// The most pages one volume may have dirty.
     dirty_limit: usize,
+    /// How many times a page has become dirty.
+    changes: u64,
     /// A scratch buffer for reading several pages at once.
     scratch: Vec<u8>,
+    /// Another, for writing several back at once, which can happen in the middle of a read.
+    gather: Vec<u8>,
 }
 
 impl Cache {
     /// A cache of `pages` pages (at least 32), using `pages * 4 KiB` of memory.
     pub fn new(pages: usize) -> Cache {
         let pages = pages.max(32);
-        let empty =
-            Slot { key: None, dirty: false, dirty_since: 0, owner: 0, prev: NIL, next: NIL };
+        let empty = Slot {
+            key: None,
+            dirty: false,
+            dirty_since: 0,
+            change: 0,
+            owner: 0,
+            prev: NIL,
+            next: NIL,
+        };
         Cache {
             data: vec![0; pages * PAGE],
             slots: vec![empty; pages],
@@ -152,7 +168,9 @@ impl Cache {
             disks: BTreeMap::new(),
             volumes: BTreeMap::new(),
             dirty_limit: pages / 4,
+            changes: 0,
             scratch: vec![0; MAX_IO],
+            gather: vec![0; MAX_IO],
         }
     }
 
@@ -283,24 +301,62 @@ impl Cache {
         &mut self.data[s * PAGE..(s + 1) * PAGE]
     }
 
-    /// Writes slot `s` back to its disk, if it's dirty. A failure is remembered against every
-    /// volume the page touches (the page is then treated as clean: its data is lost, and the
-    /// next flush of those volumes says so).
+    /// The slot holding page `page` of `disk`, if it's there and dirty.
+    fn dirty_slot(&self, disk: u32, page: u64) -> Option<usize> {
+        self.map.get(&(disk, page)).copied().filter(|&s| self.slots[s].dirty)
+    }
+
+    /// Writes slot `s` back to its disk, if it's dirty, in one write with the dirty pages next
+    /// to it (rule 2 lets them go at any time). They are gathered from the same 64 KiB of the
+    /// disk, counted from its start, so that one long file's writes fall into whole blocks of
+    /// that size however they were made.
     fn write_back(&mut self, io: &mut impl Backend, s: usize) {
-        let slot = self.slots[s];
-        let Some((disk, page)) = slot.key else { return };
-        if !slot.dirty {
-            return;
+        let Slot { key: Some((disk, page)), dirty: true, .. } = self.slots[s] else { return };
+        const GATHER: u64 = (MAX_IO / PAGE) as u64;
+        let block = page - page % GATHER;
+        let mut first = page;
+        while first > block && self.dirty_slot(disk, first - 1).is_some() {
+            first -= 1;
         }
-        let n = self.page_sectors(disk, page);
-        let result =
-            io.write(disk, page * PAGE_SECTORS, &self.data[s * PAGE..][..n as usize * SECTOR]);
+        let mut end = page + 1;
+        while end < block + GATHER && self.dirty_slot(disk, end).is_some() {
+            end += 1;
+        }
+        // Taken out of `self` while it is filled, so that the pages can be borrowed meanwhile.
+        let mut buf = core::mem::take(&mut self.gather);
+        let mut len = 0;
+        for p in first..end {
+            // (Only a disk's last page can be short, so the pages stay in step with the disk.)
+            let n = self.page_sectors(disk, p) as usize * SECTOR;
+            buf[len..len + n].copy_from_slice(&self.bytes(self.map[&(disk, p)])[..n]);
+            len += n;
+        }
+        let whole = io.write(disk, first * PAGE_SECTORS, &buf[..len]).is_ok();
+        let alone = end - first == 1;
+        for p in first..end {
+            // If the write failed, each page is tried by itself: one bad place on the disk must
+            // cost only the page it is in.
+            let at = ((p - first) as usize) * PAGE;
+            let n = self.page_sectors(disk, p) as usize * SECTOR;
+            let ok =
+                whole || (!alone && io.write(disk, p * PAGE_SECTORS, &buf[at..at + n]).is_ok());
+            self.written(disk, p, ok);
+        }
+        self.gather = buf;
+    }
+
+    /// Page `page` of `disk` has been written back, or couldn't be. A failure is remembered
+    /// against every volume the page touches (the page is then treated as clean: its data is
+    /// lost, and the next flush of those volumes says so).
+    fn written(&mut self, disk: u32, page: u64, ok: bool) {
+        let s = self.map[&(disk, page)];
         self.slots[s].dirty = false;
-        if let Some(v) = self.volumes.get_mut(&slot.owner) {
+        if let Some(v) = self.volumes.get_mut(&self.slots[s].owner) {
             v.dirty = v.dirty.saturating_sub(1);
         }
-        if result.is_err() {
-            let (first, end) = (page * PAGE_SECTORS, page * PAGE_SECTORS + n);
+        if !ok {
+            let first = page * PAGE_SECTORS;
+            let end = first + self.page_sectors(disk, page);
             for v in self.volumes.values_mut() {
                 if v.disk == disk && v.start < end && first < v.start + v.sectors {
                     v.failed = true;
@@ -464,6 +520,8 @@ impl Cache {
             if !self.slots[slot].dirty {
                 self.slots[slot].dirty = true;
                 self.slots[slot].dirty_since = now;
+                self.changes += 1;
+                self.slots[slot].change = self.changes;
                 self.slots[slot].owner = id;
                 if let Some(vol) = self.volumes.get_mut(&id) {
                     vol.dirty += 1;
@@ -487,7 +545,7 @@ impl Cache {
     fn oldest_dirty(&self, which: impl Fn(&Slot) -> bool) -> Option<usize> {
         (0..self.slots.len())
             .filter(|&s| self.slots[s].dirty && which(&self.slots[s]))
-            .min_by_key(|&s| self.slots[s].dirty_since)
+            .min_by_key(|&s| self.slots[s].change)
     }
 
     /// Rule 3: returns once every write to volume `id` made so far is on the disk. Fails if a

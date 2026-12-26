@@ -25,6 +25,8 @@ struct Sim {
     writes: usize,
     fail_writes: usize,
     fail_reads: usize,
+    /// A sector of disk 2 that can't be written.
+    bad: Option<u64>,
 }
 
 impl Sim {
@@ -70,6 +72,10 @@ impl Backend for Sim {
         self.writes += 1;
         if self.fail_writes > 0 {
             self.fail_writes -= 1;
+            return Err(IoError);
+        }
+        let end = sector + (data.len() / SECTOR) as u64;
+        if disk == 2 && self.bad.is_some_and(|b| (sector..end).contains(&b)) {
             return Err(IoError);
         }
         self.disks.get_mut(&disk).unwrap().pending.push((sector, data.to_vec()));
@@ -191,7 +197,7 @@ fn whole_page_writes_read_nothing() {
     c.write(&mut sim, 3, 1, &[9u8; SECTOR], 0).unwrap(); // part of a page: read it first
     assert_eq!(sim.reads, 1);
     c.flush(&mut sim, 3).unwrap();
-    assert_eq!(sim.writes, 4);
+    assert_eq!(sim.writes, 1); // four pages next to each other: one write
     assert!(sim.disks[&2].stable[8 * SECTOR..32 * SECTOR].iter().all(|&b| b == 7));
     assert!(sim.disks[&2].stable[SECTOR..2 * SECTOR].iter().all(|&b| b == 9));
 }
@@ -238,12 +244,13 @@ fn failures_are_reported() {
 #[test]
 fn a_full_volume_writes_back_its_own_pages() {
     let (mut c, mut sim) = setup(32);
-    // Volume 3 dirties more than its share (8 pages): its oldest go to the disk.
-    for i in 0..20u64 {
-        c.write(&mut sim, 3, i * 8, &[i as u8; PAGE], i).unwrap();
+    // Volume 3 dirties more than its share (8 pages): its oldest go to the disk. (Every other
+    // page, so that none has a neighbour to go with.)
+    for i in 0..18u64 {
+        c.write(&mut sim, 3, 2 * i * 8, &[i as u8; PAGE], i).unwrap();
     }
     assert_eq!(c.dirty_pages(3), 8);
-    assert_eq!(sim.writes, 12);
+    assert_eq!(sim.writes, 10);
     // Volume 1's pages aren't touched by it.
     c.write(&mut sim, 1, 7, &[5u8; PAGE], 100).unwrap();
     assert_eq!(c.dirty_pages(1), 1);
@@ -281,4 +288,44 @@ fn a_disk_taken_away_is_forgotten_without_writing() {
         c.read(&mut sim, 1, page * PAGE_SECTORS, &mut buf).unwrap();
     }
     c.flush_all(&mut sim).unwrap();
+}
+
+/// Writing a long file costs about one disk write for each 64 KiB, however full the cache is and
+/// whichever of its pages is the oldest. (It was one for each 4 KiB until 26 December 2026.)
+#[test]
+fn neighbours_are_written_back_together() {
+    for order in [1usize, 7] {
+        let mut c = Cache::new(256); // up to 64 pages of a volume dirty
+        let mut sim = Sim::default();
+        sim.add(1, 8192);
+        c.add_disk(1, 8192);
+        c.add_volume(1, 1, 0, 8192).unwrap();
+        // 4 MiB, 64 KiB at a time, whose pages are written in order or jumbled, all at one time.
+        for block in 0..64usize {
+            for i in 0..16 {
+                let page = block * 16 + i * order % 16;
+                let data = [(page % 251) as u8; PAGE];
+                c.write(&mut sim, 1, page as u64 * PAGE_SECTORS, &data, 0).unwrap();
+            }
+        }
+        c.flush(&mut sim, 1).unwrap();
+        assert!(sim.writes <= 80, "{} writes for 64 blocks", sim.writes);
+        for (page, bytes) in sim.disks[&1].stable.chunks(PAGE).enumerate() {
+            assert!(bytes.iter().all(|&b| b == (page % 251) as u8), "page {page}");
+        }
+    }
+}
+
+/// One bad place on a disk costs only its own page, not those written with it.
+#[test]
+fn a_bad_sector_costs_only_its_page() {
+    let (mut c, mut sim) = setup(64);
+    sim.bad = Some(5 * PAGE_SECTORS + 3);
+    c.write(&mut sim, 3, 0, &[6u8; MAX_REQUEST], 0).unwrap();
+    assert_eq!(c.flush(&mut sim, 3), Err(Error::Disk));
+    assert_eq!(c.dirty_pages(3), 0);
+    for (page, bytes) in sim.disks[&2].stable[..MAX_REQUEST].chunks(PAGE).enumerate() {
+        let expected = if page == 5 { 0 } else { 6 };
+        assert!(bytes.iter().all(|&b| b == expected), "page {page}");
+    }
 }

@@ -175,7 +175,8 @@ request in one call to the driver, up to 64 KiB.
 
 **Writes are cached** ("write-back"): a write changes the cached pages and marks them dirty, and
 returns. Dirty pages reach the disk when the volume is flushed, when they are replaced to make
-room, or after they have been dirty for 30 seconds.
+room, or after they have been dirty for 30 seconds. A page takes the dirty pages next to it along, in
+one write of up to 64 KiB (Changes, 26 December 2026).
 
 **The ordering rules.** For each volume, the cache behaves exactly like a disk with a write
 cache of its own, which is what filesystems are already written for:
@@ -194,7 +195,7 @@ writes that volume's oldest dirty pages. So a volume being filled can't hold all
 hostage, and the others keep their cached pages.
 
 **Errors.** A failed read fails the request (`DeviceError`). A page that fails to be written
-stays dirty, and the volume's next `flush` fails with `DeviceError`, so the filesystem always
+is given up, and the volume's next `flush` fails with `DeviceError`, so the filesystem always
 finds out, even when the failure happened in the background (as Linux does).
 
 ### 6. When a disk driver restarts
@@ -241,6 +242,17 @@ later change inside the service.
 - Telling SSDs which blocks are free (TRIM).
 
 ## Changes
+- 26 December 2026: **pages are written back together with their dirty neighbours** (section 5).
+  Until now each 4 KiB page was a write of its own, though reads had always gone 64 KiB at a time.
+  Installing an update to a USB stick took 28,148 writes for 110 MiB, 321 of its 418 seconds, and
+  on GitHub's machines it didn't finish in 15 minutes.
+  - The pages are gathered from the same 64 KiB block of the disk, so a long file's writes become
+    whole blocks. Rule 2 allows it: a write may reach the disk at any time before the next flush.
+  - If such a write fails, its pages are tried one by one, so that a bad sector costs one page.
+  - The oldest dirty page is now found by counting changes, not by the clock alone, which many pages
+    share a tick of.
+  - Section 5 said that a page that fails to be written stays dirty. It never has: it is given up,
+    and the next flush of the volume fails.
 - 2 November 2026: first draft, for discussion with Chris; accepted by Chris the same day.
 - 2 November 2026, built (M5 stage 2):
   - volumes' disks are the device manager's ids (1000 and up in memory); `StorageError` gained
