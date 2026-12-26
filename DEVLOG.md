@@ -2392,3 +2392,10 @@ keys. Everything else now says that it is a development build.
 26 December, stage 9: **the image writer** (note 0042, Changes; `tools/writer`), on Linux and
 Windows. Its tests pull the
 drive out after every single write, and it has written only to files and memory so far: no real stick.
+
+26 December: **ARM64 starts that stopped in QEMU's firmware** (note 0043, Changes). About one short start in
+150 said nothing after the firmware's first line. It was the firmware's random number driver: a second
+request from a timer moves the count of answers past the number the first one waits for. The boot tests
+now keep the firmware off the network card, which is what asked from the timer.
+- What settled it was QEMU's own account of the device's queue (28 requests, 28 answers) beside the
+  register that held what the firmware waited for (27). The runner now saves both for any stuck machine.

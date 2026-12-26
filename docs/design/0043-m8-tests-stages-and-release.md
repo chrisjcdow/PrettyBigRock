@@ -220,6 +220,12 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   to check their network, later.
 
 ## Changes
+- 26 December 2026: **the test machines' UEFI firmware doesn't use the network card** (`-fw_cfg
+  opt/org.tianocore/VirtioNetSupport=no`; section 3). Its network drivers ask its virtio random number
+  driver for bytes from a timer, and that driver waits for ever if a second request comes while a first
+  is waiting: about one ARM64 start in 150 stopped there, before our loader. Our own driver has the card
+  as before. What is no longer tested is taking over a card that the firmware has used.
+
 - 26 December 2026: Secure Boot is tested by three short boots in the x86-64 UEFI configuration instead of
   a fifth configuration (section 3; note 0042, Changes).
 

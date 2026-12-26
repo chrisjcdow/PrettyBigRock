@@ -733,6 +733,15 @@ pub(crate) fn command_on(
             cmd.args(["-device", "virtio-net-pci,netdev=net0,disable-legacy=on"]);
         }
     }
+    // The firmware is told to leave the network card to us. Its own network drivers ask its random
+    // number driver for bytes from a timer, and when one does so while another request is waiting,
+    // the first waits for ever: it waits for the count of answers to be exactly its own, and the count
+    // has gone past it. About one start in 150 stopped there, before our loader (note 0043, Changes).
+    if !cfg.bios {
+        for what in ["VirtioNetSupport", "IPv4Support", "IPv6Support"] {
+            cmd.arg("-fw_cfg").arg(format!("name=opt/org.tianocore/{what},string=no"));
+        }
+    }
     let disk = if fresh { test_disk(work)? } else { work.join("test-disk.img") };
     cmd.arg("-drive")
         .arg(format!("if=none,id=testdisk,format=raw,file={},snapshot=on", disk.display()));
