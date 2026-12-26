@@ -321,6 +321,23 @@ fn subjects(rng: &mut Rng) -> Vec<Subject> {
         let mut data = [0x5a; 256];
         black_box(poly1305::seal(&first(s), &[1; 12], b"header", &mut data));
     }));
+    // The same with an ordinary fixed key, and with a secret it never uses: see Poly1305, below.
+    all.push(subject(
+        "ChaCha20-Poly1305, one ordinary key",
+        |rng, random| {
+            if random { rng.bytes(32) } else { (1..=32u8).map(|i| i.wrapping_mul(0x9d)).collect() }
+        },
+        |s| {
+            let mut data = [0x5a; 256];
+            black_box(poly1305::seal(&first(s), &[1; 12], b"header", &mut data));
+        },
+    ));
+    all.push(subject("ChaCha20-Poly1305, a secret it doesn't use", zeros_or_random::<32>, |s| {
+        black_box(s);
+        let mut data = [0x5a; 256];
+        let key = black_box(&[0x9d; 32]);
+        black_box(poly1305::seal(key, &[1; 12], b"header", &mut data));
+    }));
     all.push(subject("ChaCha20, the key", zeros_or_random::<32>, |s| {
         let mut data = [0x5a; 256];
         chacha20::xor(&first(s), 1, &[1; 12], &mut data);
@@ -488,9 +505,16 @@ fn times_do_not_depend_on_secrets() {
         let leaking = leaks(&rounds);
         // The largest of each round.
         let largest = |t: &[f64; KEPT.len()]| t.iter().fold(0f64, |a, b| a.max(b.abs()));
+        // And the rounds together, with their sign, at the cut where that is largest: a difference
+        // too small to pass in every round adds up here if it is always the same way, and chance
+        // cancels out. (Each round's `t` varies by 1 by chance, so their sum does by the square
+        // root of how many there are.)
+        let together = (0..KEPT.len())
+            .map(|i| rounds.iter().map(|t| t[i]).sum::<f64>() / (ROUNDS as f64).sqrt())
+            .fold(0f64, |a, b| if b.abs() > a.abs() { b } else { a });
         let worst: Vec<String> = rounds.iter().map(|t| format!("{:.1}", largest(t))).collect();
         println!(
-            "{:<43} {:>9} times, largest t {:>14}: {}",
+            "{:<43} {:>9} times, largest t {:>14}, together {together:+.1}: {}",
             s.name,
             count,
             worst.join(" "),

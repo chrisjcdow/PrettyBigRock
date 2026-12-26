@@ -326,6 +326,13 @@ server, written separately in Python, in the boot tests; and the fuzzers.
   the measuring, there is now a subject that is handed the secret and never uses it, a way to wait
   until the secret's copy has reached the cache (`PBR_TIMING_SETTLE`), and a way to repeat a run many
   times over in fresh processes (the workflow's inputs).
+  - **First answer** (24 fresh processes on each kind of processor, 145 million measurements each):
+    Poly1305 showed nothing at all, on either; the ARM64 signal didn't come back. But
+    **ChaCha20-Poly1305 on x86-64** gave scores of 3 to 8 in most runs, and wherever the details were
+    printed the all-zero key was the faster, by 0.01 to 0.06 of a tick. Never over the line in all three
+    rounds of a run, so never called a leak: the rule misses a small difference that is always there.
+    The test now also adds its rounds together, with their sign, and has the two controls for that
+    function too.
 - 25 December 2026 (stage 8b): **the review that tries to break it, round 1**: seven sessions, a
   part each. What it found, and what changed (the kernel's generator is in note 0036):
   - **Secrets left in memory.** Hash states, HMACs and GCM's hash key wipe themselves when
