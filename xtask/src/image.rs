@@ -657,13 +657,13 @@ mod tests {
         disk[1024 + i * 128 + 16..][..16].try_into().unwrap()
     }
 
-    /// The stick image (note 0031, section 1): 514 MiB, four partitions where the note says,
+    /// The stick image (note 0031, section 1): 710 MiB, four partitions where the note says,
     /// the protective MBR not marked active, found by `lib/partition` as the storage service
     /// will find it, with the system volume a clean RockFS volume labelled `Files`.
     #[test]
     fn the_stick_image() {
         let disk = stick("2.0.0-alpha.2");
-        assert_eq!(disk.len(), 514 << 20);
+        assert_eq!(disk.len(), 710 << 20);
         assert_eq!(disk[446], 0x00, "the protective MBR's entry must not be active");
         assert_eq!(disk[450], 0xEE);
         let scan = pbr_partition::scan(&mut Bytes(&disk)).unwrap();
@@ -678,10 +678,10 @@ mod tests {
         assert_eq!(
             found,
             [
-                (1, 2048, 64 * 2048, Unknown, ""),
-                (2, 65 * 2048, 128 * 2048, Fat32, "PBR BOOT"),
-                (3, 193 * 2048, 256 * 2048, RockFs, "Files"),
-                (4, 449 * 2048, 64 * 2048, Fat32, "PBR LOGS"),
+                (1, 2048, 4 * 2048, Unknown, ""),
+                (2, 5 * 2048, 384 * 2048, Fat32, "PBR BOOT"),
+                (3, 389 * 2048, 256 * 2048, RockFs, "Files"),
+                (4, 645 * 2048, 64 * 2048, Fat32, "PBR LOGS"),
             ]
         );
         // Both copies of the GPT agree: the backup's entries are the main copy's.
@@ -690,7 +690,7 @@ mod tests {
         let main = &disk[1024..1024 + 128 * 128];
         let backup = &disk[(last - 32) * SECTOR..][..128 * 128];
         assert_eq!(main, backup);
-        let rockfs = &disk[193 * 2048 * SECTOR..][..256 * 2048 * SECTOR];
+        let rockfs = &disk[389 * 2048 * SECTOR..][..256 * 2048 * SECTOR];
         let mut fs = pbr_rockfs::RockFs::mount(MemVolume(rockfs.to_vec()), || 0, true).unwrap();
         assert!(fs.mount_report().is_empty(), "{:?}", fs.mount_report());
         assert_eq!(fs.info().label, "Files");
