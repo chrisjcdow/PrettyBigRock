@@ -337,6 +337,28 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **replacing the loaders** (section 5; designed, not built yet). Both slots
+  share the loaders, so this is the one part of an update with nothing to fall back on.
+  - **An update carries its loaders** in its signed manifest: `loader/BOOTX64.EFI`,
+    `loader/BOOTAA64.EFI` and `loader/bios.bin`. They are written to the slot like every other file.
+  - **They are put in place only after the good start** of the system that brought them, by the update
+    service, and only if they differ from what is there. So the old loader starts the new system for
+    its try, an update that fails never touches a loader, and a loader must be able to start the
+    systems on either side of it. Each start checks again, so a replacement the power cut short is
+    done at the next good start.
+  - **UEFI**: `BOOTX64.NEW` and a rename (section 5) would leave, after a power cut at the wrong moment,
+    two names for the same clusters, and tidying up would destroy the loader in use. Instead the file is
+    replaced as a draft (note 0035): the new contents in clusters of their own, then one sector
+    written. There is always one whole loader under the one name.
+  - **BIOS**: the first stage, in the disk's first sector, says where the second is and how long, in six
+    bytes. The second stage gets two places in the BIOS boot partition; the new one goes to the place not
+    in use, is read back and compared, and then the six bytes are changed, in one sector write. The
+    first stage itself is never replaced. `pbr.storage.boot` gives the update service those two places
+    and an operation for the six bytes, which can only name one of them; it never gets the first
+    sector, which holds the partition table too.
+  - **What this doesn't guard against**: a loader that is whole, signed and wrong. That machine doesn't
+    start until its stick is written again. So loaders change as seldom as possible, are tested in every
+    configuration first, and the release notes say when one does.
 - 26 December 2026 (M8 stage 9): **the update service** (section 6), and what a good start is.
   - **`services/update`** finds the disk through `pbr.storage.boot`, looked up afresh for each call, so it
     holds nothing between them. It answers two badges: the users service's (`install`, `status`) and
