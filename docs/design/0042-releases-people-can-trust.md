@@ -348,10 +348,18 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
     another, the same name is another stick.
   - **Writing can be stopped**, which leaves the drive empty, as a fault does.
   - CI drives the window on Windows with a disk made for it, and keeps pictures of it to look at.
-  - The writer is built there with Microsoft's linker (`x86_64-pc-windows-msvc`), which GitHub's
-    machines have, and not MinGW's: it can put in the program the text that gives the window today's
-    look. How the program gets into a release is still to be settled, since the machine that signs
-    can't build it.
+- 27 December 2026 (M8 stage 9): **both writers are built on Linux, and are parts of a release**
+  (`cargo xtask writer`, `xtask/src/writers.rs`), which changes section 8: it had the one for Windows built
+  on GitHub's Windows machine, where the machine that signs couldn't have built it again to compare.
+  - **Nothing comes from the machine**: the linker is the toolchain's own `rust-lld`; the Windows pieces
+    are Rust's `rust-mingw` package, fetched from rust-lang.org and checked against a hash in the
+    source; and the Linux writer is for `x86_64-unknown-linux-musl`, whose C library comes with Rust and
+    goes into the program, so it runs on any Linux.
+  - Both come out the same from different folders. The `reproduce` job compares them, and another starts
+    the Windows one on a Windows machine that has nothing of ours.
+  - Like the loaders, they are refused as parts unless they trust the release keys and only those.
+  - The disk images it writes are tested as a whole too: a boot test starts from a disk that the
+    writer's own code wrote, larger than the image and with new IDs.
 - 26 December 2026 (M8 stage 9): **the image writer** (section 8; `tools/writer`), on the command line.
   - **The old partition tables are cleared first**, at both ends of the *drive*. The image may be shorter,
     and a GPT's copy left at the drive's end would bring the old partitions back to life on a stick

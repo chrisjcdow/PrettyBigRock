@@ -29,7 +29,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// threads may hold it.
 type Handle = isize;
 
-#[link(name = "user32", kind = "raw-dylib")]
+#[link(name = "user32")]
 unsafe extern "system" {
     fn DialogBoxIndirectParamW(
         program: *mut c_void,
@@ -48,22 +48,22 @@ unsafe extern "system" {
     fn SetWindowLongPtrW(window: Handle, what: i32, value: isize) -> isize;
     fn GetWindowLongPtrW(window: Handle, what: i32) -> isize;
 }
-#[link(name = "kernel32", kind = "raw-dylib")]
+#[link(name = "kernel32")]
 unsafe extern "system" {
     fn FreeConsole() -> i32;
     fn GetConsoleProcessList(list: *mut u32, len: u32) -> u32;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn SetThreadExecutionState(state: u32) -> u32;
 }
-#[link(name = "comctl32", kind = "raw-dylib")]
+#[link(name = "comctl32")]
 unsafe extern "system" {
     fn InitCommonControlsEx(which: *const [u32; 2]) -> i32;
 }
-#[link(name = "comdlg32", kind = "raw-dylib")]
+#[link(name = "comdlg32")]
 unsafe extern "system" {
     fn GetOpenFileNameW(question: *mut OpenFileName) -> i32;
 }
-#[link(name = "shell32", kind = "raw-dylib")]
+#[link(name = "shell32")]
 unsafe extern "system" {
     fn IsUserAnAdmin() -> i32;
     fn ShellExecuteW(
@@ -75,6 +75,30 @@ unsafe extern "system" {
         show: i32,
     ) -> isize;
 }
+
+/// What Windows should know about the window: how to draw it, above all.
+// The linker joins the parts of a section in the order of what is after the `$`.
+#[used]
+#[unsafe(link_section = ".rsrc$02")]
+static MANIFEST: [u8; include_bytes!("../writer.manifest").len()] =
+    *include_bytes!("../writer.manifest");
+
+// Windows looks for it in the program's **resources**, a section of the file called `.rsrc` laid out
+// as folders in folders: the kind of thing (24, a manifest), its number (1, the program's own), and
+// its language (0, none), and then where it is and how long. A tool of Microsoft's usually makes
+// this, but it is only these few numbers. `.rva` is a place counted from the program's start.
+std::arch::global_asm!(
+    ".pushsection .rsrc$01, \"dr\"",
+    ".balign 4",
+    ".long 0, 0, 0, 0x10000, 24, 0x80000018",
+    ".long 0, 0, 0, 0x10000, 1, 0x80000030",
+    ".long 0, 0, 0, 0x10000, 0, 0x48",
+    ".rva {manifest}",
+    ".long {len}, 0, 0",
+    ".popsection",
+    manifest = sym MANIFEST,
+    len = const MANIFEST.len(),
+);
 
 /// `OPENFILENAMEW`: what the window for choosing a file is asked. `repr(C)` lays it out in memory as
 /// a C compiler would, which is how Windows reads it.
@@ -236,7 +260,9 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// A box with a text and a button or two, until it is answered.
 fn say(owner: Handle, text: &str, kind: u32) -> i32 {
-    let (text, title) = (wide(text), wide(TITLE));
+    // With no window yet, the box is all there is to see of this program: say that it isn't it.
+    let title = if owner == 0 { format!("{TITLE}: a problem") } else { TITLE.into() };
+    let (text, title) = (wide(text), wide(&title));
     // SAFETY: the texts end in 0 and outlive the call.
     unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), kind) }
 }
@@ -728,7 +754,7 @@ mod tests {
     use crate::tests::signed_image;
     use std::time::{Duration, Instant};
 
-    #[link(name = "user32", kind = "raw-dylib")]
+    #[link(name = "user32")]
     unsafe extern "system" {
         fn FindWindowW(class: *const u16, title: *const u16) -> Handle;
         fn GetWindow(window: Handle, which: u32) -> Handle;

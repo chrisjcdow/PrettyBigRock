@@ -83,29 +83,34 @@ pub fn fetch(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
-    println!("firmware: fetching {url}");
+/// Fetches `url`. What comes is anybody's until its hash has been checked.
+pub fn download(url: &str) -> Result<Vec<u8>, String> {
+    println!("fetching {url}");
     let o = Command::new("curl")
         .args(["--proto", "=https", "--tlsv1.2", "-sSfL", url])
         .output()
         .map_err(|e| format!("can't run curl: {e}"))?;
     if !o.status.success() {
-        return Err(format!("firmware: fetching {url} failed"));
+        return Err(format!("fetching {url} failed"));
     }
     Ok(o.stdout)
 }
 
 /// Refuses `bytes` unless they are exactly the version of `f` that is pinned.
 fn check(f: &File, bytes: &[u8], from: &str) -> Result<(), String> {
-    let got: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-    if got != f.sha256 {
-        return Err(format!(
+    has_sha256(bytes, f.sha256).map_err(|got| {
+        format!(
             "firmware: {} from {from} has SHA-256 {got}, not the {} tested on real hardware; \
              a new version is a change to xtask/src/firmware.rs",
             f.name, f.sha256
-        ));
-    }
-    Ok(())
+        )
+    })
+}
+
+/// Whether `bytes` have this SHA-256; if not, the one they have.
+pub fn has_sha256(bytes: &[u8], sha256: &str) -> Result<(), String> {
+    let got: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if got == sha256 { Ok(()) } else { Err(got) }
 }
 
 /// The files for the start-up archive, each under `firmware/` (the file and its licence beside

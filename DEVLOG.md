@@ -2404,4 +2404,9 @@ now keep the firmware off the network card, which is what asked from the timer.
 Linux, where it can be checked but neither linked nor run: CI presses its buttons and takes pictures of it.
 - The firmware fix held: 40 rounds of the ARM64 loader starts without a stop, where one in about 150
   starts had stopped before.
+- **The pictures found what the tests hadn't**: started by itself, it couldn't read its own key list. Git
+  for Windows had changed how the file's lines end (`.gitattributes` forbids it now), the tests use keys of
+  their own, and the check that a window had come up was content with the box that said so. Look at
+  what a program shows, not only at what a check says of it.
+- Both writers are now built on Linux with nothing but Rust's own downloads, and are in the release.
 - The writer's CI jobs really wrote to their disks, on both systems (seen in their logs).

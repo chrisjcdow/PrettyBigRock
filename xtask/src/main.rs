@@ -18,6 +18,7 @@
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
 //! cargo xtask roots                           Mozilla's root store into lib/x509 (note 0039)
+//! cargo xtask writer                          the image writer for Windows and Linux (note 0042)
 //! cargo xtask microcode                       fetch Intel's microcode updates (note 0027)
 //! cargo xtask firmware                        fetch the RTL8168E's PHY patch (note 0037)
 //! cargo xtask acpidump                        save QEMU's ACPI tables for the AML tests (note 0028)
@@ -55,6 +56,7 @@ mod testdisks;
 mod tzdata;
 mod verified;
 mod vnc;
+mod writers;
 
 /// A processor family PrettyBigRock is built for.
 struct Arch {
@@ -392,6 +394,7 @@ fn run(args: &[String]) -> Result {
         "timing" => timing(&root),
         "tzdata" => tzdata::run(&root),
         "roots" => roots::run(&root),
+        "writer" => writers::run(&root, &Toolchain::find(&root)?),
         "acpidump" => {
             let imgs = build_all(&root, &Toolchain::find(&root)?, false, "acpidump")?;
             acpidump::run(&root, &imgs.stick, &work_dir(&root)?)
@@ -481,6 +484,8 @@ PrettyBigRock build tool
                                          lib/tz/src/zones.bin (note 0041), saying what changed
   cargo xtask roots                      check data/roots's SHA-256 and turn Mozilla's roots for
                                          websites into lib/x509/src/roots.bin (note 0039)
+  cargo xtask writer                     build the image writer as people download it, for Windows
+                                         and Linux, in build/writer/
   cargo xtask compare A B                say where two builds' files, or two folders of them,
                                          first differ (note 0042: builds must be repeatable)
   cargo xtask keys new FILE LIST         make the keys that sign releases (note 0042, section 3):
@@ -868,6 +873,8 @@ struct Parts {
     bios: Vec<u8>,
     ucode: Option<microcode::Microcode>,
     fw: firmware::Firmware,
+    /// The image writer for each system, by name: only in a release.
+    writers: Vec<(String, Vec<u8>)>,
 }
 
 impl Parts {
@@ -888,7 +895,8 @@ impl Parts {
             println!("microcode: {} of Intel's files on every image", m.files.len());
         }
         let (mbr, bios) = bios_loader(root, tc, release)?;
-        Ok(Parts { kernels, archives, loaders, mbr, bios, ucode, fw })
+        let writers = if tc.for_release { writers::build(root, tc)? } else { Vec::new() };
+        Ok(Parts { kernels, archives, loaders, mbr, bios, ucode, fw, writers })
     }
 
     /// The files of a slot (note 0042, section 5): the system, and the loaders, to be put in place

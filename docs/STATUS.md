@@ -64,7 +64,8 @@ keys (`cargo xtask keys replace`). The UEFI loaders are signed for Secure Boot, 
 a public test key (`xtask/src/authenticode.rs`, `secureboot.rs`). `cargo xtask build --for-release` and
 `cargo xtask release` make a release (`xtask/src/release.rs`), once Chris has made the release keys; until
 then everything built says that it is a development build. The image writer (`tools/writer`) is for
-Linux and Windows, with a window there, and hasn't met a real stick yet. A
+Linux and Windows, with a window there; `cargo xtask writer` builds both, and a release has them. It hasn't
+met a real stick yet. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

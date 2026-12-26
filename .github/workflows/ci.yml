@@ -59,7 +59,7 @@ jobs:
           chmod -R a+rX /tmp/a
           cd /tmp && sudo -u someone-else git clone --quiet file:///tmp/a /tmp/b/deeper/rock
       - name: Build it here and now
-        run: cd /tmp/a && cargo xtask build --release
+        run: cd /tmp/a && cargo xtask build --release && cargo xtask writer
       - name: Build it as someone else, elsewhere, tomorrow, with other settings
         run: |
           # (The machine's own clock: it is ours alone, and is put right afterwards whatever happens.
@@ -70,7 +70,7 @@ jobs:
           sudo -u someone-else env -i HOME=/home/someone-else \
             PATH=/home/someone-else/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
             TZ=Pacific/Auckland LANG=C LC_ALL=C \
-            bash -c 'umask 077 && cd /tmp/b/deeper/rock && cargo xtask build --release'
+            bash -c 'umask 077 && cd /tmp/b/deeper/rock && cargo xtask build --release && cargo xtask writer'
           sudo chmod -R a+rX /tmp/b
       - name: Compare every file
         run: cargo xtask compare /tmp/a/build /tmp/b/deeper/rock/build
@@ -165,28 +165,58 @@ jobs:
           mkdir $env:PBR_WRITER_PICTURES | Out-Null
           # (One at a time: there is one disk.)
           cargo test -p pbr-writer -- --ignored --test-threads=1
-      - name: Start it as the desktop does (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # With a console of its own it must show its window, and from this one it must not.
-          $writer = Start-Process target\debug\writer.exe -PassThru
-          Start-Sleep 10
-          $writer.Refresh()
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $picture = New-Object Drawing.Bitmap $screen.Width, $screen.Height
-          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-          $picture.Save("$env:RUNNER_TEMP\pictures\started.png")
-          $title = $writer.MainWindowTitle
-          if (-not $writer.HasExited) { $writer.Kill() }
-          if ($title -ne "PrettyBigRock image writer") { throw "its window is '$title'" }
+      # As people download them (xtask/src/writers.rs), for the job below, or anyone to try.
+      - name: Build it for each system (Linux)
+        if: runner.os == 'Linux'
+        run: cargo xtask writer && build/writer/writer-linux
+      - name: Keep those
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: writer
+          path: build/writer
+          retention-days: 7
       - name: Keep the pictures of the window
         if: runner.os == 'Windows' && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: writer-pictures
           path: ${{ runner.temp }}/pictures
+          retention-days: 7
+
+  writer-starts:
+    # The writer for Windows was built on Linux: does it start on Windows, with nothing of ours there?
+    name: The downloaded image writer starts on Windows
+    needs: writer
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: writer
+      - name: In a Terminal, and from the desktop
+        shell: pwsh
+        run: |
+          .\writer.exe
+          if ($LASTEXITCODE -ne 0) { throw "it ended with $LASTEXITCODE" }
+          # With a console of its own it must show its window instead.
+          $writer = Start-Process .\writer.exe -PassThru
+          Start-Sleep 10
+          $writer.Refresh()
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\started.png")
+          $title = $writer.MainWindowTitle
+          if (-not $writer.HasExited) { $writer.Kill() }
+          if ($title -ne "PrettyBigRock image writer") { throw "its window is '$title'" }
+      - name: Keep a picture of it
+        if: "!cancelled()"
+        uses: actions/upload-artifact@v4
+        with:
+          name: writer-started
+          path: started.png
           retention-days: 7
 
   classic:

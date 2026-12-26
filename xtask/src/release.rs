@@ -120,7 +120,7 @@ pub fn run(root: &Path, tc: &mut Toolchain, args: &[String]) -> Result {
 
 /// The files of a release: the disk images, the update file, the certificate for Secure Boot, the
 /// loaders' signatures (so that anyone can put them on loaders of their own building and get the
-/// released ones), and the signed list of all those.
+/// released ones), the image writer for each system, and the signed list of all those.
 fn make(
     root: &Path,
     parts: &Parts,
@@ -176,6 +176,9 @@ fn make(
         out.push((format!("prettybigrock-{version}{kind}.img"), img));
     }
     out.push((CERTIFICATE.into(), certificate));
+    for (name, program) in &parts.writers {
+        out.push((format!("prettybigrock-{version}-{name}"), program.clone()));
+    }
 
     let all: slot::Files = out.iter().map(|(n, d)| (n.clone(), &d[..])).collect();
     let (_, manifest, signatures) = slot::signed_by(root, version, &all, list, sign)?;
@@ -197,11 +200,12 @@ fn files(parts: &Parts) -> Vec<(String, &[u8])> {
         out.extend(crate::microcode::esp_files(m));
     }
     out.extend(parts.fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
+    out.extend(parts.writers.iter().map(|(n, d)| (format!("writer/{n}"), &d[..])));
     out
 }
 
-/// Checks that each program that decides what may run (the loaders, and the update service in the
-/// start-up archives) has the release's key list in it, and that no part has any of the test keys:
+/// Checks that each program that decides what may run (the loaders, the update service in the
+/// start-up archives, and the image writer) has the release's key list in it, and that no part has any of the test keys:
 /// one built with the wrong flags would accept what anybody signed.
 fn trusts_only(parts: &Parts, list: &[u8], test: &[u8]) -> Result {
     let has = |data: &[u8], text: &[u8]| data.windows(text.len()).any(|w| w == text);
@@ -209,6 +213,7 @@ fn trusts_only(parts: &Parts, list: &[u8], test: &[u8]) -> Result {
         name == "bios.bin"
             || !name.ends_with(".elf") && name.contains(".arc")
             || name.ends_with(".EFI")
+            || name.starts_with("writer/")
     };
     for (name, data) in files(parts) {
         if decides(&name) && !has(data, list) {
@@ -278,6 +283,7 @@ mod tests {
             bios: trusted.to_vec(),
             ucode: None,
             fw: Firmware { archive: Vec::new(), esp: Vec::new() },
+            writers: vec![("writer.exe".into(), [b"MZ ", trusted].concat())],
         }
     }
 
@@ -300,6 +306,9 @@ mod tests {
             p.archives[i].plain = no_keys.archives[i].plain.clone();
             assert!(trusts_only(&p, ours, TEST_LIST).unwrap_err().contains("startup.arc"));
         }
+        let mut p = parts(ours);
+        p.writers = parts(b"").writers;
+        assert!(trusts_only(&p, ours, TEST_LIST).unwrap_err().starts_with("writer/writer.exe"));
         // One test key is enough, in any part, beside the right ones.
         for key in std::str::from_utf8(TEST_LIST).unwrap().lines().skip(2) {
             let mut p = parts(ours);
