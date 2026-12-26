@@ -94,6 +94,7 @@ members = [
     "lib/tz",
     "lib/virtio",
     "lib/ahci",
+    "lib/update",
     "lib/usb",
     "lib/hid",
     "lib/window",

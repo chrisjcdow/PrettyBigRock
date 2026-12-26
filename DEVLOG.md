@@ -2333,3 +2333,8 @@ call the BIOS it could read the EFI system partition, so the second copy of the 
   Found while working out how the update service would reach the disk, not by a test; the self-test
   now tries five ways to write there.
 - `pbr.storage.boot` is the only way in, for the update service, which comes next.
+
+26 December, stage 9: `lib/update` (note 0042, Changes), with the power cut at every write in the tests.
+- Next, `services/update` around it: the kernel's machine description has to say which slot runs, the
+  root program has to judge a good start (the login screen drawn, and a minute without a service
+  restarting), and `pbr.users` hands `pbr.update` to administrators for the shell's `update FILE`.

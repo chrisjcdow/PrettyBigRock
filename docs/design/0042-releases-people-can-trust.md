@@ -337,6 +337,17 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **`lib/update` installs an update** (section 6), for the service to
+  come. It works through two traits, for the update file and for the boot disk, so the host tests cut
+  the power at every write in turn; the machine always starts, and starts the update only if it is
+  whole.
+  - The update file is read piece by piece, never held whole, so its archive's CRC isn't checked; the
+    signatures cover what matters. The file could change while it is read, so what is **read back**
+    from the slot decides.
+  - Before the slot is touched, the boot state says that nothing waits to be tried.
+  - An update is refused while the system running is on its one try, or was fallen back on because the
+    slot in use is damaged: it has to come to a good start first.
+  - If both copies of the boot state are damaged, the slot running is taken to be the one in use.
 - 26 December 2026 (M8 stage 9): **how the update service reaches the disk** (section 6; accepted by
   Chris on 26 December; the storage side is built, the service isn't yet), now that the systems are files on the EFI system partition.
   - **What is wrong today**: the storage service gives the users service every volume with every right,

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-update"
+description = "Installing an update: checking it, writing it to the slot not in use, and trying it once"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pbr-archive = { path = "../archive" }
+pbr-crypto = { path = "../crypto" }
+pbr-release = { path = "../release" }
+pbr-slots = { path = "../slots" }
+
+[lints]
+workspace = true

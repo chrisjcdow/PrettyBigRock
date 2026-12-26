@@ -962,6 +962,16 @@ name = "pbr-tz"
 version = "0.0.0"
 
 [[package]]
+name = "pbr-update"
+version = "0.0.0"
+dependencies = [
+ "pbr-archive",
+ "pbr-crypto",
+ "pbr-release",
+ "pbr-slots",
+]
+
+[[package]]
 name = "pbr-usb"
 version = "0.0.0"
 

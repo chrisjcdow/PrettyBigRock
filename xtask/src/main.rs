@@ -239,6 +239,7 @@ const PROGRAM_CRATES: &[&str] = &[
     "pbr-browse",
     "pbr-shell",
     "pbr-terminal",
+    "pbr-update",
     "pbr-terminal-app",
     "pbr-test-echo",
     "pbr-test-fileprobe",
