@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use pbr_interfaces::pbr_sandbox::{AppInfo, FileRights, Grant, GrantReason, NetworkLevel};
+use pbr_interfaces::pbr_update::Status;
 use pbr_interfaces::pbr_users::{Filesystem, User, UserKind, VolumeInfo, VolumeState};
 
 /// The most bytes `pbr.terminal`'s `read_line` accepts for a prompt.
@@ -58,6 +59,27 @@ pub fn time(seconds: u64) -> String {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
         c.year, c.month, c.day, c.hour, c.minute, c.second
     )
+}
+
+/// `update` with no file: what is running, and what the next start will do.
+pub fn update_status(s: &Status) -> String {
+    let version = if s.version.is_empty() { "(its version can't be read)" } else { &s.version };
+    let mut out = format!("Running PrettyBigRock {version}, from slot {}.\n", s.slot);
+    if !s.good {
+        out.push_str(
+            "It is new here, and being tried: it stays once it has run for a minute with nothing \
+             going wrong.\n",
+        );
+    }
+    if s.update_failed {
+        out.push_str("The last update didn't start properly, so this version came back.\n");
+    }
+    if s.waiting.is_empty() {
+        out.push_str("No update is waiting.\n");
+    } else {
+        out.push_str(&format!("PrettyBigRock {} starts at the next restart.\n", s.waiting));
+    }
+    out
 }
 
 /// The prompt: `<user>:<current folder>> `, for example `chris:/Home> `. A very long folder
@@ -309,6 +331,25 @@ pub fn users(list: &[User]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_update_is_doing() {
+        let mut s = Status {
+            version: "2.0.0".into(),
+            slot: "A".into(),
+            good: true,
+            update_failed: false,
+            waiting: String::new(),
+        };
+        let text = "Running PrettyBigRock 2.0.0, from slot A.\nNo update is waiting.\n";
+        assert_eq!(update_status(&s), text);
+        s.waiting = "2.0.1".into();
+        assert!(update_status(&s).ends_with("PrettyBigRock 2.0.1 starts at the next restart.\n"));
+        s.good = false;
+        s.update_failed = true;
+        let text = update_status(&s);
+        assert!(text.contains("being tried") && text.contains("this version came back"));
+    }
     use alloc::string::ToString;
     use alloc::vec;
 

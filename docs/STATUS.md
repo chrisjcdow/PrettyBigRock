@@ -54,8 +54,11 @@ of two systems starts), and public test keys in `keys/test`. Both loaders check 
 slot's signatures and files before they start it, from the same files on the EFI system partition,
 which has room for two systems. Both keep to the boot state
 (`lib/slots`): an update gets one try, then the other slot. The boot partition is read-only but
-through `pbr.storage.boot`, and `lib/update` installs an update. Next in it: the update service around
-it, which also records a good start. A
+through `pbr.storage.boot`, and `lib/update` installs an update. **`services/update`** serves
+`pbr.update`: the shell's `update FILE` (administrators), `update` alone to see what runs and waits, and
+the root program's `good` after a good start (the user can work, and a minute with nothing
+restarting or given up on). The build makes `.pbu` files; `PBR_DESKTOP_ONLY=text` runs just the boots
+that install one. Next in it: replacing the loaders. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

@@ -337,6 +337,23 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 26 December 2026 (M8 stage 9): **the update service** (section 6), and what a good start is.
+  - **`services/update`** finds the disk through `pbr.storage.boot`, looked up afresh for each call, so it
+    holds nothing between them. It answers two badges: the users service's (`install`, `status`) and
+    the root program's (`good`).
+  - **There is no login screen yet** (the first administrator's session opens at start), so "the login
+    screen is drawn" becomes: **the user at the screen can work**. The desktop says so once its first
+    picture is on the screen, or the shell once it has shown its first prompt (`pbr.users`, `ready`); the
+    users service passes it on (`pbr.supervisor`, `ready`), and the root program counts 60 seconds from
+    there. A service that restarts, or a session that starts again, begins the count again.
+  - **A service that was given up on means the start is never good.** In particular, when the display
+    server fails the root program starts the text console in its place, and the shell there works; an
+    update that broke the desktop must still go back.
+  - **Which slot runs** reaches the root program in the machine description (note 0011, version 1.2: the
+    boot information's `system` word in the flags' upper half), and the update service in its arguments.
+  - **Administrators get `pbr.update` from `pbr.users`** (`update`), only through a session's own
+    capability, which the sandbox manager gives to trusted apps: the shell has it, the desktop hasn't.
+  - The keys trusted are in one place, `pbr_release::TRUSTED`, for both loaders and this service.
 - 26 December 2026 (M8 stage 9): **`lib/update` installs an update** (section 6), for the service to
   come. It works through two traits, for the update file and for the boot disk, so the host tests cut
   the power at every write in turn; the machine always starts, and starts the update only if it is

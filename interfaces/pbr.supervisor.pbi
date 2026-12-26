@@ -23,6 +23,12 @@ interface pbr.supervisor version 1;
 /// (which is all of it): for `pbr.sysinfo` (note 0026, section 3). The users service only.
 @4 fn memory() -> (total: u64, available: u64) error SupervisorError;
 
+/// Whether the user at the screen can work: the desktop's first picture is on the screen, or the
+/// shell's first prompt; or their session has ended. The root program judges by it whether an
+/// update came to a good start (docs/design/0042-releases-people-can-trust.md, Changes). The
+/// users service only.
+@5 fn front(works: bool) -> () error SupervisorError;
+
 /// What can go wrong.
 flexible enum SupervisorError {
     /// This child may not look that service up (or keep memory).

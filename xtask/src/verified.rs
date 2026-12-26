@@ -144,7 +144,15 @@ pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> 
                 continue;
             }
             let until = [STARTING, REFUSED];
-            let said = qemu::says(cfg, &path, work, &until, Duration::from_secs(300), fresh);
+            let said = qemu::says(
+                cfg,
+                &path,
+                work,
+                &until,
+                Duration::from_secs(300),
+                fresh,
+                Duration::ZERO,
+            );
             let said = said.map_err(fail)?;
             for line in says {
                 if !said.contains(line) {
@@ -156,6 +164,36 @@ pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> 
                 return Err(fail(format!("the loader {did}:\n{said}")));
             }
         }
+    }
+    let _ = fs::remove_file(&path);
+    Ok(())
+}
+
+/// An update that starts, but whose display server ends each time (`image`). The text shell comes up
+/// in the desktop's place and works, which must not pass for a good start: the next start is the
+/// system before it.
+pub fn broken_update(cfg: &qemu::Config, image: &Path, work: &Path) -> Result<(), String> {
+    eprintln!("  (an update that breaks the desktop)");
+    let fail = |why: String| format!("an update that breaks the desktop: {why}");
+    let path = work.join("broken-update.img");
+    fs::copy(image, &path).map_err(|e| fail(e.to_string()))?;
+    let run = |until: &str, fresh, after| {
+        qemu::says(cfg, &path, work, &[until], Duration::from_secs(300), fresh, after)
+    };
+    // Longer than the minute after which a good start would be recorded.
+    let said = run("be a good one", true, Duration::from_secs(80)).map_err(fail)?;
+    let expected = ["Slot B: PrettyBigRock", "trying it once", "the console is started"];
+    if let Some(missing) = expected.iter().find(|l| !said.contains(**l)) {
+        return Err(fail(format!("it didn't say \"{missing}\", but:\n{said}")));
+    }
+    if said.contains("a good start") {
+        return Err(fail(format!("it was found good:\n{said}")));
+    }
+    let said = run(STARTING, false, Duration::ZERO).map_err(fail)?;
+    if !said.contains("The update in slot B didn't come to a good start")
+        || !said.contains("Slot A: PrettyBigRock")
+    {
+        return Err(fail(format!("it wasn't taken back:\n{said}")));
     }
     let _ = fs::remove_file(&path);
     Ok(())

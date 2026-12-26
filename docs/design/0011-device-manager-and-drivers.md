@@ -51,9 +51,9 @@ find things again:
 | Offset | Size | Field |
 |--------|------|-------|
 | 0 | 8 | Magic `"PBRMACH\0"` |
-| 10 | 2 | Version, minor (1; 0 before M7) |
-| 10 | 2 | Version, minor (0) |
-| 12 | 4 | Flags: bit 0 the legacy PS/2 controller is present (x86-64, from ACPI's FADT), bit 1 the message-signalled interrupt pool is present |
+| 8 | 2 | Version, major (1) |
+| 10 | 2 | Version, minor (2; 1 from M7, 0 before) |
+| 12 | 4 | Flags: bit 0 the legacy PS/2 controller is present (x86-64, from ACPI's FADT), bit 1 the message-signalled interrupt pool is present; bits 16 to 31 (1.2) the boot information's `system` word: which system on the boot partition started, and how (note 0042) |
 | 16 | 8 | Physical address of the ACPI root pointer, or 0 |
 | 24 | 8 | Physical address of the device tree, or 0 |
 | 32 | 8 | Length of the device tree |

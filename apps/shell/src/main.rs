@@ -80,7 +80,10 @@ fn main(mut start: granite::Start) -> i32 {
     };
     let screen = Screen { terminal: terminal::Client::new(Endpoint(terminal)) };
     let mut shell = Shell::from_start(&mut start, files, screen);
-    let ended = shell.say(WELCOME).and_then(|()| shell.run());
+    let ended = shell.say(WELCOME).and_then(|()| {
+        shell.ready();
+        shell.run()
+    });
     match ended {
         Ok(()) => 0,
         Err(Gone) => 1,

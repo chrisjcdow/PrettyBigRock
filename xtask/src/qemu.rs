@@ -877,10 +877,23 @@ pub fn run(cfg: &Config, image: &Path, work: &Path) -> Result<(), String> {
     if st.success() { Ok(()) } else { Err("QEMU failed".into()) }
 }
 
+/// The same command, but what the machine writes to `image` stays there, instead of being thrown
+/// away when it stops.
+pub(crate) fn keeping(cmd: &Command, image: &Path) -> Command {
+    let mut kept = Command::new(cmd.get_program());
+    let throws_away = format!("{},snapshot=on", image.display());
+    for a in cmd.get_args() {
+        kept.arg(a.to_string_lossy().replace(&throws_away, &image.display().to_string()));
+    }
+    kept
+}
+
 /// Starts `image` and answers what is on the serial console once one of `until` is there, then
 /// stops the machine. For what happens before the kernel (`verified.rs`). What the loader writes to
 /// the disk stays there, as on a real one: with `fresh` false, it starts from what the last left.
-/// (The configuration that starts from a USB stick makes one from the image when `fresh`.)
+/// (The configuration that starts from a USB stick makes one from the image when `fresh`.) With
+/// `after`, the machine runs that much longer first, and what it says then is in the answer.
+#[allow(clippy::too_many_arguments)]
 pub fn says(
     cfg: &Config,
     image: &Path,
@@ -888,16 +901,12 @@ pub fn says(
     until: &[&str],
     limit: Duration,
     fresh: bool,
+    after: Duration,
 ) -> Result<String, String> {
     let log = work.join("serial-loader.txt");
     let _ = fs::remove_file(&log);
     let (with_snapshot, _testnet) = command_on(cfg, image, work, true, fresh, false, None)?;
-    let mut cmd = Command::new(with_snapshot.get_program());
-    let throws_away = format!("{},snapshot=on", image.display());
-    for a in with_snapshot.get_args() {
-        let a = a.to_string_lossy();
-        cmd.arg(a.replace(&throws_away, &image.display().to_string()));
-    }
+    let mut cmd = keeping(&with_snapshot, image);
     cmd.args(["-display", "none", "-monitor", "none"]);
     cmd.arg("-serial").arg(format!("file:{}", log.display()));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -908,7 +917,8 @@ pub fn says(
         // (A line being written may still be coming: wait for its end.)
         let whole = &text[..text.rfind('\n').unwrap_or(0)];
         if until.iter().any(|u| whole.contains(u)) {
-            break Ok(whole.to_string());
+            std::thread::sleep(after);
+            break Ok(read_log(&log));
         }
         if start.elapsed() > limit {
             break Err(format!("nothing after {} s but:\n{text}", limit.as_secs()));

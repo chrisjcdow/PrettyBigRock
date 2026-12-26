@@ -62,5 +62,5 @@ pub use files::FileShell;
 pub use fs::{Fs, Item, Space, Stat};
 pub use reason::{
     Failure, Reason, SandboxOp, UsersOp, file_reason, network_error, network_reason,
-    sandbox_reason, socket_error, sysinfo_reason, users_reason,
+    sandbox_reason, socket_error, sysinfo_reason, update_reason, users_reason,
 };

@@ -291,6 +291,8 @@ struct Service {
     /// notification, bits). One for each kind in each session, so the desktop's and the file
     /// picker's don't replace each other, and the list can't grow past four per session.
     settings_watchers: Vec<(u32, Access, Notification, u64)>,
+    /// Whether the root program has been told that the user at the screen can work.
+    front_works: bool,
     /// This start's log, kept on the system volume (note 0032), if it can be.
     keeper: Option<keeper::Keeper>,
 }
@@ -356,6 +358,7 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         volumes: Volumes::new(),
         system_watchers: Vec::new(),
         settings_watchers: Vec::new(),
+        front_works: false,
         keeper: None,
     };
     // The log is kept from now on, if there is a disk to keep it on.
@@ -892,6 +895,10 @@ impl Service {
         // the shell, and gives the terminal to nothing but apps granted `terminal` (note 0017,
         // section 5), and windows to nothing but apps granted `windows`.
         let at_screen = self.console_user.as_deref() == Some(user.name.as_str());
+        if at_screen {
+            // Until the new session's desktop, or its shell, says otherwise.
+            self.front(false);
+        }
         let mut display_session = None;
         if at_screen && let Some(d) = &self.display {
             match d.start(&user.name) {
@@ -1000,6 +1007,9 @@ impl Service {
                 continue;
             }
             let mut s = self.sessions.remove(i);
+            if self.console_user.as_ref() == Some(&s.user.name) {
+                self.front(false);
+            }
             self.volumes.end_session(s.number);
             self.system_watchers.retain(|w| w.0 != s.number);
             self.settings_watchers.retain(|w| w.0 != s.number);
@@ -1020,6 +1030,20 @@ impl Service {
                     s.user.name
                 ),
             }
+        }
+    }
+
+    /// Tells the root program whether the user at the screen can work, if that is news: it
+    /// judges by it whether an update came to a good start (note 0042, Changes).
+    fn front(&mut self, works: bool) {
+        // (Being told again that they can begins the minute again, as for a desktop that keeps
+        // ending and coming back.)
+        if !works && !self.front_works {
+            return;
+        }
+        match self.parent.front(works) {
+            Ok(()) => self.front_works = works,
+            Err(e) => granite::warn!("users: telling the root program about the screen: {e}"),
         }
     }
 
@@ -1357,6 +1381,7 @@ impl Service {
             "users: the {} has gone; starting the sessions again.",
             if storage_gone { "storage service" } else { "system volume" }
         );
+        self.front(false);
         let mut logged: Vec<(User, History)> = Vec::new();
         for s in self.sessions.drain(..) {
             let _ = s.sandbox.process.stop(0);
@@ -1663,8 +1688,8 @@ enum Access {
     /// The session's own, which trusted apps hold: everything (administrators' operations
     /// still need an administrator).
     Full,
-    /// The desktop's (note 0024, section 6): `whoami`, `settings`, `set`, `power_off` and
-    /// `restart`.
+    /// The desktop's (note 0024, section 6): `whoami`, `settings`, `set`, `power_off`,
+    /// `restart` and `ready`.
     Desktop,
     /// The Welcome window's (note 0024, section 6a): `whoami`, `settings`, `set` of `welcome`
     /// only, `volumes`, `setup`, `add_first` and `restart`.
@@ -1941,6 +1966,32 @@ impl Calls<'_> {
 }
 
 impl users_if::Server for Calls<'_> {
+    fn update(&mut self, reply: users_if::update::Reply) {
+        // Whoever holds this can replace the whole system (with one signed by the keys it
+        // trusts), so a standard user, the desktop and the small windows never get it.
+        answered(match self.admin().map(|()| look_up(&self.s.parent, "update")) {
+            Ok(Some(ep)) => reply.ok(ep),
+            Ok(None) => reply.err(UsersError::NotReady),
+            Err(e) => reply.err(e),
+        });
+    }
+
+    fn ready(&mut self, reply: users_if::ready::Reply) {
+        let s = &self.s.sessions[self.session];
+        let at_screen = self.s.console_user.as_ref() == Some(&s.user.name);
+        // The desktop when there is one, else the shell on the console's terminal.
+        let theirs = match self.access {
+            Access::Desktop => self.s.display.is_some(),
+            Access::Full => self.s.console.is_some(),
+            Access::Welcome | Access::Reader | Access::NetworkLink => false,
+        };
+        if !at_screen || !theirs {
+            return answered(reply.err(UsersError::NotAllowed));
+        }
+        answered(reply.ok());
+        self.s.front(true);
+    }
+
     fn network_control(&mut self, reply: users_if::network_control::Reply) {
         // Only the sandbox manager's link: `pbr.network.control` makes grants of the network,
         // so a trusted app holding the session's own capability must not get it.

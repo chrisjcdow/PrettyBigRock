@@ -69,6 +69,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("shutdown", "save everything, then it is safe to turn off the computer (administrators)"),
     ("poweroff", "save everything and turn the computer off"),
     ("reboot", "save everything and restart the computer"),
+    (
+        "update [FILE]",
+        "install a new version of PrettyBigRock from FILE, or show what is running (administrators)",
+    ),
 ];
 
 /// The note `help` ends with.
@@ -216,7 +220,7 @@ mod tests {
             "ls", "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm", "edit",
             "volumes", "df", "disk", "check", "format", "setup", "whoami", "settings", "set",
             "unset", "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop",
-            "fortune", "shutdown", "poweroff", "reboot", "net", "ping", "lookup",
+            "fortune", "shutdown", "poweroff", "reboot", "net", "ping", "lookup", "update",
         ] {
             assert!(listed.contains(&name), "{name} is not in help");
         }

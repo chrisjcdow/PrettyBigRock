@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "pbr-updateservice"
+description = "The update service: installs a signed update in the place not in use, and keeps the one that works (note 0042, section 6)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "update"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+pbr-bootinfo = { path = "../../lib/bootinfo" }
+pbr-granite = { path = "../../lib/granite" }
+pbr-interfaces = { path = "../../lib/interfaces" }
+pbr-release = { path = "../../lib/release" }
+pbr-slots = { path = "../../lib/slots" }
+pbr-update = { path = "../../lib/update" }
+
+[lints]
+workspace = true

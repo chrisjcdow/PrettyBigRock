@@ -191,6 +191,7 @@ pub fn start_system(
             },
         ),
         (Kind::Power, ""),
+        (Kind::Update, ""),
         (Kind::Users, users),
     ] {
         if log && matches!(kind, Kind::Display | Kind::Console | Kind::Users) {

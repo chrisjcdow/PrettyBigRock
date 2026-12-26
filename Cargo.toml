@@ -107,6 +107,7 @@ members = [
     "services/input",
     "services/net",
     "services/power",
+    "services/update",
     "services/root",
     "services/rockfs",
     "services/sandbox",

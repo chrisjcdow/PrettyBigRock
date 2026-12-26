@@ -17,9 +17,6 @@ use alloc::string::{String, ToString};
 use pbr_release::{KeyList, MAX_SIGNATURES, MAX_TEXT, Manifest};
 use pbr_slots::Slot;
 
-/// The keys that are trusted: the public test keys, in everything built from the repository.
-static KEYS: &[u8] = include_bytes!("../../../keys/test/keys.txt");
-
 /// A system read from a slot, every file of it checked. (`'static`: the memory is never given back
 /// while the loader runs.)
 #[derive(Debug)]
@@ -49,7 +46,8 @@ pub fn load(
     };
     let text = read("manifest", MAX_TEXT)?;
     let signatures = read("manifest.sig", MAX_SIGNATURES)?;
-    let keys = KeyList::parse(KEYS).map_err(|e| format!("this loader's own keys: {e}"))?;
+    let keys =
+        KeyList::parse(pbr_release::TRUSTED).map_err(|e| format!("this loader's own keys: {e}"))?;
     let manifest: Manifest =
         keys.check_manifest(text, signatures).map_err(|e| format!("its manifest: {e}"))?;
 

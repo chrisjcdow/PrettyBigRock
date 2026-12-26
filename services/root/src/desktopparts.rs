@@ -11,7 +11,7 @@
 //! `save` and `load` use only its own folder.
 
 use crate::sandboxtest::{Disk, Session, Users, refused};
-use crate::supervisor::{Kind, Supervisor, rule};
+use crate::supervisor::{KINDS, Kind, STORAGE_BOOT, Supervisor, UPDATE_ROOT, UPDATE_USERS, rule};
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -25,6 +25,8 @@ use granite::sys::rights;
 use granite::time;
 use pbr_interfaces::pbr_power::{self as power_if, PowerError};
 use pbr_interfaces::pbr_sandbox::{self as sandbox, SandboxError};
+use pbr_interfaces::pbr_update::{self as update_if, UpdateError};
+use pbr_interfaces::pbr_users::{self as users, UsersError};
 use pbr_interfaces::pbr_users_debug::SandboxKind;
 
 const CLIENT: u32 = rights::SEND | rights::TRANSFER | rights::DUPLICATE;
@@ -39,10 +41,11 @@ pub fn run(sup: &Supervisor, u: &Users, chris: &Session, disk: &Disk) -> Result<
     settings(chris)?;
     welcome(u)?;
     power(sup)?;
+    updating(sup, u, chris)?;
     Ok(String::from(
         "apps' own folders, who may call what, cancelling and the limits, a chosen capability \
-         that never answers, settings, the Welcome window's pbr.users, and the power service for \
-         the users service alone",
+         that never answers, settings, the Welcome window's pbr.users, the power service for the \
+         users service alone, and the update service for administrators alone",
     ))
 }
 
@@ -358,5 +361,59 @@ fn power(sup: &Supervisor) -> Result<(), String> {
         }
     })();
     sup.retire(Kind::Power)?;
+    r
+}
+
+/// Who may replace the system (note 0042, section 6). Whoever holds `pbr.storage.boot` can write
+/// anything where the machine starts from, so only the update service may look it up; and whoever
+/// holds `pbr.update` can install a signed system, so only administrators' trusted apps are given
+/// it. The two halves of `pbr.update` are kept apart too: an administrator can't say that an
+/// update came to a good start, and the root program doesn't install any.
+fn updating(sup: &Supervisor, u: &Users, chris: &Session) -> Result<(), String> {
+    for child in KINDS {
+        let (disk, service) = (rule(child, "storage.boot"), rule(child, "update"));
+        if disk != (child == Kind::Update).then_some((Kind::Storage, STORAGE_BOOT))
+            || service != (child == Kind::Users).then_some((Kind::Update, UPDATE_USERS))
+        {
+            return Err(format!("{} may look up {disk:?} and {service:?}", child.program()));
+        }
+    }
+    sup.start(Kind::Update, "")?;
+    let r = (|| {
+        let client = |ep: Endpoint| {
+            let mut c = update_if::Client::new(ep);
+            c.set_timeout_ms(120_000);
+            c
+        };
+        let no = UpdateError::NotAllowed;
+        let file = || {
+            // Any capability does: it must be refused before it is looked at.
+            Endpoint::create().map_err(|e| format!("an endpoint: {e}"))
+        };
+        let given = chris.users.update().map_err(|e| format!("chris's pbr.update: {e}"))?;
+        let admin = client(given);
+        let s = admin.status().map_err(|e| format!("the update service's status: {e}"))?;
+        if s.slot != "A" || !s.good || !s.waiting.is_empty() || s.version.is_empty() {
+            return Err(format!("the update service says {s:?}"));
+        }
+        refused("chris recording a good start", admin.good(), no)?;
+        let root = client(sup.client(Kind::Update, UPDATE_ROOT, 30)?);
+        refused("the root program installing", root.install(file()?), no)?;
+        match root.good() {
+            Ok(false) => {}
+            other => return Err(format!("a good start of the slot in use: {other:?}")),
+        }
+        let stranger = client(sup.client(Kind::Update, 3, 30)?);
+        refused("a stranger installing", stranger.install(file()?), no)?;
+        refused("a stranger asking the status", stranger.status(), no)?;
+        refused("a stranger recording a good start", stranger.good(), no)?;
+        // Nor the Welcome window, although it is an administrator's.
+        let h = u.debug.welcome("chris").map_err(|e| format!("a Welcome capability: {e}"))?;
+        let mut welcome = users::Client::new(Endpoint(h));
+        welcome.set_timeout_ms(30_000);
+        refused("Welcome asking for the update service", welcome.update(), UsersError::NotAllowed)?;
+        refused("Welcome saying it is ready", welcome.ready(), UsersError::NotAllowed)
+    })();
+    sup.retire(Kind::Update)?;
     r
 }

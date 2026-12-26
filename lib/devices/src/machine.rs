@@ -94,6 +94,10 @@ pub struct Machine {
     /// (1.1) The unique GUID of the GPT partition the loader read the kernel from, as the GPT
     /// stores it; all zero if not known, or from a version 1.0 page (note 0027, section 4).
     pub boot_partition: [u8; 16],
+    /// (1.2) Which of the boot partition's two systems this is, and how it came to start: the boot
+    /// information's `system` word (`pbr_bootinfo::SYSTEM_SLOT_A` and so on; note 0042, section 5).
+    /// 0 if not known, or from an older page.
+    pub system: u32,
 }
 
 /// What was wrong with the page.
@@ -155,7 +159,8 @@ impl Machine {
         boot_partition.copy_from_slice(&b[48..64]);
         Ok(Machine {
             boot_partition,
-            flags: u32_at(12),
+            flags: u32_at(12) & 0xFFFF,
+            system: u32_at(12) >> 16,
             rsdp: u64_at(16),
             device_tree: u64_at(24),
             device_tree_len: u64_at(32),
@@ -192,6 +197,15 @@ mod tests {
         b[10] = 5;
         b.extend_from_slice(&[9; 100]);
         assert!(Machine::decode(&b, 40).is_ok());
+    }
+
+    #[test]
+    fn reads_which_system_started() {
+        let mut b = page(0);
+        assert_eq!(Machine::decode(&b, 40).unwrap().system, 0);
+        b[14..16].copy_from_slice(&0x0102u16.to_le_bytes());
+        let m = Machine::decode(&b, 40).unwrap();
+        assert_eq!((m.system, m.flags), (0x0102, 3));
     }
 
     #[test]

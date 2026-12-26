@@ -2349,3 +2349,14 @@ call the BIOS it could read the EFI system partition, so the second copy of the 
   kernel's first, and QEMU's control socket answered nothing for 40 seconds. QEMU answers it whatever
   the machine inside does, so QEMU itself was stuck; why isn't known. It is the first time. The runner
   now writes down what QEMU's own threads are doing when that happens (`host_threads`).
+
+26 December, stage 9: **the update service** (note 0042, Changes). `update FILE` in the shell installs a
+signed update to the other slot; it has its one try at the next start, and stays after a good start.
+- "A good start" is the user at the screen being able to work, then a minute with no service
+  restarting. If any was given up on it is never good, so an update that breaks the desktop goes back
+  even though the text shell comes up in its place. Boot tests install a good update and keep it, and
+  start a broken one and take it back.
+- A host test caught that a start could be found good twice. I had started the long check without
+  running the host tests alone first; run them first.
+- Next: replacing the loaders, only after a good start. FAT32 can now replace a file in one step
+  (`replace`), and the BIOS first stage finds the second through six bytes of one sector.

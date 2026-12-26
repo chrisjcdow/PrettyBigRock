@@ -123,6 +123,12 @@ pub fn boot_partition() -> [u8; 16] {
     BOOT.get().expect("boot information copied").boot_partition
 }
 
+/// Which of the boot partition's two systems this is, and how it came to start
+/// (`pbr_bootinfo::SYSTEM_SLOT_A` and the rest), for the machine description.
+pub fn system() -> u32 {
+    BOOT.get().expect("boot information copied").system
+}
+
 /// True once some core has panicked.
 pub fn panicking() -> bool {
     PANICKING.load(Ordering::Relaxed)

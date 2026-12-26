@@ -11,7 +11,7 @@
 
 use crate::{keys, repeat, write_out};
 use pbr_crypto::sha2::Sha256;
-use pbr_release::{FileEntry, KeyList, Manifest};
+use pbr_release::{FileEntry, KeyList, Manifest, TRUSTED};
 use std::fs;
 use std::path::Path;
 
@@ -19,25 +19,32 @@ use std::path::Path;
 /// back, because of a flaw it had or because it can't read what this one writes.
 const SECURITY: u32 = 1;
 
-/// The key list development builds trust, which their loaders have built in.
-const TEST_KEYS: &[u8] = include_bytes!("../../keys/test/keys.txt");
-
 /// Files by their paths in a slot.
 pub type Files<'a> = Vec<(String, &'a [u8])>;
+
+/// An update file (`.pbu`, note 0042, section 6) of `version` with these files: an archive of the
+/// manifest, its signatures, and what it lists.
+pub fn update(root: &Path, version: &str, files: &[(String, &[u8])]) -> Result<Vec<u8>, String> {
+    let (files, manifest, signatures) = signed(root, version, files)?;
+    let mut all = vec![("manifest", manifest.as_bytes()), ("manifest.sig", signatures.as_bytes())];
+    all.extend(files.iter().map(|(p, d)| (p.as_str(), *d)));
+    pbr_archive::build(&all).map_err(|e| format!("the update file: {e}"))
+}
 
 /// A system's files, sorted, with their manifest and its signatures.
 pub fn signed<'a>(
     root: &Path,
+    version: &str,
     files: &[(String, &'a [u8])],
 ) -> Result<(Files<'a>, String, String), String> {
     let mut files = files.to_vec();
     // As a manifest lists them: by path, capitals and small letters alike.
     files.sort_by_key(|(p, _)| p.to_ascii_lowercase());
     let manifest = Manifest {
-        version: pbr_manifest::VERSION.into(),
+        version: version.into(),
         security: SECURITY,
         date: date(repeat::source_time()),
-        keys: KeyList::parse(TEST_KEYS).map_err(|e| format!("keys/test/keys.txt: {e}"))?.version,
+        keys: KeyList::parse(TRUSTED).map_err(|e| format!("keys/test/keys.txt: {e}"))?.version,
         files: files.iter().map(|(p, d)| FileEntry::of(p, d)).collect(),
     };
     let text = manifest.to_text().map_err(|e| format!("a slot's manifest: {e}"))?;
@@ -48,7 +55,7 @@ pub fn signed<'a>(
 /// The test keys' signatures of `text`. SLH-DSA takes seconds to sign and always gives the same
 /// signature for the same text, so they are kept in `build/signatures` for the next build.
 fn signatures(root: &Path, text: &str) -> Result<String, String> {
-    let list = KeyList::parse(TEST_KEYS).map_err(|e| e.to_string())?;
+    let list = KeyList::parse(TRUSTED).map_err(|e| e.to_string())?;
     let name: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     let rel = format!("build/signatures/{name}.sig");
     if let Ok(kept) = fs::read_to_string(root.join(&rel))
@@ -101,16 +108,16 @@ mod tests {
             ("aarch64/kernel.elf".into(), b"one kernel"),
             ("x86_64/kernel.elf".into(), b"another"),
         ];
-        let (sorted, text, sig) = signed(&root, &files).unwrap();
+        let (sorted, text, sig) = signed(&root, "1.0", &files).unwrap();
         assert_eq!(sorted[0].0, "aarch64/kernel.elf");
-        let list = KeyList::parse(TEST_KEYS).unwrap();
+        let list = KeyList::parse(TRUSTED).unwrap();
         let m = list.check_manifest(text.as_bytes(), sig.as_bytes()).unwrap();
         for (p, d) in &files {
             assert_eq!(m.check_file(p, d), Ok(()));
         }
         // The second time it is found, not made again.
         assert_eq!(fs::read_dir(root.join("build/signatures")).unwrap().count(), 1);
-        assert_eq!(signed(&root, &files).unwrap().2, sig);
+        assert_eq!(signed(&root, "1.0", &files).unwrap().2, sig);
         let _ = fs::remove_dir_all(root);
     }
 }

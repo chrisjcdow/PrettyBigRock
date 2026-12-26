@@ -31,7 +31,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use pbr_crypto::sha2::Sha512;
 use pbr_release::{KeyList, MAX_SIGNATURES, MAX_TEXT, Manifest};
-use pbr_slots::{COPIES, SECTOR, Slot, State};
+use pbr_slots::{COPIES, SECTOR, Slot, State, Try};
 
 /// How much is copied at a time: the most one `pbr.file` request carries.
 const PIECE: usize = 65536;
@@ -279,6 +279,28 @@ pub fn install(
     }
     // 4. It may be tried.
     write_state(disk, &now.installed())
+}
+
+/// What the boot disk holds.
+#[derive(Debug)]
+pub struct Status {
+    /// The system running, if its manifest can be read and is signed.
+    pub running: Option<Manifest>,
+    /// Whether the slot running is the one in use: a start of it has been good.
+    pub good: bool,
+    /// The update to be tried at the next start, if there is one and its manifest is right.
+    pub waiting: Option<Manifest>,
+}
+
+/// Reads what the boot disk holds. It writes nothing.
+pub fn status(disk: &mut impl Disk, running: Slot, keys: &KeyList) -> Result<Status, Problem> {
+    let state = State::read(&disk.state().map_err(|_| Problem::Disk)?);
+    let waits = state.filter(|s| s.update == Try::Waiting).map(|s| s.in_use.other());
+    Ok(Status {
+        running: installed(disk, running, keys),
+        good: state.is_some_and(|s| s.in_use == running),
+        waiting: waits.and_then(|slot| installed(disk, slot, keys)),
+    })
 }
 
 /// The system running from `running` has come to a good start: from now on it is the one in use.

@@ -217,6 +217,8 @@ struct Desktop {
     /// a start-menu key behind it would otherwise be handled after its serial had expired,
     /// and the display server would refuse the menu (`Window(BadSerial)`).
     undrawn: Vec<Win>,
+    /// The users service has been told that the user can work (`pbr.users`, `ready`).
+    said_ready: bool,
     /// The question asked before Shut down or Restart, while its window is open: a small
     /// sandstone app run inside this one ([`confirm`]), and whether its button's place has been
     /// written to the log yet (for the desktop boot's runner).
@@ -384,6 +386,7 @@ fn main(mut start: granite::Start) -> i32 {
         screens: Vec::new(),
         backgrounds: Vec::new(),
         undrawn: Vec::new(),
+        said_ready: false,
         asking: None,
         noticed: None,
         arranging: None,
@@ -417,6 +420,9 @@ fn main(mut start: granite::Start) -> i32 {
     if d.welcome && d.apps.iter().any(|a| a.app == "welcome") {
         d.launch("welcome");
     }
+    if d.screens.is_empty() {
+        d.say_ready();
+    }
     let mut code = 0;
     loop {
         // With wallpapers waiting, only look for events; when there are none, draw one
@@ -427,6 +433,7 @@ fn main(mut start: granite::Start) -> i32 {
                 let win = d.undrawn.remove(0);
                 d.draw_background(win);
             }
+            d.say_ready();
             continue;
         };
         // What happens in the question's window is the question's.
@@ -454,6 +461,20 @@ fn main(mut start: granite::Start) -> i32 {
 }
 
 impl Desktop {
+    /// Once every screen has its first picture, says that the user can work: until then, a new
+    /// version of the system hasn't shown that it starts (note 0042, Changes).
+    fn say_ready(&mut self) {
+        if self.said_ready || !self.undrawn.is_empty() {
+            return;
+        }
+        self.said_ready = true;
+        if let Some(u) = &self.users
+            && let Err(e) = u.ready()
+        {
+            say!("saying it is ready: {e}");
+        }
+    }
+
     /// Who the user is, their time zone, and whether the Welcome window is still to be
     /// answered.
     fn who(&mut self) {

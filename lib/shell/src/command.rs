@@ -200,6 +200,9 @@ pub enum Command {
     PowerOff,
     /// `reboot`: restarting it
     Reboot,
+    /// `update [FILE]`: installs that update of the system (note 0042, section 6), or says what is
+    /// running and what is waiting.
+    Update(Option<String>),
     /// `potato`
     Potato,
     /// `date [ZONE]` (and `time`): the wall clock in the user's time zone, or in ZONE (any name
@@ -289,6 +292,7 @@ impl Command {
             Command::Shutdown => "shutdown",
             Command::PowerOff => "poweroff",
             Command::Reboot => "reboot",
+            Command::Update(_) => "update",
             Command::Potato => "potato",
             Command::Date(_) => "date",
             Command::Zones(_) => "zones",
@@ -456,6 +460,10 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
         "shutdown" => no_arguments("shutdown", args, Command::Shutdown)?,
         "poweroff" => no_arguments("poweroff", args, Command::PowerOff)?,
         "reboot" => no_arguments("reboot", args, Command::Reboot)?,
+        "update" => {
+            let (_, operands) = scan("update", args, "")?;
+            Command::Update(at_most_one("update", &operands)?.map(String::from))
+        }
         "potato" => no_arguments("potato", args, Command::Potato)?,
         "uptime" => no_arguments("uptime", args, Command::Uptime)?,
         "mem" => no_arguments("mem", args, Command::Mem)?,
@@ -890,6 +898,14 @@ mod tests {
     }
 
     #[test]
+    fn update_takes_a_file_or_nothing() {
+        assert_eq!(ok("update"), Command::Update(None));
+        assert_eq!(ok("update new.pbu"), Command::Update(Some(s("new.pbu"))));
+        assert!(err("update a b").starts_with("update: too many arguments"));
+        assert!(err("update -f a").starts_with("update: unknown option -f"));
+    }
+
+    #[test]
     fn one_path_commands() {
         assert_eq!(ok("cat a.txt"), Command::Cat(s("a.txt")));
         assert_eq!(ok("info /x"), Command::Info(s("/x")));
@@ -1279,6 +1295,7 @@ mod tests {
             "shutdown",
             "poweroff",
             "reboot",
+            "update",
         ] {
             let name = ok(line).name();
             assert!(

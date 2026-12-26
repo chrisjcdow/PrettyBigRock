@@ -972,6 +972,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-updateservice"
+version = "0.0.0"
+dependencies = [
+ "pbr-bootinfo",
+ "pbr-granite",
+ "pbr-interfaces",
+ "pbr-release",
+ "pbr-slots",
+ "pbr-update",
+]
+
+[[package]]
 name = "pbr-usb"
 version = "0.0.0"
 

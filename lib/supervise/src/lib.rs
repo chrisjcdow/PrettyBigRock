@@ -72,9 +72,110 @@ impl History {
     }
 }
 
+/// How long nothing may restart, once the user at the screen can work, for a start to be good.
+pub const GOOD_AFTER_MS: u64 = 60_000;
+
+/// Whether this start of the system is a **good** one (docs/design/0042, section 5 and Changes): an
+/// update that comes to a good start stays, and one that doesn't is replaced by the system before
+/// it at the next start. So this must never say yes to a system that doesn't work; saying no to
+/// one that does costs only an update that has to be installed again.
+///
+/// It is good once the user at the screen has been able to work for [`GOOD_AFTER_MS`] with no
+/// service restarting. If any service was given up on, it never is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GoodStart {
+    /// Since when the user can work and nothing has restarted.
+    since: Option<u64>,
+    /// A service was given up on.
+    spoiled: bool,
+    /// It was found good, and said so.
+    said: bool,
+}
+
+impl GoodStart {
+    /// A start that has only begun.
+    pub const fn new() -> GoodStart {
+        GoodStart { since: None, spoiled: false, said: false }
+    }
+
+    /// The user at the screen can work, or can't any more, at `now` (milliseconds).
+    pub fn front(&mut self, works: bool, now: u64) {
+        self.since = works.then_some(now);
+    }
+
+    /// A service ended at `now` and is started again.
+    pub fn restarted(&mut self, now: u64) {
+        if self.since.is_some() {
+            self.since = Some(now);
+        }
+    }
+
+    /// A service was given up on.
+    pub fn gave_up(&mut self) {
+        self.spoiled = true;
+    }
+
+    /// Whether a service was given up on, so that this start can't be good.
+    pub fn is_spoiled(&self) -> bool {
+        self.spoiled
+    }
+
+    /// When to ask [`GoodStart::is_good`] next, if there is anything to wait for.
+    pub fn due(&self) -> Option<u64> {
+        if self.spoiled || self.said { None } else { Some(self.since? + GOOD_AFTER_MS) }
+    }
+
+    /// Whether the start has turned out good by `now`. It says yes once.
+    pub fn is_good(&mut self, now: u64) -> bool {
+        // (Once it is said, `due` is `None` for ever, so it isn't said again.)
+        let good = self.due().is_some_and(|t| now >= t);
+        self.said |= good;
+        good
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_is_good_after_a_quiet_minute() {
+        let mut g = GoodStart::new();
+        assert!(g.due().is_none() && !g.is_good(1_000_000));
+        g.front(true, 5_000);
+        assert_eq!(g.due(), Some(65_000));
+        assert!(!g.is_good(64_999));
+        // Something restarts: the minute begins again.
+        g.restarted(50_000);
+        assert!(!g.is_good(65_000));
+        assert!(g.is_good(110_000));
+        // Once only, whatever happens afterwards.
+        g.front(true, 120_000);
+        assert!(g.due().is_none() && !g.is_good(500_000));
+    }
+
+    #[test]
+    fn a_session_that_keeps_ending_is_never_good() {
+        let mut g = GoodStart::new();
+        for i in 0..100 {
+            let now = i * 30_000;
+            g.front(true, now);
+            assert!(!g.is_good(now + 29_999));
+            g.front(false, now + 29_999);
+        }
+        // It ended for the last time, and nobody came back: nor is that good.
+        g.restarted(3_000_000);
+        assert!(g.due().is_none() && !g.is_good(10_000_000));
+    }
+
+    #[test]
+    fn a_service_given_up_on_spoils_the_start() {
+        let mut g = GoodStart::new();
+        g.gave_up();
+        // The console works in the desktop's place.
+        g.front(true, 10_000);
+        assert!(g.due().is_none() && !g.is_good(1_000_000));
+    }
 
     #[test]
     fn delays_grow_then_it_gives_up() {

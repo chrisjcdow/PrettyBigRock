@@ -22,6 +22,7 @@ use pbr_interfaces::pbr_network::NetworkError;
 use pbr_interfaces::pbr_sandbox::SandboxError;
 use pbr_interfaces::pbr_socket::SocketError;
 use pbr_interfaces::pbr_sysinfo::SysinfoError;
+use pbr_interfaces::pbr_update::UpdateError;
 use pbr_interfaces::pbr_users::UsersError;
 
 /// Why a command couldn't do what it was asked.
@@ -258,6 +259,40 @@ pub enum UsersOp {
     Settings,
     /// `check`.
     Check,
+    /// `update`, finding the update service.
+    Update,
+}
+
+/// Why a `pbr.update` call failed. Whichever it is, the system running hasn't been touched.
+pub fn update_reason(e: &CallError<UpdateError>) -> Reason {
+    let CallError::Service(e) = e else { return call_reason(e) };
+    Reason::text(match e {
+        UpdateError::NotAllowed => "you don't have the right to do that",
+        UpdateError::NotUpdatable => {
+            "this computer wasn't started from a disk that can be updated; write the new version \
+             to a new stick instead"
+        }
+        UpdateError::NotReady => "the start-up disk isn't ready; try again in a moment",
+        UpdateError::NotAnUpdate => "that file isn't an update, or part of it is missing",
+        UpdateError::NotTrusted => {
+            "that update isn't signed by PrettyBigRock, or was changed since; it wasn't installed"
+        }
+        UpdateError::TooOld => "that version has a security flaw this one has fixed",
+        UpdateError::WrongComputer => "that update isn't for this kind of computer",
+        UpdateError::NotYet => {
+            "the version running is new itself, and still being tried; try again in a minute"
+        }
+        UpdateError::NoRoom => "there isn't room for it on the start-up disk",
+        UpdateError::CantRead => "the file can't be read",
+        UpdateError::DiskFailed => "the start-up disk can't be read or written (the log says why)",
+        UpdateError::Damaged => {
+            "what was written didn't read back the same, so it won't be used; the start-up disk \
+             may be failing"
+        }
+        UpdateError::Unknown(n) => {
+            return Reason::Text(format!("the update service gave error {n}"));
+        }
+    })
 }
 
 /// Why a `pbr.users` call failed.
@@ -284,6 +319,7 @@ pub fn users_reason(op: UsersOp, e: &CallError<UsersError>) -> Reason {
         },
         UsersError::NotReady => match op {
             UsersOp::Settings => "the input service isn't running; try again in a moment",
+            UsersOp::Update => "the update service isn't running; try again in a moment",
             _ => "that volume is still starting; try again in a moment",
         },
         UsersError::Failed => "the storage service failed (the log says why)",

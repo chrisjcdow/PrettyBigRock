@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
 use granite::Handle;
 use granite::endpoint::{Endpoint, Event};
+use granite::interface::CallError;
 use granite::lock::Lock;
 use granite::memory::Memory;
 use granite::notification::Notification;
@@ -43,8 +44,10 @@ use granite::process::{self, Process, Spawn, Spawned, State, role};
 use granite::sys::rights;
 use granite::time;
 use pbr_archive::Archive;
+use pbr_devices::machine::{FRAMEBUFFER_RECORD, Machine};
 use pbr_interfaces::pbr_supervisor::{self as supervisor, SupervisorError};
-use pbr_supervise::{Decision, History};
+use pbr_interfaces::pbr_update::{self as update, UpdateError};
+use pbr_supervise::{Decision, GoodStart, History};
 
 /// The services the root program supervises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,9 +66,11 @@ pub enum Kind {
     Acpi,
     /// The network service (note 0038).
     Network,
+    /// The update service (note 0042, section 6).
+    Update,
 }
 
-const KINDS: [Kind; 9] = [
+pub(crate) const KINDS: [Kind; 10] = [
     Kind::Devmgr,
     Kind::Storage,
     Kind::Users,
@@ -75,6 +80,7 @@ const KINDS: [Kind; 9] = [
     Kind::Power,
     Kind::Acpi,
     Kind::Network,
+    Kind::Update,
 ];
 
 impl Kind {
@@ -90,6 +96,7 @@ impl Kind {
             Kind::Power => "power",
             Kind::Acpi => "acpi",
             Kind::Network => "net",
+            Kind::Update => "update",
         }
     }
 
@@ -104,6 +111,7 @@ impl Kind {
             Kind::Power => 6,
             Kind::Acpi => 7,
             Kind::Network => 8,
+            Kind::Update => 9,
         }
     }
 
@@ -123,7 +131,8 @@ impl Kind {
     /// 0040) and its own; a screen's buffers are its driver's.
     /// The power service's is next to nothing. The ACPI service's holds the tables, the
     /// namespace and what one evaluation may create (16 MiB, note 0028, section 2), and its 4 MiB
-    /// stack.
+    /// stack. The update service's holds an update's manifest and signatures, a piece of a file at a
+    /// time, and a 1 MiB stack.
     fn budget(self) -> u64 {
         const MIB: u64 = 1024 * 1024;
         match self {
@@ -136,6 +145,7 @@ impl Kind {
             Kind::Power => MIB,
             Kind::Acpi => 24 * MIB,
             Kind::Network => 64 * MIB,
+            Kind::Update => 8 * MIB,
         }
     }
 }
@@ -177,6 +187,15 @@ pub const ACPI_POWER: u64 = 2;
 /// network, so only the users service (for the sandbox managers) has it, and the self-test.
 pub const NETWORK_CONTROL: u64 = 1;
 
+/// The badges of the update service's capabilities (`services/update`'s `USERS` and `ROOT`): the
+/// users service's, which administrators get copies of, for installing an update; and the root
+/// program's own, for saying that a start was good (note 0042, section 6).
+pub const UPDATE_USERS: u64 = 1;
+pub const UPDATE_ROOT: u64 = 2;
+/// The badge of `pbr.storage.boot` (`services/storage`'s `BOOT`): writing to the disk the machine
+/// starts from, which the update service alone may do.
+pub const STORAGE_BOOT: u64 = 3;
+
 /// Who may look up what (note 0018, section 2; the input service: note 0021, section 1; the
 /// display server: note 0024, section 1): the service, and the badge the capability carries
 /// (never 0). Nobody else may look up anything. The console's endpoint serves `pbr.terminal`:
@@ -204,6 +223,8 @@ pub(crate) fn rule(child: Kind, name: &str) -> Option<(Kind, u64)> {
         (Kind::Power, "acpi") => Some((Kind::Acpi, ACPI_POWER)),
         (Kind::Network, "devices") => Some((Kind::Devmgr, ANY_CLIENT)),
         (Kind::Users, "network") => Some((Kind::Network, NETWORK_CONTROL)),
+        (Kind::Users, "update") => Some((Kind::Update, UPDATE_USERS)),
+        (Kind::Update, "storage.boot") => Some((Kind::Storage, STORAGE_BOOT)),
         _ => None,
     }
 }
@@ -273,6 +294,10 @@ struct Inner {
     /// Signalled with a child's bit (its index) when it ends; bound to `endpoint`.
     ended: Notification,
     children: Vec<Child>,
+    /// Whether this start of the system is a good one, for the update service.
+    good: GoodStart,
+    /// The update service has written down that it is.
+    good_recorded: bool,
 }
 
 /// The supervisor: cheap to clone, shared between the root program's threads.
@@ -345,6 +370,8 @@ impl Supervisor {
             endpoint,
             ended,
             children: Vec::new(),
+            good: GoodStart::new(),
+            good_recorded: false,
         })));
         let s = sup.clone();
         granite::thread::spawn(move || s.run(&receiver))
@@ -386,6 +413,7 @@ impl Supervisor {
                 g.children
                     .iter()
                     .filter_map(|c| c.due)
+                    .chain(g.good.due())
                     .min()
                     .map_or(time::FOREVER, |t| time::after_ms(t.saturating_sub(now_ms())))
             };
@@ -404,8 +432,70 @@ impl Supervisor {
                     time::sleep_ms(10);
                 }
             }
-            self.0.lock().restart_due();
+            let good = {
+                let mut g = self.0.lock();
+                g.restart_due();
+                g.good.is_good(now_ms())
+            };
+            if good {
+                self.good_start();
+            }
         }
+    }
+
+    /// The system has come to a good start: the update service is told, which keeps the system
+    /// if it is an update on its one try (note 0042, section 5). On a thread of its own: the
+    /// update service looks up the disk through this very supervisor to answer.
+    fn good_start(&self) {
+        let sup = self.clone();
+        let started = granite::thread::spawn(move || {
+            // A service that was busy, or being restarted, is asked again; for as long as it takes,
+            // since an update that isn't kept is lost at the next start.
+            loop {
+                let ep = sup.client(Kind::Update, UPDATE_ROOT, 60);
+                let e = match ep {
+                    Ok(ep) => {
+                        let mut c = update::Client::new(ep);
+                        c.set_timeout_ms(600_000);
+                        match c.good() {
+                            Ok(_) => {
+                                granite::info!("supervisor: a good start.");
+                                sup.0.lock().good_recorded = true;
+                                return;
+                            }
+                            Err(CallError::Service(UpdateError::NotUpdatable)) => {
+                                granite::info!(
+                                    "supervisor: a good start; this disk can't be updated."
+                                );
+                                return;
+                            }
+                            Err(e) => format!("{e:?}"),
+                        }
+                    }
+                    Err(e) => e,
+                };
+                if sup.given_up(Kind::Update) {
+                    granite::error!("supervisor: a good start that can't be recorded: {e}");
+                    return;
+                }
+                granite::warn!("supervisor: recording a good start: {e}; asking again.");
+                time::sleep_ms(10_000);
+            }
+        });
+        if let Err(e) = started {
+            granite::error!("supervisor: can't record a good start: {e}");
+        }
+    }
+
+    /// Whether this start was found good, and the update service has written it down (for the
+    /// desktop boot's test).
+    pub fn good_start_recorded(&self) -> bool {
+        self.0.lock().good_recorded
+    }
+
+    /// Whether `kind` isn't running and won't be started again.
+    fn given_up(&self, kind: Kind) -> bool {
+        self.0.lock().child(kind).is_none_or(|c| c.retired && c.running.is_none())
     }
 
     // --------------------------------------------------------------------------------------
@@ -566,6 +656,8 @@ impl Inner {
             Kind::Power | Kind::Acpi => (rights::ALL, None),
             // Nor does the network service.
             Kind::Network => (rights::ALL, None),
+            // Nor does the update service.
+            Kind::Update => (rights::ALL, None),
         };
         let mut caps = vec![
             (role::OWN, own.0.into_raw(), own_rights, true),
@@ -610,6 +702,7 @@ impl Inner {
             }
         }
         let boot_partition = if kind == Kind::Storage { self.boot_partition() } else { None };
+        let system = if kind == Kind::Update { self.machine().map(|m| m.system) } else { None };
         let c = &mut self.children[i];
         let mut args = c.args.clone();
         if kind == Kind::Acpi && !self.acpi_args.is_empty() {
@@ -627,6 +720,11 @@ impl Inner {
             } else {
                 format!("{args} boot-partition={g}")
             };
+        }
+        // The update service is told which system the loader started (note 0042, Changes).
+        if kind == Kind::Update {
+            let system = format!("system={}", system.unwrap_or(0));
+            args = if args.is_empty() { system } else { format!("{args} {system}") };
         }
         if kind == Kind::Power && !self.power_args.is_empty() {
             args = if args.is_empty() {
@@ -696,10 +794,16 @@ impl Inner {
             match c.history.crashed(now_ms()) {
                 Decision::Restart { delay_ms } => {
                     c.restarts += 1;
+                    self.good.restarted(now_ms());
+                    // It would say so if the user could still work, but it is gone.
+                    if c.kind == Kind::Users {
+                        self.good.front(false, now_ms());
+                    }
                     c.due = Some(now_ms() + delay_ms);
                 }
                 Decision::GiveUp => {
                     c.retired = true;
+                    self.good.gave_up();
                     granite::error!(
                         "supervisor: {} ended too often; it is left stopped.",
                         c.kind.program()
@@ -725,20 +829,24 @@ impl Inner {
         }
     }
 
-    /// Starts `kind`: for the first time, or again after it was retired.
     /// The partition the loader was read from, as `pbr.storage` writes GUIDs, from the machine
     /// description (version 1.1, offset 48); `None` if the loader couldn't tell (all zeros).
     fn boot_partition(&self) -> Option<String> {
+        let m = self.machine()?;
+        (m.boot_partition != [0; 16]).then(|| pbr_partition::rules::guid_text(&m.boot_partition))
+    }
+
+    /// The kernel's description of the machine.
+    fn machine(&self) -> Option<Machine> {
         let (_, h) = self.devices.iter().find(|(r, _)| *r == role::MACHINE)?;
         let page = Memory(h.duplicate(rights::READ | rights::MAP).ok()?);
         let size = page.size().ok()?.min(4096) as usize;
         let mut b = vec![0u8; size];
         page.read(0, &mut b).ok()?;
-        let m = pbr_devices::machine::Machine::decode(&b, pbr_devices::machine::FRAMEBUFFER_RECORD)
-            .ok()?;
-        (m.boot_partition != [0; 16]).then(|| pbr_partition::rules::guid_text(&m.boot_partition))
+        Machine::decode(&b, FRAMEBUFFER_RECORD).ok()
     }
 
+    /// Starts `kind`: for the first time, or again after it was retired.
     fn start_child(&mut self, kind: Kind, args: &str) -> Result<(), String> {
         if !self.children.iter().any(|c| c.kind == kind) {
             self.children.push(Child {
@@ -858,6 +966,22 @@ impl supervisor::Server for Calls<'_> {
             Ok(i) => reply.ok(i.budget, i.budget.saturating_sub(i.used)),
             Err(_) => reply.err(SupervisorError::NotReady),
         });
+    }
+
+    fn front(&mut self, works: bool, reply: supervisor::front::Reply) {
+        let mut g = self.0.0.lock();
+        let users = caller(&g, reply.badge()).is_some_and(|i| g.children[i].kind == Kind::Users);
+        if users {
+            g.good.front(works, now_ms());
+            if works && g.good.is_spoiled() {
+                granite::warn!(
+                    "supervisor: the user can work, but a service was given up on, so this start \
+                     can't be a good one."
+                );
+            }
+        }
+        drop(g);
+        answered(if users { reply.ok() } else { reply.err(SupervisorError::NotAllowed) });
     }
 
     fn release_kept(&mut self, reply: supervisor::release_kept::Reply) {

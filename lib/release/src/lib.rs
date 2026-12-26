@@ -36,6 +36,10 @@ pub use keys::{Key, KeyList, SigningKeys, Trust};
 pub use manifest::{FileEntry, Manifest};
 pub use signatures::{Algorithm, KeyId, MAX_SIGNATURES, Signature, Signatures};
 
+/// The key list everything built from this repository trusts: both loaders and the update service.
+/// They are the public test keys, so a signature says only that the files are whole.
+pub const TRUSTED: &[u8] = include_bytes!("../../../keys/test/keys.txt");
+
 /// The longest manifest or key list read, in bytes.
 pub const MAX_TEXT: usize = 64 << 10;
 

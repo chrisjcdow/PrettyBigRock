@@ -43,8 +43,9 @@ fn machine_description() -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(b"PBRMACH\0");
     b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes()); // version 1.1: the boot partition, below
-    b.extend_from_slice(&(u32::from(m.ps2) | u32::from(msi) << 1).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes()); // version 1.2: which system started, in the flags
+    let flags = u32::from(m.ps2) | u32::from(msi) << 1 | crate::system() << 16;
+    b.extend_from_slice(&flags.to_le_bytes());
     b.extend_from_slice(&rsdp.to_le_bytes());
     b.extend_from_slice(&0u64.to_le_bytes()); // the device tree (not used before M10)
     b.extend_from_slice(&0u64.to_le_bytes());

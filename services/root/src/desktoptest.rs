@@ -38,6 +38,7 @@ use granite::time;
 use pbr_interfaces::pbr_sandbox::{self as sandbox, AppServices, FileRights, GrantReason};
 use pbr_interfaces::pbr_users::{self as users};
 use pbr_interfaces::pbr_users_debug::{self as users_debug, DebugError};
+use pbr_supervise::GOOD_AFTER_MS;
 
 /// How long a step driven by the runner may take: the runner types, clicks and takes
 /// screenshots on an emulated machine that may be slow.
@@ -467,6 +468,17 @@ fn all(sup: &Supervisor) -> Result<String, String> {
     // A note in an app's own folder, for the second boot to find.
     let (_, saver) = s.launch("wintest", "name=Saver save")?;
     ended(saver, "wintest save", Some(0), 120)?;
+
+    // The desktop has been up, with nothing restarting, for long enough: a good start (note 0042,
+    // Changes), which keeps an update. What follows would spoil it.
+    let end = time::after_ms(GOOD_AFTER_MS + 60_000);
+    while !sup.good_start_recorded() {
+        if time::now() > end {
+            return Err("the desktop's start was never found good".into());
+        }
+        time::sleep_ms(200);
+    }
+    done.push("a good start recorded");
 
     // Step 5: the display server ends again and again, until it is given up on: the console
     // takes its place, the users service starts the session again on its terminal, and the

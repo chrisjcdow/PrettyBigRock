@@ -35,7 +35,7 @@ use crate::network as net;
 use crate::{
     Command, Failure, FileShell, Fs, Item, Reason, SandboxOp, Space, Stat, UsersOp, apps, clock,
     facts, file_reason, help, network_error, network_reason, parse_line, sandbox_reason,
-    socket_error, sysinfo_reason, users_reason,
+    socket_error, sysinfo_reason, update_reason, users_reason,
 };
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -49,6 +49,7 @@ use pbr_interfaces::pbr_file as file;
 use pbr_interfaces::pbr_network::{self as network, NetworkError};
 use pbr_interfaces::pbr_sandbox as sandbox;
 use pbr_interfaces::pbr_sysinfo as sysinfo;
+use pbr_interfaces::pbr_update as update;
 use pbr_interfaces::pbr_users::{self as users, User, UserKind};
 use pbr_tls::stream::{StreamError, TlsStream};
 
@@ -67,6 +68,9 @@ const NO_GRANT: granite::interface::CallError<NetworkError> =
 /// How long a call to the users service or the sandbox manager may take before the shell gives
 /// up on it. (Checking a volume is one of them.)
 const SERVICE_TIMEOUT_MS: u64 = 60_000;
+/// Installing an update writes a whole system and reads it back: half an hour, for a very slow
+/// stick, in milliseconds.
+const UPDATE_TIMEOUT_MS: u64 = 1_800_000;
 /// And for `pbr.sysinfo`, which only reports what the system already knows.
 const SYSINFO_TIMEOUT_MS: u64 = 5_000;
 /// The longest a call to `pbr.network` may take: a lookup asks DNS servers in turn.
@@ -605,6 +609,11 @@ impl<C: Console> Shell<C> {
             Command::Shutdown => self.shutdown(),
             Command::PowerOff => self.power(false),
             Command::Reboot => self.power(true),
+            Command::Update(None) => self.show_plain(name, self.update_status()),
+            Command::Update(Some(file)) => {
+                let outcome = self.update(&file)?;
+                self.show(name, outcome)
+            }
         }
     }
 
@@ -974,6 +983,59 @@ impl<C: Console> Shell<C> {
                 let name = if restart { "reboot" } else { "poweroff" };
                 self.say(&format!("{name}: {reason}\n"))
             }
+        }
+    }
+
+    // ---- Updating the system (pbr.update; note 0042, section 6) ----
+
+    /// The update service, for administrators.
+    fn update_service(&self) -> Result<update::Client, Reason> {
+        let service = self.users_service()?;
+        let ep = service.update().map_err(|e| users_reason(UsersOp::Update, &e))?;
+        let mut c = update::Client::new(ep);
+        c.set_timeout_ms(UPDATE_TIMEOUT_MS);
+        Ok(c)
+    }
+
+    /// `update`: what is running, and what is waiting.
+    fn update_status(&self) -> Result<String, Reason> {
+        let s = self.update_service()?.status().map_err(|e| update_reason(&e))?;
+        Ok(format::update_status(&s))
+    }
+
+    /// `update FILE`: installs it, to be tried at the next start.
+    fn update(&self, typed: &str) -> Result<Result<String, Failure>, Gone> {
+        let service = match self.update_service() {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(Failure::new(typed, e))),
+        };
+        // It only reads the file, so that is all it is given.
+        let opened = self.files.absolute(typed).and_then(|path| {
+            let disk = &self.files.fs().0;
+            disk.open(&path, READ).map_err(|e| Failure::new(typed, files_reason(e)))
+        });
+        let file = match opened {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
+        };
+        self.say("Checking and installing the update. This can take a few minutes...\n")?;
+        let file = Endpoint(file.into_handle());
+        Ok(match service.install(file) {
+            Ok(version) => Ok(format!(
+                "PrettyBigRock {version} is installed. Restart to start it (reboot does that).\n\
+                 If it doesn't work, restart once more and this version is back.\n"
+            )),
+            Err(e) => Err(Failure::new(typed, update_reason(&e))),
+        })
+    }
+
+    /// The user can work: the shell on the console's terminal says so once its first words are on
+    /// the screen (`pbr.users`, `ready`).
+    pub fn ready(&self) {
+        if let Some(u) = &self.users
+            && let Err(e) = u.ready()
+        {
+            granite::warn!("shell: saying it is ready: {e}");
         }
     }
 

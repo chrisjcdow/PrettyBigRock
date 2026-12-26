@@ -483,13 +483,19 @@ enum Boot {
     Second,
     /// The same disks again: dana is logged in; the start menu shuts the machine down.
     Dana,
-    /// From the `text desktoptest` image: the shell, which turns the machine off.
+    /// From the `text desktoptest` image: the shell, which installs an update and restarts the
+    /// machine (note 0042, section 6).
     Text,
+    /// The same disks again: the update has its one try, and comes to a good start.
+    Tried,
+    /// The same disks again: the update starts as the system in use, and the shell turns the
+    /// machine off.
+    Kept,
 }
 
-/// Boots `cfg` four times (note 0024, section 11): from `image` (made with `desktoptest` on
-/// its command line) on fresh disks, then on the same disks twice again, then from
-/// `text_image` (`text desktoptest`). Returns what the machines wrote to their serial ports.
+/// Boots `cfg` six times (note 0024, section 11): from `image` (made with `desktoptest` on
+/// its command line) on fresh disks, then on the same disks twice again, then from a copy of
+/// `text_image` (`text desktoptest`), three times on the same disks. Returns what the machines wrote to their serial ports.
 pub fn test(
     cfg: &Config,
     image: &Path,
@@ -498,12 +504,22 @@ pub fn test(
     limit: Duration,
 ) -> Result<String, String> {
     let mut all = String::new();
+    // (A copy, since an update is written to it.)
+    let text_copy = &work.join("update.img");
+    fs::copy(text_image, text_copy).map_err(|e| format!("{}: {e}", text_copy.display()))?;
     for (boot, img, name) in [
         (Boot::First, image, "desktop"),
         (Boot::Second, image, "desktop-again"),
         (Boot::Dana, image, "desktop-dana"),
-        (Boot::Text, text_image, "desktop-text"),
+        (Boot::Text, text_copy, "desktop-text"),
+        (Boot::Tried, text_copy, "update-tried"),
+        (Boot::Kept, text_copy, "update-kept"),
     ] {
+        // `PBR_DESKTOP_ONLY=text` runs just the text-mode boots, and the update they install.
+        let text = matches!(boot, Boot::Text | Boot::Tried | Boot::Kept);
+        if !text && std::env::var("PBR_DESKTOP_ONLY").is_ok_and(|v| v == "text") {
+            continue;
+        }
         eprintln!("  ({name})");
         let mut run = Run::start(cfg, img, work, limit, boot, name)?;
         let result = run.steps(boot);
@@ -538,6 +554,9 @@ impl<'a> Run<'a> {
         let clock = if boot == Boot::Dana { LONDON_SPRING - CLOCK_LEAD } else { host_seconds() };
         let (mut cmd, testnet) =
             qemu::command_on(cfg, image, work, true, fresh, true, Some(clock))?;
+        if matches!(boot, Boot::Text | Boot::Tried | Boot::Kept) {
+            cmd = qemu::keeping(&cmd, image);
+        }
         cmd.args(["-display", "none", "-monitor", "none"]);
         let two = cfg.screens == Screens::TwoVirtioGpu;
         let vnc_path = work.join(format!("vnc-desktop-{tag}.sock"));
@@ -601,7 +620,22 @@ impl Run<'_> {
     /// test failed, the kernel stopped or QEMU ended, and after `STEP` (or the whole boot's
     /// limit) if it never shows.
     fn wait(&mut self, what: &str, ready: impl Fn(&str) -> bool) -> Result<String, String> {
-        let end = Instant::now() + STEP;
+        self.wait_up_to(STEP, what, ready)
+    }
+
+    /// Waits for a line containing `line` that may take longer than a step.
+    fn wait_for(&mut self, line: &str, limit: Duration) -> Result<(), String> {
+        eprintln!("  (waiting for: {line})");
+        self.wait_up_to(limit, line, |t| t.contains(line)).map(|_| ())
+    }
+
+    fn wait_up_to(
+        &mut self,
+        limit: Duration,
+        what: &str,
+        ready: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
+        let end = Instant::now() + limit;
         loop {
             let text = self.text();
             if ready(&text) {
@@ -836,6 +870,8 @@ impl Run<'_> {
             Boot::Second => self.second(),
             Boot::Dana => self.dana(),
             Boot::Text => self.text_mode(),
+            Boot::Tried => self.update_tried(),
+            Boot::Kept => self.update_kept(),
         }
     }
 
@@ -1531,18 +1567,60 @@ impl Run<'_> {
         }
     }
 
-    /// The text-mode boot: the console instead of the display server, and the shell on it.
+    /// The text-mode boot: the console instead of the display server, and the shell on it, which
+    /// refuses to install what isn't an update, and installs what is.
     fn text_mode(&mut self) -> Result<(), String> {
+        self.text_up()?;
+        self.shell("update \"/Volumes/PBR BOOT/PBR/cmdline.txt\"")?;
+        self.line("that file isn't an update, or part of it is missing")?;
+        self.shell("update \"/Volumes/PBR BOOT/UPDATE.PBU\"")?;
+        // Over 100 MiB written and read back, on an emulated machine.
+        self.wait_for("+update is installed", Duration::from_secs(900))?;
+        self.shell("update")?;
+        self.line("+update starts at the next restart")?;
+        self.shell("reboot")?;
+        self.stopped("guest-reset")
+    }
+
+    /// The update's one try: it is kept after a minute of nothing going wrong.
+    fn update_tried(&mut self) -> Result<(), String> {
+        self.line("Slot B: PrettyBigRock")?;
+        self.line("an update, signed and whole; trying it once")?;
+        self.text_up()?;
+        self.shell("update")?;
+        self.line("It is new here, and being tried")?;
+        self.wait_for("the system in slot B is now the one in use", Duration::from_secs(300))?;
+        self.shell("reboot")?;
+        self.stopped("guest-reset")
+    }
+
+    /// The start after that: slot B, and nothing to try.
+    fn update_kept(&mut self) -> Result<(), String> {
+        let text = self.line("Slot B: PrettyBigRock")?;
+        if text.contains("trying it once") {
+            return Err("the update is being tried again, after a good start".into());
+        }
+        self.text_up()?;
+        self.shell("update")?;
+        self.line("+update, from slot B.")?;
+        let text = self.line("No update is waiting.")?;
+        if text.contains("being tried") {
+            return Err("the update is still being tried, after a good start".into());
+        }
+        self.shell("poweroff")?;
+        self.line("users: chris asked to turn the computer off")?;
+        self.stopped("guest-shutdown")
+    }
+
+    /// Waits for the shell in text mode, and the keyboard the runner types on.
+    fn text_up(&mut self) -> Result<(), String> {
         self.line("Desktop test: text mode")?;
         // The shell's prompt can come before the input service has the keyboard the runner
         // types on (seen with release builds, whose shell starts sooner): keys sent before then
         // go nowhere.
         let keyboard =
             if self.cfg.usb_desktop() { "QEMU USB Keyboard" } else { "QEMU Virtio Keyboard" };
-        self.line(&format!("input: using {keyboard}"))?;
-        self.shell("poweroff")?;
-        self.line("users: chris asked to turn the computer off")?;
-        self.stopped("guest-shutdown")
+        self.line(&format!("input: using {keyboard}")).map(|_| ())
     }
 
     /// Waits for a description from the gallery that `ok` accepts, and returns it.

@@ -406,6 +406,8 @@ fn with_system_volume(sup: &Supervisor, u: &Users, storage: &Storage) -> Result<
     let no = UsersError::NotAllowed;
     refused("alice listing users", alice.users.list(), no)?;
     refused("alice listing volumes", alice.users.volumes(), no)?;
+    refused("alice asking for the update service", alice.users.update(), no)?;
+    refused("alice saying her screen is ready", alice.users.ready(), no)?;
     refused("alice adding a user", alice.users.add(&user("eve", UserKind::Admin, "Eve")), no)?;
     refused("alice setting up a volume", alice.users.setup(home.id, "eve"), no)?;
     refused("alice formatting", alice.users.format(home.id, "X"), no)?;

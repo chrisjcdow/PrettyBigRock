@@ -98,6 +98,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("pbr-input", "input", "input"),
     ("pbr-netservice", "net", "net"),
     ("pbr-power", "power", "power"),
+    ("pbr-updateservice", "update", "update"),
     ("pbr-console", "console", "console"),
     ("pbr-display-server", "display", "display"),
     ("pbr-rockfs-server", "rockfs", "rockfs"),
@@ -865,6 +866,8 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
     }
     fs::create_dir_all(root.join(format!("build/{profile}"))).map_err(|e| e.to_string())?;
     let (mbr, bios) = bios_loader(root, tc, release)?;
+    let broken: Vec<Vec<u8>> =
+        archives.iter().map(|a| without_a_display(&a.plain)).collect::<Result<_>>()?;
     let mut paths = Vec::new();
     for (name, base, stick) in [
         ("prettybigrock.img", "", false),
@@ -873,6 +876,8 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         ("prettybigrock-texttest.img", "text desktoptest", false),
         ("prettybigrock-stick.img", "", true),
         ("prettybigrock-stick-selftest.img", "selftest", true),
+        // For the test that a broken update is taken back.
+        (BROKEN_UPDATE, "", false),
     ] {
         let words: Vec<&str> =
             base.split_whitespace().chain(extra.split_whitespace().filter(|_| stick)).collect();
@@ -892,24 +897,56 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
             system.extend(microcode::esp_files(m));
         }
         system.extend(fw.esp.iter().map(|(p, d)| (p.clone(), &d[..])));
-        let (system, manifest, signatures) = slot::signed(root, &system)?;
+        // The ordinary system also as an update file, and in the text-mode test image one to install
+        // (as a version of its own, so that it can be told from the one that is there).
+        if name == "prettybigrock.img" {
+            let update = slot::update(root, version, &system)?;
+            write_out(root, &format!("build/{profile}/prettybigrock-{version}.pbu"), &update)?;
+        }
+        let next = if name == "prettybigrock-texttest.img" {
+            Some(slot::update(root, &format!("{version}{TEST_UPDATE}"), &system)?)
+        } else {
+            None
+        };
+        let update = if name == BROKEN_UPDATE {
+            let mut b = system.clone();
+            for (arch, bad) in ARCHES.iter().zip(&broken) {
+                let path = format!("{}/startup.arc", arch.name);
+                b.iter_mut().filter(|(p, _)| *p == path).for_each(|(_, d)| *d = bad);
+            }
+            Some(slot::signed(root, &format!("{version}+broken"), &b)?)
+        } else {
+            None
+        };
+        let (system, manifest, signatures) = slot::signed(root, version, &system)?;
         let mut files: Vec<(String, &[u8])> = vec![
             ("PBR/A/manifest".into(), manifest.as_bytes()),
             ("PBR/A/manifest.sig".into(), signatures.as_bytes()),
             ("PBR/cmdline.txt".into(), cmdline),
         ];
         files.extend(system.iter().map(|(p, d)| (format!("PBR/A/{p}"), *d)));
+        if let Some((system, manifest, signatures)) = &update {
+            files.push(("PBR/B/manifest".into(), manifest.as_bytes()));
+            files.push(("PBR/B/manifest.sig".into(), signatures.as_bytes()));
+            files.extend(system.iter().map(|(p, d)| (format!("PBR/B/{p}"), *d)));
+        }
+        if let Some(next) = &next {
+            files.push(("UPDATE.PBU".into(), next));
+        }
         for (arch, loader) in ARCHES.iter().zip(&loaders) {
             files.push((format!("EFI/BOOT/{}", arch.uefi_file), loader));
         }
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), *d)).collect();
-        let img = image::build(&image::Contents {
+        let mut img = image::build(&image::Contents {
             mbr_code: &mbr,
             bios_partition: &bios,
             esp_files: &refs,
             system_volume: stick.then_some(&system_volume[..]),
             version,
         })?;
+        if update.is_some() {
+            image::write_state(&mut img, &pbr_slots::State::new().installed());
+        }
         let rel = format!("build/{profile}/{name}");
         image::write_sparse(&root.join(&rel), &img)?;
         println!("built {rel} ({} MiB)", img.len() >> 20);
@@ -924,8 +961,25 @@ fn build_all(root: &Path, tc: &Toolchain, release: bool, extra: &str) -> Result<
         desktop: paths.remove(0),
         text: paths.remove(0),
         stick: paths.remove(0),
+        broken: paths.remove(1),
     })
 }
+
+/// An image whose waiting update is one that has no working display server.
+const BROKEN_UPDATE: &str = "prettybigrock-broken-update.img";
+
+/// The start-up archive with another program in the display server's place, which ends at once each
+/// time it is started: as an update that breaks the desktop would be.
+fn without_a_display(archive: &[u8]) -> Result<Vec<u8>> {
+    let a = pbr_archive::Archive::parse(archive).map_err(|e| format!("the archive: {e}"))?;
+    let shell = a.find("apps/shell").ok_or("the archive has no shell")?.data;
+    let files: Vec<(&str, &[u8])> =
+        a.entries().map(|e| (e.name, if e.name == "display" { shell } else { e.data })).collect();
+    pbr_archive::build(&files).map_err(|e| format!("the start-up archive: {e}"))
+}
+
+/// What the version of the update on the text-mode test image has after this one's.
+const TEST_UPDATE: &str = "+update";
 
 /// The boot disk images [`build_all`] makes.
 struct Images {
@@ -939,6 +993,8 @@ struct Images {
     text: PathBuf,
     /// The USB stick image, with the extra command-line words.
     stick: PathBuf,
+    /// The ordinary image with a broken update waiting ([`BROKEN_UPDATE`]).
+    broken: PathBuf,
 }
 
 /// The words `PBR_CMDLINE` adds to the stick images' command lines.
@@ -1076,7 +1132,11 @@ fn desktop_boot(cfg: &qemu::Config, imgs: &Images, work: &Path, failed: &mut Vec
     let _ = std::io::stdout().flush();
     match desktop::test(cfg, &imgs.desktop, &imgs.text, work, BOOT_TEST_LIMIT)
         .and_then(|_| after_ahci(cfg, work))
-    {
+        // (On one configuration: it is the same code on all of them, and takes two starts.)
+        .and_then(|()| match cfg.arch == "x86_64" && !cfg.bios {
+            true => verified::broken_update(cfg, &imgs.broken, work),
+            false => Ok(()),
+        }) {
         Ok(_) => println!("ok"),
         Err(e) => {
             println!("FAILED");

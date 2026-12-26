@@ -147,6 +147,17 @@ flexible enum SystemState {
 /// (A compatible addition to version 1.)
 @17 fn network_control() -> (control: handle<pbr.network.control>) error UsersError;
 
+/// The update service's `pbr.update` (docs/design/0042-releases-people-can-trust.md, section 6), to
+/// install a new version of the system. Administrators only, through the session's own
+/// capability. `NotReady` while the service isn't running. (A compatible addition to version 1.)
+@18 fn update() -> (update: handle<pbr.update>) error UsersError;
+
+/// The user at the screen can work: the desktop says so once its first picture is on the screen,
+/// and the shell on the console's terminal once it has shown its first words. An update that
+/// never gets here is taken back at the next start (note 0042, Changes). `NotAllowed` from any
+/// other session or app. (A compatible addition to version 1.)
+@19 fn ready() -> () error UsersError;
+
 /// What can go wrong.
 flexible enum UsersError {
     /// Only administrators may.
