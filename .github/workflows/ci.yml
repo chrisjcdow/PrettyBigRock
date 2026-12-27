@@ -20,11 +20,25 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 dosfstools mtools acpica-tools sbsigntool
-          sudo apt-get install -y busybox bind9-dnsutils curl iputils-ping ethtool iproute2 ntpsec-ntpdig
+          sudo apt-get install -y busybox bind9-dnsutils curl iputils-ping ethtool iproute2 ntpsec-ntpdig gdb zstd
+      # QEMU itself crashes now and then on x86-64 UEFI, too seldom to wait for in a Stress run
+      # (docs/STATUS.md), so here too its core dump is kept, with a backtrace.
+      - name: Keep core dumps from crashed programs, in one folder
+        run: |
+          sudo mkdir -p /var/tmp/cores
+          sudo chmod 1777 /var/tmp/cores
+          # %E: the program's path, with '/' as '!'; %p: its process number.
+          sudo sysctl -w kernel.core_pattern='/var/tmp/cores/core.%E.%p'
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - name: Check, test, build, and boot every configuration
-        run: cargo xtask ci
+        run: |
+          # No limit on a core dump's size, for QEMU and everything else this shell starts.
+          ulimit -c unlimited
+          cargo xtask ci
+      - name: Backtraces from QEMU's core dumps
+        if: failure()
+        run: .github/scripts/qemu-backtraces.sh /var/tmp/cores
       - name: Keep the boot disk images and the boot test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -35,6 +49,14 @@ jobs:
             build/qemu/serial-*.txt
             build/qemu/desktop-*.txt
             build/qemu/*.registers.txt
+      # (Apart from the images: one more folder above there would change every path inside.)
+      - name: Keep the core dumps
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prettybigrock-2-cores
+          path: /var/tmp/cores/
+          if-no-files-found: ignore
 
   reproduce:
     # The same commit must give the same bytes wherever, whenever and by whomever it is built

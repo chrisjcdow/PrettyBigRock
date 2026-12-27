@@ -88,7 +88,9 @@ had its loaders' partition opened for writing (note 0030, Changes). **The plante
 27 December), and the same run found that the log was no longer kept once storage had restarted (note 0032,
 Changes), also fixed. **Each restart of the network service also cost 64 MiB** until the session ended
 (note 0038, Changes), fixed. The growth the leak run flagged in endpoints and the root program's budget comes from the planted leak
-itself, which keeps old network services alive. A
+itself, which keeps old network services alive. CI's run on `fb1b495` had 7 boots of 8 pass; in the
+eighth, x86-64 UEFI's self-test, QEMU 8.2.2 itself crashed (SIGSEGV) just after the device manager started,
+the fault known since M6. CI now keeps a crashed QEMU's core dump and backtrace, as Stress does. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub
@@ -178,7 +180,7 @@ screenshots and photo wallpapers, our own image writer, the time zone database a
 types, fuzzing and signed releases from note 0033) need notes drafted and walked through with
 Chris. Small things left from M7, for M8's first stage: give log records their real level
 (every record is "info" now, even a failure); the serial-cable checks when the cable comes;
-a backtrace of GitHub's QEMU SIGSEGV if it happens again (Stress keeps cores now); the logo,
+a backtrace of GitHub's QEMU SIGSEGV if it happens again (Stress and CI keep cores now); the logo,
 after Chris's feedback on the sketches. Earlier, 4 December 2026 (M7 stage 7 under way). Earlier, 3 December 2026 (M7, Roxy visit 2). Earlier, 30 November 2026 (M7 stage 6 done). Earlier, 23 November 2026 (session 26): **M6 is done: `2.0.0-alpha.1` is released** (a
 pre-release on GitHub, tag `v2.0.0-alpha.1`, `m6` merged into `main`). The last part of stage
 10b gave the release a ready-made system disk and a **Welcome** window (note 0024, section 6a)

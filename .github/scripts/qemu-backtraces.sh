@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Turns the core dumps left by QEMU crashes into backtraces, for the Stress workflow.
+# Turns the core dumps left by QEMU crashes into backtraces, for the Stress and CI workflows.
 #
 # Now and then QEMU itself crashes with SIGSEGV on GitHub's runners (STATUS, "Left open").
 # A crash in the emulator is QEMU's bug, but PrettyBigRock may be what sets it off, so we want
