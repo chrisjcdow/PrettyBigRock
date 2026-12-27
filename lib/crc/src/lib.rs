@@ -16,7 +16,11 @@
 
 /// The table of each byte's CRC, worked out when the program is compiled: a `const fn` is a
 /// function Rust can run at compile time, so the table costs nothing at run time.
-const TABLE: [u32; 256] = {
+///
+/// It's a `static`, not a `const`: a `static` is one table at one address, which `update` reads
+/// from. A `const` is a value the compiler may write out afresh wherever it's used, and in a
+/// debug build it did: all 1,024 bytes were copied to the stack for every byte checksummed.
+static TABLE: [u32; 256] = {
     let mut t = [0u32; 256];
     let mut i = 0;
     while i < 256 {

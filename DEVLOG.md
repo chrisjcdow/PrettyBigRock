@@ -2421,3 +2421,9 @@ allowed for the stick to appear ran out just before the storage service noticed 
 
 27 December, stage 9: **a stick for trying Secure Boot on a real PC** (note 0043, Changes): `cargo xtask
 secure-boot-trial`, with a key made for it and written nowhere. The visit is optional, and Chris's to choose.
+
+27 December: **checksums copied their whole table for every byte.** One CI run failed on ARM64 at EL2:
+Paint took over two minutes to open a screenshot (runs that passed took up to 110 seconds of the 120
+allowed). The registers showed a core copying 1,024 bytes to the stack: CRC-32's table was a `const`,
+which a debug build writes out afresh at each use. It's a `static` now, and the crate is optimised in
+debug builds, as the other byte-by-byte code is.

@@ -226,6 +226,11 @@ opt-level = 2
 [profile.dev.package.pbr-archive]
 opt-level = 2
 
+# CRC-32 goes over every byte of every picture, RockFS block and partition table. On an emulated
+# ARM64 machine, checksumming one screenshot unoptimised took up to two minutes.
+[profile.dev.package.pbr-crc]
+opt-level = 2
+
 [profile.release]
 panic = "abort"
 debug = true
