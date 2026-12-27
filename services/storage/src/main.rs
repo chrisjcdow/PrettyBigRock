@@ -888,9 +888,11 @@ impl Storage {
     }
 
     /// Whether `v` is the EFI system partition the machine starts from, which only the update
-    /// service writes to: it holds the loaders, which nothing checks on most machines.
+    /// service writes to: it holds the loaders, which nothing checks on most machines. Asked of
+    /// what the disk holds, not of which disk was started from: the stick pulled out and put back
+    /// is another disk by then, and its loaders need keeping as much.
     fn is_system(&self, v: &Volume) -> bool {
-        v.part_type == Some(pbr_partition::ESP_GPT_TYPE) && self.boot.is_boot(v.disk)
+        v.part_type == Some(pbr_partition::ESP_GPT_TYPE) && self.boot.holds(v.disk)
     }
 
     /// The boot disk's BIOS boot partition, and where in it the boot state starts.
@@ -1538,7 +1540,9 @@ impl Boot<'_> {
     fn parts(&self) -> Result<(Endpoint, Endpoint), BootError> {
         self.there()?;
         let s = &*self.0;
-        let v = s.volumes.iter().find(|v| s.is_system(v)).ok_or(BootError::NoPartitions)?;
+        // (`is_system` is true of a copy of the stick too, which isn't to be updated.)
+        let ours = |v: &&Volume| s.is_system(v) && s.boot.is_boot(v.disk);
+        let v = s.volumes.iter().find(ours).ok_or(BootError::NoPartitions)?;
         s.boot_state().ok_or(BootError::NoPartitions)?;
         let root = match (&v.server, v.state) {
             (Some(Server { root: Some(root), .. }), VolumeState::Ready) => root,

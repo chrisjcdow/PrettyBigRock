@@ -477,6 +477,10 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
 
 ## Changes
 
+- 27 December 2026 (M8 stage 11, the capability review): the rule below holds for **every disk that has
+  the boot partition**, not only the one the machine started from. The boot stick pulled out and put back
+  is a new disk, and its loaders' partition was then opened for writing. Only the disk started from is
+  ever updated, as before.
 - 26 December 2026 (M8 stage 9, note 0042): **the EFI system partition the machine starts from is
   read-only for everyone but the update service**, an exception to section 6's first rule. `Access`
   gains `System @4`; the rest of the boot disk is written as before.

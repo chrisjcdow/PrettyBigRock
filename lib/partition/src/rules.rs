@@ -197,6 +197,13 @@ impl BootDisk {
         self.answer() == Answer::Found(disk)
     }
 
+    /// Whether `disk` holds the partition the machine started from, whatever the answer has
+    /// settled on. It is true of more than [`is_boot`](BootDisk::is_boot): of the same stick
+    /// pulled out and put back, which is a new disk with a new number by then, and of a copy of it.
+    pub fn holds(&self, disk: u32) -> bool {
+        self.holders.contains(&disk)
+    }
+
     /// Whether `disk` is one of two that both look like it (and so is left alone).
     pub fn doubtful(&self, disk: u32) -> bool {
         match &self.settled {
@@ -335,6 +342,20 @@ mod tests {
         b.time_up();
         assert_eq!(b.answer(), Answer::NotExpected);
         assert!(!b.is_boot(3) && !b.doubtful(3));
+    }
+
+    #[test]
+    fn the_boot_stick_put_back_still_holds_the_boot_partition() {
+        let mut b = BootDisk::new(true);
+        b.appeared(7);
+        b.decide();
+        b.gone(7);
+        assert!(!b.holds(7));
+        // Put back: a new disk, which isn't the one started from, but its loaders are as they were.
+        b.appeared(9);
+        assert!(b.holds(9) && !b.is_boot(9));
+        // Any other stick holds nothing.
+        assert!(!b.holds(8));
     }
 
     #[test]
