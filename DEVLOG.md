@@ -2427,3 +2427,10 @@ Paint took over two minutes to open a screenshot (runs that passed took up to 11
 allowed). The registers showed a core copying 1,024 bytes to the stack: CRC-32's table was a `const`,
 which a debug build writes out afresh at each use. It's a `static` now, and the crate is optimised in
 debug builds, as the other byte-by-byte code is.
+
+27 December, **stage 10 begins: clocks for other worlds** (note 0044). The catalogue is in `data/worlds`: 48
+worlds, each with its sources, compiled by `cargo xtask worlds` into `lib/worlds`, which says where each is,
+how long its light takes, and the time of day there. Its answers were compared with 557 from JPL Horizons and
+agreed at the first try, to within two minutes. The comparison also showed that JPL uses finer spin rates
+for Ceres and Vesta than the IAU's report. A comment's claim that a spacecraft's path holds for 25 years
+was false for New Horizons until its path was taken in steps; it is a test now.

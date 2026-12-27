@@ -47,6 +47,8 @@ pbr-rockfs = { path = "../lib/rockfs" }
 pbr-rtl8168 = { path = "../lib/rtl8168" }
 pbr-shell = { path = "../lib/shell" }
 pbr-tz = { path = "../lib/tz" }
+pbr-worlds = { path = "../lib/worlds" }
+pbr-worlds-compiler = { path = "../lib/worlds-compiler" }
 pbr-tls = { path = "../lib/tls" }
 pbr-http = { path = "../lib/http" }
 pbr-x509 = { path = "../lib/x509" }
@@ -237,6 +239,13 @@ bench = false
 [[bin]]
 name = "release"
 path = "fuzz_targets/release.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worlds"
+path = "fuzz_targets/worlds.rs"
 test = false
 doc = false
 bench = false

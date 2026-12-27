@@ -17,6 +17,7 @@
 //! cargo xtask release FILE PARTS              make a signed release (note 0042)
 //! cargo xtask classic                         build and test PrettyBigRock 1.x (classic/)
 //! cargo xtask tzdata                          compile the time zone database into lib/tz (note 0041)
+//! cargo xtask worlds                          compile the catalogue of worlds into lib/worlds (note 0044)
 //! cargo xtask roots                           Mozilla's root store into lib/x509 (note 0039)
 //! cargo xtask writer                          the image writer for Windows and Linux (note 0042)
 //! cargo xtask microcode                       fetch Intel's microcode updates (note 0027)
@@ -56,6 +57,7 @@ mod testdisks;
 mod tzdata;
 mod verified;
 mod vnc;
+mod worlds;
 mod writers;
 
 /// A processor family PrettyBigRock is built for.
@@ -318,6 +320,8 @@ const HOST_CRATES: &[&str] = &[
     "pbr-net",
     "pbr-netdev",
     "pbr-tz",
+    "pbr-worlds",
+    "pbr-worlds-compiler",
     "pbr-ranges",
     "pbr-release",
     "pbr-rockfs",
@@ -393,6 +397,7 @@ fn run(args: &[String]) -> Result {
         "fuzz" => fuzz::run(&root),
         "timing" => timing(&root),
         "tzdata" => tzdata::run(&root),
+        "worlds" => worlds::run(&root),
         "roots" => roots::run(&root),
         "writer" => writers::run(&root, &Toolchain::find(&root)?),
         "secure-boot-trial" => {
@@ -487,6 +492,7 @@ PrettyBigRock build tool
   cargo xtask interfaces                 print the code generated from interfaces/
   cargo xtask tzdata                     check data/tzdata's SHA-512s and compile it into
                                          lib/tz/src/zones.bin (note 0041), saying what changed
+  cargo xtask worlds                     compile data/worlds into lib/worlds/src/table.rs (note 0044)
   cargo xtask roots                      check data/roots's SHA-256 and turn Mozilla's roots for
                                          websites into lib/x509/src/roots.bin (note 0039)
   cargo xtask writer                     build the image writer as people download it, for Windows
@@ -1557,6 +1563,7 @@ fn licence_for(rel: &Path) -> &'static str {
         || under("lib/browse/")
         || under("lib/bmp/")
         || under("lib/tz/")
+        || under("lib/worlds/")
         || under("lib/mime/")
         || under("lib/socket/")
         || under("lib/crypto/")

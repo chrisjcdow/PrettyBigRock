@@ -156,5 +156,24 @@ world Venus
 
 ## Changes
 
+- 27 December 2026, on building the catalogue and `lib/worlds`:
+  - **The format** is written down in `data/worlds/README.md`, a little changed from the sketch
+    in section 1. It is compiled to Rust source (`lib/worlds/src/table.rs`), which the compiler
+    checks, so nothing reads a table at run time; `lib/worlds-compiler` is the reader, and fuzzed.
+  - **A moon is where its planet is**, and needs no orbit of its own: that changes the time by
+    under a minute and the distance by a few seconds of light. The Moon has its mean distance.
+  - **Dwarf planets, asteroids and 67P** use JPL's orbit for the nearest of many dates, since the
+    planets pull their orbits about. Distances outside those dates aren't given.
+  - **How close it is** (against 557 answers from Horizons, 1950 to 2100): distances within 15
+    seconds of light; times within 2 minutes for every planet and moon, and between 2000 and 2050
+    within 3 for Ceres and 10 for Vesta, whose published spin differs from the one JPL uses now.
+  - **Three have no time of day today**: Ryugu (no public source we found says which way it faces
+    at a moment), 67P (known only while Rosetta watched, in 2014 and 2015), and, from 2030, Bennu
+    (its spin is speeding up).
+  - **All counts of years start in 2000**, those of other stars' planets too; such a year starts
+    when the planet passes in front of its star as seen from here.
+  - **Local solar time runs forwards on every world**: where the Sun rises in the west, places
+    to the west have their morning first. On Mercury the Sun stops and goes back for a few days
+    around its closest point, and the clock does too, since that is what the sky does.
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.

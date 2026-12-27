@@ -1,0 +1,30 @@
+world Earth
+  kind home
+  orbits Sun
+  elements 1.00000018 0.01673163 -0.00054346 100.46691572 102.93005885 -5.11260389
+  rates -0.00000003 -0.00003661 -0.01337178 35999.37306329 0.31795260 -0.24123856
+  surface yes
+  note "Home."
+  source "JPL, Approximate Positions of the Planets, table 2 (3000 BC to AD 3000)"
+
+world Moon
+  kind moon
+  orbits Earth
+  away 384400
+  pole 269.9949 0.0031 66.5392 0.013
+  spin 38.3213 13.17635815
+  wobble 125.045 -1935.5364525 -3.8787 1.5419 3.561
+  wobble 250.089 -3871.072905 -0.1204 0.0239 0.1208
+  wobble 260.008 475263.3328725 0.07 -0.0278 -0.0642
+  surface yes
+  sure 2
+  place Tranquility 0.6741N 23.4732E "Tranquility Base, where Apollo 11 landed in 1969"
+  place Tycho 43.2958S 11.2153W "Tycho crater"
+  place Tianhe 45.45S 177.6E "Statio Tianhe on the far side, where Chang'e 4 landed in 2019"
+  place Shiv_Shakti 69.3734S 32.3198E "Statio Shiv Shakti, near the south pole, where Chandrayaan-3 landed in 2023"
+  note "A day lasts 29.5 Earth days, so a night is two weeks long."
+  source "IAU report on rotation, 2015: Archinal and others 2018, Celest. Mech. Dyn. Astr. 130:22"
+  source "IAU Gazetteer of Planetary Nomenclature"
+  source "Mean distance: JPL, Planetary Satellite Mean Elements"
+
+# Mars's time is kept exactly, by NASA's Mars24 method, in lib/tz (note 0041).

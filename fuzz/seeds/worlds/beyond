@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Christopher Cameron-Dow
+#
+# Worlds beyond the Sun's, for lib/worlds. No time of day is known for any of them. This research has
+# made use of the NASA Exoplanet Archive, which is operated by the California Institute of Technology,
+# under contract with the National Aeronautics and Space Administration under the Exoplanet
+# Exploration Program. See data/worlds/README.md.
+
+world Proxima_Centauri/b
+  kind exoplanet
+  orbits Proxima_Centauri
+  passes 2457897.9 11.185
+  light-years 4.244
+  note "The nearest planet beyond the Solar System."
+  source "NASA Exoplanet Archive: Damasso et al. 2020"
+
+world TRAPPIST-1/b
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457322.514193 1.51088432
+  light-years 40.54
+  note "The nearest to its star of seven worlds, each about the size of Earth."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world TRAPPIST-1/c
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457282.8113871 2.42179346
+  light-years 40.54
+  note "The second of seven worlds about the size of Earth."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world TRAPPIST-1/d
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457670.1463014 4.04978035
+  light-years 40.54
+  note "The third of seven worlds, and among the lightest."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world TRAPPIST-1/e
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457660.3676621 6.09956479
+  light-years 40.54
+  note "One of the most Earth-like planets known. A year lasts six days."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world TRAPPIST-1/f
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457671.3737299 9.20659399
+  light-years 40.54
+  note "The fifth of seven worlds about the size of Earth."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world TRAPPIST-1/g
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457665.3628439 12.3535557
+  light-years 40.54
+  note "The largest of the seven."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world TRAPPIST-1/h
+  kind exoplanet
+  orbits TRAPPIST-1
+  passes 2457662.5741486 18.7672745
+  light-years 40.54
+  note "The farthest from its star of the seven."
+  source "NASA Exoplanet Archive: Ducrot et al. 2020"
+  source "Distance: Gaia DR2, by way of the NASA Exoplanet Archive"
+
+world 51_Pegasi/b
+  kind exoplanet
+  orbits 51_Pegasi
+  passes 2455705.001 4.2307969
+  light-years 50.43
+  note "The first planet found round a star like the Sun, in 1995."
+  source "NASA Exoplanet Archive: Rosenthal et al. 2021"
+
+world Kepler-186/f
+  kind exoplanet
+  orbit

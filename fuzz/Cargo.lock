@@ -170,6 +170,8 @@ dependencies = [
  "pbr-tls",
  "pbr-tz",
  "pbr-usb",
+ "pbr-worlds",
+ "pbr-worlds-compiler",
  "pbr-x509",
 ]
 
@@ -324,6 +326,14 @@ version = "0.0.0"
 
 [[package]]
 name = "pbr-usb"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-worlds"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-worlds-compiler"
 version = "0.0.0"
 
 [[package]]

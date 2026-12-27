@@ -1030,6 +1030,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbr-worlds"
+version = "0.0.0"
+
+[[package]]
+name = "pbr-worlds-compiler"
+version = "0.0.0"
+
+[[package]]
 name = "pbr-writer"
 version = "0.0.0"
 dependencies = [
@@ -1082,5 +1090,6 @@ dependencies = [
  "pbr-slots",
  "pbr-testpng",
  "pbr-tz",
+ "pbr-worlds-compiler",
  "pbr-writer",
 ]

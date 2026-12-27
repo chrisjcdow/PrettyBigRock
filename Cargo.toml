@@ -92,6 +92,8 @@ members = [
     "lib/testpng",
     "lib/tls",
     "lib/tz",
+    "lib/worlds",
+    "lib/worlds-compiler",
     "lib/virtio",
     "lib/ahci",
     "lib/update",
