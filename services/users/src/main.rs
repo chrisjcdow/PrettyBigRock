@@ -193,9 +193,9 @@ const LOG_NEW: u64 = 1 << 58;
 const LOG_DRIVE: &str = "PBR LOGS";
 /// Sessions' bits are below every bit above: at most this many sessions at once.
 const SESSION_BITS: u32 = 58;
-/// How long to wait for the storage service to find the disk the machine started from: it
-/// gives up itself after a minute.
-const BOOT_DISK_MS: u64 = 90_000;
+/// How long to wait for the storage service to find the disk the machine started from. It gives
+/// up itself, and knows better when to; this is only for one that never does.
+const BOOT_DISK_MS: u64 = disk_rules::Search::MOST + 60_000;
 /// The most sessions' `watch_system`s kept at once.
 const MAX_SYSTEM_WATCHERS: usize = 16;
 /// The most `watch_settings` kept at once: one for each of the four kinds of `pbr.users` in

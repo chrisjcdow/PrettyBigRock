@@ -119,9 +119,9 @@ const WRITE_BACK_MS: u64 = 30_000;
 const TICK_MS: u64 = 5_000;
 /// The largest volume in memory.
 const MAX_RAM_VOLUME: u64 = 256 * 1024 * 1024;
-/// How long after start the disk the machine started from may take to appear before
-/// `boot_disk` says `NotFound` (note 0030, section 7).
-const BOOT_DISK_MS: u64 = 60_000;
+/// How often to look whether the disk the machine started from has appeared, once the usual time
+/// for it is up ([`rules::Search`] says when to give up).
+const LOOK_AGAIN_MS: u64 = 1_000;
 /// The bit the device manager signals on this service's notification when its list changes.
 const DEVICES_CHANGED: u64 = 1;
 
@@ -213,9 +213,11 @@ struct Storage {
     system_disk: Option<u32>,
     /// The partition the loader was read from, as text (`7B2E5C01-…`), if it said.
     boot_partition: Option<String>,
-    /// Which disk that partition is on, and when to stop waiting for it (nanoseconds).
+    /// Which disk that partition is on, how long to go on looking for it, and when to see
+    /// next whether that is over (nanoseconds).
     boot: rules::BootDisk,
-    boot_deadline: u64,
+    boot_search: rules::Search,
+    boot_look: u64,
     /// The `pbr.storage` client's `watch`: signalled with these bits when the list changes.
     watcher: Option<(Notification, u64)>,
     /// What the list looked like when the watcher was last signalled.
@@ -270,7 +272,8 @@ fn run(start: &mut granite::Start) -> Result<(), String> {
         system_disk: None,
         boot: rules::BootDisk::new(boot_partition.is_some()),
         boot_partition,
-        boot_deadline: time::after_ms(BOOT_DISK_MS),
+        boot_search: rules::Search::new(now_ms()),
+        boot_look: time::after_ms(rules::Search::USUAL),
         watcher: None,
         last_seen: Seen { volumes: Vec::new(), boot: Answer::Waiting },
     };
@@ -398,6 +401,24 @@ impl Storage {
             for id in ids {
                 self.start_server(id, None);
             }
+        }
+    }
+
+    /// The usual time for the disk the machine started from to appear is up. It is given up only
+    /// after a fresh look: this service may have been too busy with other disks to notice that
+    /// it had come.
+    fn look_for_boot_disk(&mut self) {
+        self.disks.poll(false);
+        self.disks_changed();
+        if self.boot.answer() != Answer::Waiting {
+            return;
+        }
+        self.boot_search.changed(self.disks.changed_at);
+        if now_ms() >= self.boot_search.ends(self.disks.starting) {
+            granite::warn!("storage: the disk the machine started from hasn't appeared.");
+            self.boot.time_up();
+        } else {
+            self.boot_look = time::after_ms(LOOK_AGAIN_MS);
         }
     }
 
@@ -941,7 +962,7 @@ fn serve(s: &mut Storage, selftest: bool) {
     loop {
         let mut wake = s.shutting_down.as_ref().map_or(next_tick, |sd| next_tick.min(sd.deadline));
         if s.boot.answer() == Answer::Waiting {
-            wake = wake.min(s.boot_deadline);
+            wake = wake.min(s.boot_look);
         }
         if let Some(t) = s.next_due() {
             wake = wake.min(t);
@@ -999,9 +1020,8 @@ fn serve(s: &mut Storage, selftest: bool) {
                 time::sleep_ms(10);
             }
         }
-        if s.boot.answer() == Answer::Waiting && time::now() >= s.boot_deadline {
-            granite::warn!("storage: the disk the machine started from hasn't appeared.");
-            s.boot.time_up();
+        if s.boot.answer() == Answer::Waiting && time::now() >= s.boot_look {
+            s.look_for_boot_disk();
         }
         if time::now() >= next_tick {
             if !s.shut_down {

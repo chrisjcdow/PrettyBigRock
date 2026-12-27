@@ -226,6 +226,51 @@ impl BootDisk {
     }
 }
 
+/// How long to go on looking for the disk the machine started from (note 0030, section 7 and its
+/// Changes). All times are in milliseconds since the machine started.
+///
+/// Time alone can't say that a disk isn't coming: on a slow machine its driver may still be
+/// starting when a minute is up. Giving up too soon is no small mistake, since another disk's
+/// users may then be taken for this machine's, and everybody's files seem to have vanished. So
+/// after [`Search::USUAL`] it is given up only when no driver that could bring a disk is
+/// starting and nothing new has turned up for [`Search::QUIET`]. [`Search::MOST`] is the end
+/// of it whatever happens, so that a driver that hangs can't keep everybody out.
+#[derive(Clone, Copy, Debug)]
+pub struct Search {
+    began: u64,
+    /// When the list of devices last changed.
+    news: u64,
+}
+
+impl Search {
+    /// How long is always allowed.
+    pub const USUAL: u64 = 60_000;
+    /// How long nothing may have changed before giving up.
+    pub const QUIET: u64 = 10_000;
+    /// The longest it can take.
+    pub const MOST: u64 = 180_000;
+
+    /// The search begins at `now`.
+    pub fn new(now: u64) -> Search {
+        Search { began: now, news: now }
+    }
+
+    /// The list of devices changed at `at`.
+    pub fn changed(&mut self, at: u64) {
+        self.news = self.news.max(at);
+    }
+
+    /// When to give up, as things stand; `starting`: whether a driver that could bring a disk
+    /// is still starting.
+    pub fn ends(&self, starting: bool) -> u64 {
+        let most = self.began + Self::MOST;
+        if starting {
+            return most;
+        }
+        (self.began + Self::USUAL).max(self.news + Self::QUIET).min(most)
+    }
+}
+
 /// A volume, as far as choosing the system volume goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate<'a> {
@@ -302,6 +347,26 @@ mod tests {
         // Time running out afterwards changes nothing.
         b.time_up();
         assert_eq!(b.answer(), Answer::Found(7));
+    }
+
+    #[test]
+    fn a_slow_machine_is_given_longer_to_find_its_disk() {
+        let mut s = Search::new(1_000);
+        // Nothing going on: the usual minute, and news early on doesn't lengthen it.
+        assert_eq!(s.ends(false), 61_000);
+        s.changed(40_000);
+        assert_eq!(s.ends(false), 61_000);
+        // A driver still starting is waited for, but not for ever.
+        assert_eq!(s.ends(true), 181_000);
+        // Something new just before the minute is up: what it brings has time to appear.
+        s.changed(60_500);
+        assert_eq!(s.ends(false), 70_500);
+        // Older news doesn't take that back.
+        s.changed(50_000);
+        assert_eq!(s.ends(false), 70_500);
+        // Something plugged in and out again and again can't keep it going.
+        s.changed(180_500);
+        assert_eq!(s.ends(false), 181_000);
     }
 
     #[test]

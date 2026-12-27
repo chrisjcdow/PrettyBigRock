@@ -130,6 +130,13 @@ pub struct Disks {
     /// deal with between requests.
     went: Vec<u32>,
     arrived: Vec<u32>,
+    /// Whether, when the list was last looked at, a driver that could bring a disk was still
+    /// starting (or the list couldn't be had, so nobody knows).
+    pub starting: bool,
+    /// The devices listed then and where their drivers were, and when that last changed
+    /// (milliseconds since the machine started).
+    listed: Vec<(u64, u32, DeviceState)>,
+    pub changed_at: u64,
 }
 
 /// A call to a driver failed in a way that a new connection might fix.
@@ -227,6 +234,9 @@ impl Disks {
             ignored: BTreeSet::new(),
             went: Vec::new(),
             arrived: Vec::new(),
+            starting: true,
+            listed: Vec::new(),
+            changed_at: 0,
         }
     }
 
@@ -306,10 +316,16 @@ impl Disks {
                 Ok(l) => l,
                 Err(e) => {
                     granite::warn!("storage: can't list devices: {e}");
+                    self.starting = true;
                     return;
                 }
             };
             self.notice_gone(&list);
+            let listed: Vec<_> = list.iter().map(|d| (self.generation, d.id, d.state)).collect();
+            if listed != self.listed {
+                self.listed = listed;
+                self.changed_at = time::now() / 1_000_000;
+            }
             let mut waiting = false;
             for d in list.iter().filter(|d| d.kind == DeviceClass::Block) {
                 match d.state {
@@ -338,6 +354,13 @@ impl Disks {
                 d.kind == DeviceClass::Controller
                     && matches!(d.state, DeviceState::Starting | DeviceState::Restarting)
             });
+            // A USB controller isn't waited for here (its sticks take seconds more, and come
+            // through the watch), but the stick the machine started from may be behind it.
+            self.starting = waiting
+                || list.iter().any(|d| {
+                    d.kind == DeviceClass::UsbHost
+                        && matches!(d.state, DeviceState::Starting | DeviceState::Restarting)
+                });
             if !wait || !waiting || time::now() > end {
                 return;
             }

@@ -2413,3 +2413,8 @@ Linux, where it can be checked but neither linked nor run: CI presses its button
   `keys/release` doesn't exist yet. It now makes its folders and tries its files first. A trial from a
   fresh copy, with throwaway keys, found it; the earlier trial had made the folder by hand.
 - The writer's CI jobs really wrote to their disks, on both systems (seen in their logs).
+
+27 December: **a slow start could pick the wrong disk's users** (note 0030, Changes). One CI run failed on
+x86-64 BIOS: Dana, just added, wasn't there after the restart. The runner was so slow that the minute
+allowed for the stick to appear ran out just before the storage service noticed it, and another disk's
+`Home` was used instead. Giving up now needs a fresh look, and quiet, not only a minute.

@@ -338,8 +338,8 @@ it's zero (a loader that couldn't tell, or QEMU's direct kernel boot).
 **Waiting for the boot disk.** The stick appears only once the EHCI driver, the hubs and
 `usb-storage` are running, several seconds after the storage service starts. So the users
 service asks `boot_disk` and, while it says `Waiting`, waits (signalled through `watch`) before
-choosing. The storage service says `NotFound` after 60 seconds, or `NotExpected` when there is
-no boot partition, and the users service then uses rule 2, or a volume in memory with the
+choosing. The storage service says `NotFound` after 60 seconds (longer while disks may still be
+coming: see Changes, 27 December), or `NotExpected` when there is no boot partition, and the users service then uses rule 2, or a volume in memory with the
 message it shows today.
 
 ### 8. Sticks in a session, and pulling them out
@@ -574,3 +574,10 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   only narrowed, copies per volume revoked when it goes, administrators only); the ACPI
   service's two badges. `/Volumes` node numbers no longer reuse one still in use after
   going round.
+- 27 December 2026 (M8, found by CI): **the boot disk isn't given up by the clock alone.** On a very
+  slow machine the 60 seconds ran out while the storage service was busy with other disks. The
+  stick was there, but not yet noticed; `NotFound` settled, and the users service took the first
+  `Home` on another disk, with other users and other files. Now the list is looked at afresh
+  before giving up, and it is given up after 60 seconds only if no disk driver or controller is
+  still starting and the list hasn't changed for 10 seconds; after 180 seconds whatever happens
+  (`pbr_partition::rules::Search`). The users service leaves the decision to the storage service.
