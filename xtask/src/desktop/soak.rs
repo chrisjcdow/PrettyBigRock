@@ -180,6 +180,8 @@ pub fn soak(cfg: &Config, image: &Path, work: &Path, options: &Options) -> Resul
     let (text, good) = report(&read(&kept));
     let ended = driven.and_then(|failed| {
         eprintln!("  (the last part: an update that doesn't come to a good start)");
+        // (Like the updates on the way: not into a service being stopped.)
+        run.calm()?;
         run.update()?;
         run.restart_from_terminal()?;
         fallback(cfg, image, work, &keeper)?;

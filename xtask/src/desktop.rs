@@ -3555,13 +3555,17 @@ impl Run<'_> {
                 .find(|l| l.contains("terminal: [console"))
                 .is_some_and(|l| l.contains("terminal: [console:read] "))
         })?;
+        // One more such line than before: the same line may have been typed earlier, and taking
+        // that for this one would go on while the command still runs, when keys are dropped.
+        let entered = format!("> {line}");
+        let times = |t: &str| {
+            let is = |l: &&str| l.contains("terminal: [console] ") && l.ends_with(&entered);
+            t.lines().filter(is).count()
+        };
+        let before = times(&self.text());
         self.type_typed(line)?;
         self.chord(&["ret"])?;
-        let entered = format!("> {line}");
-        self.wait(&format!("{line} entered in Terminal"), |t| {
-            t.lines().any(|l| l.contains("terminal: [console] ") && l.ends_with(&entered))
-        })
-        .map(|_| ())
+        self.wait(&format!("{line} entered in Terminal"), |t| times(t) > before).map(|_| ())
     }
 
     /// Gives the keyboard to the window titled `title`, through its taskbar button (its title
