@@ -2439,3 +2439,15 @@ was false for New Horizons until its path was taken in steps; it is a test now.
 hours and 3 minutes) or a TRAPPIST-1 planet's year beside the taskbar's clock, chosen in the Time zone…
 dialog; the card over the clocks says more; `date Titan/Huygens` and `worlds` in the shell. A world that can't
 tell the time can be an extra clock but not the time zone.
+
+27 December, **stage 11 begins: the soak test** (note 0043, section 4a). With `soak` on its command line the
+system counts itself (pages, handles, every kind of kernel object, sockets, volumes), and `cargo xtask soak`
+uses the desktop meanwhile and judges the counts.
+- **The first plan would have hidden what it was for.** It stopped a service every half hour, all day; each
+  restart gives back everything a service holds, so a service's own slow leak could never have shown. The
+  stops now come in one stretch a day, with eighteen quiet hours after.
+- **The trial found that the desktop's Terminal has no network.** Only the text shell's manifest asks for it,
+  and no desktop boot had ever typed `fetch`, though section 2 of the note says that one does. Roxy's second
+  visit would have run into it. Whether Terminal gets the network is Chris's to say.
+- An 80-minute trial passed: 17 rounds, every service stopped at least once, then an update that lost its power
+  before it had proved itself, and the old system back.

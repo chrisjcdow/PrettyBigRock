@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 25 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
+Updated 27 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
 done (126 host tests, the `testnet.py` cross-check, fuzzed). Kernel 1.7 (the wall clock, and
 `handle_info` naming originals). **`services/net` runs**: it finds cards through the device
 manager (a thread per card wakes the one main thread), gets addresses by DHCP and SLAAC, keeps
@@ -69,7 +69,16 @@ met a real stick yet. **What Claude can do of stage 9 is built (27 December)**; 
 stick and the optional try of Secure Boot on Harriet (`cargo xtask secure-boot-trial`,
 `docs/roxy/harriet-secure-boot.md`) are Chris's. **Stage 10 is built (27 December)** (note 0044): `data/worlds` holds 48 worlds with
 their sources, `cargo xtask worlds` compiles it into `lib/worlds`, whose answers agree with JPL
-Horizons'; any can be an extra clock, and those with a time of day the time zone. Next: stage 11. A
+Horizons'; any can be an extra clock, and those with a time of day the time zone. CI passed on `dfbc9cf` on all four
+configurations. **Stage 11 has begun: the soak test** (note 0043, section 4a): `cargo xtask soak --hours N` drives
+the desktop for as long as asked while the system counts itself (`soak` on the kernel's command line,
+`kernel/src/census.rs`, `services/root/src/soak.rs`), stops services on purpose, and judges the counts
+(`xtask/src/soak.rs`; `cargo xtask soak-check FILE` for any log). An 80-minute trial passed, 17 rounds with every
+service stopped. Still to run: the planted leak (`--leak`, which must fail within six hours), then 72 hours (tell
+Chris first: no other boot test can run on Impala meanwhile). **Open question for Chris**: the desktop's
+Terminal has no network (only the text shell's manifest asks for it), so `fetch`, `ping` and `lookup` are
+refused there, though visit 2's sheet has them typed there; Roxy visit 2 waits for the answer, and so does
+the soak's page fetch. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub
