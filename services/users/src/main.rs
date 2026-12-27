@@ -798,6 +798,11 @@ fn boot_disk(storage: &storage::Client) -> Answer {
             Ok(BootDisk::TwoFound) => return Answer::TwoFound,
             Ok(BootDisk::NotFound | BootDisk::Waiting) => return Answer::NotFound,
             Ok(_) => return Answer::NotExpected,
+            // Too busy to answer isn't an answer: going on without one could take another
+            // disk's users for this machine's.
+            Err(CallError::Call(granite::Error::TimedOut)) if time::now() < end => {
+                granite::warn!("users: the storage service is slow to answer; asking again.");
+            }
             Err(e) => {
                 granite::warn!("users: asking for the boot disk: {e}");
                 return Answer::NotExpected;

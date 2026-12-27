@@ -580,4 +580,7 @@ Claude Opus writes the storage service's changes (sections 5 to 7), the users se
   `Home` on another disk, with other users and other files. Now the list is looked at afresh
   before giving up, and it is given up after 60 seconds only if no disk driver or controller is
   still starting and the list hasn't changed for 10 seconds; after 180 seconds whatever happens
-  (`pbr_partition::rules::Search`). The users service leaves the decision to the storage service.
+  (`pbr_partition::rules::Search`). The users service leaves the decision to the storage service, and
+  asks again if it is too busy to answer. Tried with the storage service held up for 65 seconds (the
+  old code then chose the wrong disk, as in CI) and with the stick's driver
+  taking 70 seconds to start.
