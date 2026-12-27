@@ -8,6 +8,7 @@
 mod common;
 
 use common::Sheet;
+use pbr_desktop::clockmenu::ClockInfo;
 use pbr_desktop::icons::{self, Icon};
 use pbr_desktop::menu::{Choice, Item, StartMenu};
 use pbr_desktop::shortcuts::{self, Shortcut};
@@ -254,4 +255,18 @@ fn wall_menu_hits_its_items() {
     assert_eq!(WallMenu::hits(w / 2, h - 1), None);
     assert_eq!(WallMenu::hits(-1, h / 2), None);
     assert_eq!(WallMenu::hits(w, h / 2), None);
+}
+
+/// The card over the clocks, with a clock on Titan and one for Voyager 1 (note 0044).
+#[test]
+fn the_clocks_card_with_other_worlds() {
+    let zones = ["Europe/London", "Titan/Huygens", "Voyager-1"].map(|z| pbr_tz::clock(z).unwrap());
+    // 27 December 2026, 12:00 UTC, on a screen of 1280 x 800.
+    let (room, most) = ClockInfo::room(1280, 800);
+    let lines = pbr_desktop::clock::hover_card(1_798_372_800, &zones, room, most);
+    let card = ClockInfo { lines: &lines };
+    let (width, height) = card.size();
+    let mut sheet = Sheet::new(width as u32, height as u32, 0x000000);
+    card.draw(&mut sheet.canvas(1));
+    sheet.check("clocks-card-other-worlds");
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-//! The wall clock as the shell shows it: `date`, `zones`, and how long the computer has been up.
+//! The wall clock as the shell shows it: `date`, `zones`, `worlds`, and how long the computer has been up.
 //!
 //! The machine's clock counts seconds since 1 January 1970 in UTC. The user's `timezone`
 //! setting (note 0041) names a place (`Europe/London`), a fixed offset (`+02:00`) or a clock on
@@ -10,9 +10,10 @@
 //! result, so it is plain computation that the host's tests can run.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use pbr_tz::pbr_worlds::{self, Kind, World, words};
 use pbr_tz::{Day, Zone};
 
 /// A date and time of day.
@@ -65,7 +66,9 @@ const MONTHS: [&str; 12] =
 
 /// The line `date` prints for `utc_seconds` on `zone`: `Tue 8 Dec 2026 10:52:36 SAST`, with the
 /// zone's abbreviation (`BST`, `UTC`, or `+02:00` for a fixed offset). On Mars the day is a
-/// sol: `Sol 54366 11:39:57 LMST` (note 0041, section 5). It has no line end.
+/// sol: `Sol 54366 11:39:57 LMST` (note 0041, section 5), and on another world the day since
+/// 2000: `Day 617 since 2000, 11:26 LST`, without the seconds, which nobody could vouch for. It
+/// has no line end.
 pub fn date_line(zone: &Zone, utc_seconds: i64) -> String {
     let t = pbr_tz::local(zone, utc_seconds);
     // `Day` is `non_exhaustive`: other worlds' calendars may be added, so a day this code
@@ -77,6 +80,11 @@ pub fn date_line(zone: &Zone, utc_seconds: i64) -> String {
             MONTHS[usize::from(month.max(1) - 1) % 12]
         ),
         Day::Sol(sol) => format!("Sol {sol}"),
+        Day::Since2000(day) => {
+            let (hour, minute, name) = (t.hour, t.minute, t.local.abbreviation);
+            return format!("Day {day} since 2000, {hour:02}:{minute:02} {name}");
+        }
+        Day::Unknown => return String::from("Time of day unknown"),
         _ => String::new(),
     };
     format!("{day} {:02}:{:02}:{:02} {}", t.hour, t.minute, t.second, t.local.abbreviation)
@@ -93,12 +101,112 @@ pub fn date_text(
     utc_seconds: i64,
 ) -> Result<String, String> {
     let zone = match asked {
-        Some(name) => pbr_tz::setting(name).ok_or_else(|| {
-            format!("I don't know the zone \"{name}\". 'zones TEXT' lists the ones there are.")
+        Some(name) => pbr_tz::clock(name).ok_or_else(|| {
+            format!(
+                "I don't know the zone \"{name}\". 'zones TEXT' lists the ones there are, and \
+                 'worlds' the other worlds."
+            )
         })?,
         None => setting.and_then(pbr_tz::setting).unwrap_or_else(pbr_tz::utc),
     };
-    Ok(date_line(&zone, utc_seconds) + "\n")
+    let mut out = date_line(&zone, utc_seconds) + "\n";
+    // Someone asking about another world is told a little more than the time.
+    if asked.is_some()
+        && let Some(far) = pbr_tz::far(&zone, utc_seconds)
+    {
+        if let Some(sure) = zone.spot().filter(|_| zone.tells_time()).and(far.world.sure_minutes())
+        {
+            out.push_str(&format!("The time is right to within {sure} of its own minutes.\n"));
+        }
+        if let Some(year) = far.year {
+            let part = year.thousandths / 10;
+            out.push_str(&format!("{}.{part:02} of its years since 2000.\n", year.count));
+        }
+        let distance = format!("{}", words::distance(far.world, far.at));
+        for line in [distance.as_str(), far.world.note, far.world.doubt.unwrap_or("")] {
+            if !line.is_empty() {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What `worlds TEXT` prints: the other worlds whose name, place, kind or what they go round has
+/// `text` in it, ignoring capitals, one to a line; all of them with no text. When only one is
+/// found, everything the catalogue says of it, with where that came from.
+pub fn worlds_text(text: &str) -> String {
+    let text = text.trim();
+    let want = text.to_lowercase();
+    let has = |s: &str| s.replace('_', " ").to_lowercase().contains(&want);
+    let matches = |w: &'static World| {
+        has(w.name)
+            || has(w.parent)
+            || has(&format!("{}", words::kind(w)))
+            || w.places.iter().any(|p| has(p.name))
+    };
+    let others = || pbr_worlds::all().iter().filter(|w| w.kind != Kind::Home);
+    let found: Vec<&'static World> = others().filter(|w| matches(w)).collect();
+    // A whole name means that world, unless others go round it: `worlds moon` is the Moon, not
+    // every moon, and `worlds jupiter` is Jupiter with its moons.
+    let named = others().find(|w| {
+        words::plain(w.name).to_string().to_lowercase() == want.replace('_', " ")
+            && !others().any(|o| o.parent == w.name)
+    });
+    match (named, found.as_slice()) {
+        (Some(w), _) | (None, &[w]) => return one_world(w),
+        (None, []) => {
+            return format!(
+                "No world has \"{text}\" in its name, places or kind. Type worlds for all.\n"
+            );
+        }
+        _ => {}
+    }
+    let mut out = String::new();
+    let width = found.iter().map(|w| w.name.len()).max().unwrap_or(0);
+    let kinds: Vec<String> = found.iter().map(|w| format!("{}", words::kind(w))).collect();
+    let kind_width = kinds.iter().map(String::len).max().unwrap_or(0);
+    for (w, kind) in found.iter().zip(&kinds) {
+        let places: Vec<&str> = w.places.iter().map(|p| p.name).collect();
+        let line = format!("{:width$}  {kind:kind_width$}  {}", w.name, places.join(", "));
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out.push_str(
+        "Type date WORLD or date WORLD/PLACE for its clock, as in date Titan/Huygens, and worlds \
+         NAME for more about one. 'set clocks' puts them on the taskbar.\n",
+    );
+    out
+}
+
+/// Everything the catalogue says of one world.
+fn one_world(w: &'static World) -> String {
+    let mut out = format!("{}, {}\n{}\n", words::plain(w.name), words::kind(w), w.note);
+    if let Some(doubt) = w.doubt {
+        out.push_str(&format!("{doubt}\n"));
+    }
+    if let Some(day) = w.day_seconds() {
+        let hours = day / 3600.0;
+        let long = if hours < 48.0 {
+            format!("{hours:.2} hours")
+        } else {
+            format!("{:.2} Earth days", hours / 24.0)
+        };
+        out.push_str(&format!("From noon to noon there is {long}.\n"));
+    }
+    if !w.places.is_empty() {
+        out.push_str("Places:\n");
+        let width = w.places.iter().map(|p| p.name.len()).max().unwrap_or(0);
+        for p in w.places {
+            out.push_str(&format!("  {}/{:width$}  {}\n", w.name, p.name, p.text));
+        }
+    }
+    out.push_str("Where this comes from:\n");
+    for s in w.sources {
+        out.push_str(&format!("  {s}\n"));
+    }
+    out
 }
 
 /// What `zones` says with nothing after it: the regions to search, and how.
@@ -116,8 +224,9 @@ fn zone_regions() -> String {
         out.push_str(", ");
     }
     out.push_str(
-        "Mars, UTC.\nType zones TEXT to list the places whose name or note has TEXT in it, \
-                  as in zones africa, zones london or zones mars.\n",
+        "UTC.\nType zones TEXT to list the places whose name or note has TEXT in it, \
+                  as in zones africa, zones london or zones mars.\n\
+         Other worlds have clocks too: type worlds.\n",
     );
     out.push_str(FIXED_OFFSET_NOTE);
     out
@@ -127,7 +236,8 @@ fn zone_regions() -> String {
 const FIXED_OFFSET_NOTE: &str =
     "A fixed offset such as 'set timezone +02:00' can be used instead, without summer time.\n";
 
-/// What `zones TEXT` prints: the places (Earth's, then Mars's, then UTC) whose name or comment
+/// What `zones TEXT` prints: the places (Earth's, then other worlds' that can be a time zone,
+/// then UTC) whose name or comment
 /// has `text` in it, ignoring capitals, one to a line with the comment, and then a line about
 /// fixed offsets. With no text, the regions and how to search (see [`zone_regions`]).
 pub fn zones_text(text: &str) -> String {
@@ -136,10 +246,13 @@ pub fn zones_text(text: &str) -> String {
         return zone_regions();
     }
     let want = text.to_lowercase();
-    let mut found: Vec<(&str, &str)> = Vec::new();
-    let all = pbr_tz::zones().map(|z| (z.name, z.comment));
-    let mars = pbr_tz::worlds().map(|w| (w.name, w.comment));
-    for (name, comment) in all.chain(mars).chain([("UTC", "Coordinated Universal Time")]) {
+    let mut found: Vec<(String, &str)> = Vec::new();
+    let all = pbr_tz::zones().map(|z| (String::from(z.name), z.comment));
+    let worlds = pbr_tz::worlds()
+        .filter(|w| w.world.keeps_time() || w.world.name == "Mars")
+        .map(|w| (String::from(w.name.as_str()), w.comment));
+    let utc = [(String::from("UTC"), "Coordinated Universal Time")];
+    for (name, comment) in all.chain(worlds).chain(utc) {
         if name.to_lowercase().contains(&want) || comment.to_lowercase().contains(&want) {
             found.push((name, comment));
         }
@@ -218,8 +331,60 @@ mod tests {
             date_text(Some("Europe/London"), None, 1_783_000_000).unwrap(),
             "Thu 2 Jul 2026 14:46:40 BST\n"
         );
-        assert_eq!(at("Mars/Coordinated"), "Sol 54366 06:30:09 MTC\n");
-        assert_eq!(at("Mars/Jezero"), "Sol 54366 11:39:57 LMST\n");
+        assert!(at("Mars/Coordinated").starts_with("Sol 54366 06:30:09 MTC\n"));
+        let jezero = at("Mars/Jezero");
+        assert!(jezero.starts_with("Sol 54366 11:39:57 LMST\n"), "{jezero}");
+        assert!(jezero.contains("\nLight from Mars takes "), "{jezero}");
+        // As the user's own zone, only the time.
+        assert_eq!(date_text(None, Some("Mars/Jezero"), t).unwrap(), "Sol 54366 11:39:57 LMST\n");
+    }
+
+    #[test]
+    fn date_on_other_worlds() {
+        // 27 December 2026, 12:00 UTC.
+        let at = |name| date_text(Some(name), None, 1_798_372_800).unwrap();
+        assert_eq!(
+            at("Titan/Huygens"),
+            "Day 617 since 2000, 11:26 LST\n\
+             The time is right to within 3 of its own minutes.\n\
+             0.91 of its years since 2000.\n\
+             Light from Titan takes 1 hour and 18 minutes to reach us.\n\
+             The only moon with a thick atmosphere, and with seas: they are methane.\n"
+        );
+        assert_eq!(
+            at("Voyager-1"),
+            "Time of day unknown\nLight from Voyager-1 takes 24 hours and 3 minutes to reach us.\n\
+             The farthest thing people have made. It was launched in 1977.\n"
+        );
+        assert!(
+            at("TRAPPIST-1/e").contains("\n1616.42 of its years since 2000.\n"),
+            "{}",
+            at("TRAPPIST-1/e")
+        );
+        assert!(at("Uranus/System-III").contains("measured in 1986"));
+    }
+
+    #[test]
+    fn worlds_lists_them_or_tells_of_one() {
+        let all = worlds_text("");
+        assert!(
+            all.contains("\nTitan") && all.contains("moon of Saturn") && all.contains("Huygens")
+        );
+        assert!(!all.contains("Earth\n") && !all.starts_with("Earth"), "{all}");
+        // Jupiter and its four moons.
+        let jupiter = worlds_text("Jupiter");
+        assert_eq!(jupiter.lines().filter(|l| l.contains("Jupiter")).count(), 5, "{jupiter}");
+        assert!(worlds_text("spacecraft").contains("Voyager-2"));
+        // One alone, with its places and sources.
+        let titan = worlds_text("titan");
+        assert!(titan.starts_with("Titan, moon of Saturn\n"), "{titan}");
+        assert!(titan.contains("From noon to noon there is 15.97 Earth days."), "{titan}");
+        assert!(titan.contains("  Titan/Kraken_Mare  Kraken Mare, a sea of methane\n"), "{titan}");
+        assert!(titan.contains("Where this comes from:\n  IAU"), "{titan}");
+        assert_eq!(worlds_text("kraken mare"), titan);
+        assert!(worlds_text("moon").starts_with("Moon, moon of Earth\n"));
+        assert!(worlds_text("trappist-1 e").starts_with("TRAPPIST-1 e, planet of TRAPPIST-1\n"));
+        assert!(worlds_text("zzz").starts_with("No world has \"zzz\""));
     }
 
     #[test]
@@ -251,7 +416,12 @@ mod tests {
         // With no text, the regions and how to search.
         let none = zones_text("  ");
         assert!(none.starts_with("Regions: Africa, America"), "{none}");
-        assert!(none.contains("Mars, UTC.") && none.ends_with(FIXED_OFFSET_NOTE), "{none}");
+        assert!(
+            none.contains("Pacific, UTC.")
+                && none.contains("type worlds")
+                && none.ends_with(FIXED_OFFSET_NOTE),
+            "{none}"
+        );
     }
 
     #[test]

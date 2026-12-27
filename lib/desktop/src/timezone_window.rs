@@ -6,11 +6,12 @@
 //! decisions 5 and 10, and section 3).
 //!
 //! Down the left are the **regions** (Africa, America, ... from the first part of the zones'
-//! names, then Mars, then UTC); beside them the **places** of the chosen region, each with the
+//! names, then UTC, then the Solar System and Beyond, other worlds' clocks, note 0044); beside them the **places** of the chosen region, each with the
 //! tz database's comment, and above them a search box that looks through every region at once.
 //! **Use** makes the chosen place the clock's time zone. At the right, **Also show** lists the
 //! extra clocks (up to four, none twice): **Add** puts the chosen place there, **Remove** takes
-//! the one picked in that list away. The window offers places and UTC only, never a bare offset
+//! the one picked in that list away. A world with no time of day we know (a spacecraft, a star)
+//! can be added there, where its clock shows its distance, but not used as the time zone. The window offers places and UTC only, never a bare offset
 //! such as `+00:00` (decision 5: nobody should pick `+00:00` in London and be an hour wrong all
 //! summer); an offset is typed with `set timezone`.
 //!
@@ -43,10 +44,12 @@ pub const SETTLED: u64 = 1 << 8;
 /// The most extra clocks (note 0041, decision 10).
 pub const MAX_CLOCKS: usize = pbr_manifest::settings::MAX_CLOCKS;
 
-/// The region that holds UTC alone, and the one for Mars's clocks.
+/// The region that holds UTC alone.
 pub const UTC_REGION: &str = "UTC";
-/// See [`UTC_REGION`].
-pub const MARS_REGION: &str = "Mars";
+/// The region of the Sun's other worlds, Mars among them, from the Sun outwards.
+pub const SOLAR_REGION: &str = "Solar System";
+/// The region of the worlds beyond.
+pub const BEYOND_REGION: &str = "Beyond";
 
 /// The window's size, in logical pixels: it fits a 2x screen of 1024 x 768 (512 x 384 logical)
 /// with the taskbar and the title bar. The lists scroll when it is made smaller.
@@ -59,17 +62,17 @@ pub fn settings() -> Settings {
 pub struct Place {
     /// The zone's name, as the settings keep it: `Europe/London`, `Mars/Jezero`, `UTC`.
     pub zone: String,
-    /// Its region: `Europe`, `Mars`, `UTC`.
+    /// Its region: `Europe`, `UTC`, `Solar System`.
     pub region: String,
     /// The place without its region, with spaces for `_`: `Buenos Aires`, or
     /// `Argentina/Buenos Aires` where the database has a country between.
     pub name: String,
-    /// The database's comment (`Crozet`), or what a Mars zone is; may be empty.
+    /// The database's comment (`Crozet`), or what a place on another world is; may be empty.
     pub comment: String,
 }
 
 /// The regions to choose from: Earth's, from the first part of every zone's name, in order of
-/// name; then `Mars`; then `UTC`.
+/// name; then `UTC`; then the other worlds'.
 pub fn regions() -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for z in pbr_tz::zones() {
@@ -79,12 +82,11 @@ pub fn regions() -> Vec<String> {
         }
     }
     found.sort();
-    found.push(String::from(MARS_REGION));
-    found.push(String::from(UTC_REGION));
+    found.extend([UTC_REGION, SOLAR_REGION, BEYOND_REGION].map(String::from));
     found
 }
 
-/// Every place there is: Earth's, then Mars's named ones, then UTC.
+/// Every place there is: Earth's, then UTC, then the other worlds'.
 fn all_places() -> Vec<Place> {
     let mut places: Vec<Place> = pbr_tz::zones()
         .filter_map(|z| {
@@ -97,25 +99,18 @@ fn all_places() -> Vec<Place> {
             })
         })
         .collect();
-    let mut worlds: Vec<Place> = pbr_tz::worlds()
-        .filter_map(|w| {
-            let (region, name) = w.name.split_once('/')?;
-            Some(Place {
-                zone: String::from(w.name),
-                region: String::from(region),
-                name: name.replace('_', " "),
-                comment: String::from(w.comment),
-            })
-        })
-        .collect();
-    worlds.sort_by(|a, b| a.zone.cmp(&b.zone));
-    places.extend(worlds);
     places.push(Place {
         zone: String::from(UTC_REGION),
         region: String::from(UTC_REGION),
         name: String::from(UTC_REGION),
         comment: String::from("Coordinated Universal Time"),
     });
+    places.extend(pbr_tz::worlds().map(|w| Place {
+        zone: String::from(w.name.as_str()),
+        region: String::from(if w.beyond() { BEYOND_REGION } else { SOLAR_REGION }),
+        name: w.name.replace('_', " "),
+        comment: String::from(w.comment),
+    }));
     places
 }
 
@@ -259,8 +254,8 @@ impl TimezoneWindow {
     fn set_clocks(&mut self, names: &[String]) {
         self.clocks.clear();
         for n in names {
-            let Some(zone) = pbr_tz::setting(n) else { continue };
-            let again = self.clocks.iter().any(|c| pbr_tz::setting(c) == Some(zone));
+            let Some(zone) = pbr_tz::clock(n) else { continue };
+            let again = self.clocks.iter().any(|c| pbr_tz::clock(c) == Some(zone));
             if !again && self.clocks.len() < MAX_CLOCKS {
                 self.clocks.push(n.clone());
             }
@@ -365,7 +360,14 @@ impl TimezoneWindow {
             Said::Failed(t) => (t.clone(), true),
             Said::Nothing => (
                 match self.picked() {
-                    Some(zone) => format!("Picked {zone}."),
+                    Some(zone) if pbr_tz::setting(zone).is_none() => {
+                        format!("{zone} has no time of day we know, but can be an extra clock.")
+                    }
+                    // The list has little room for comments, so the picked one is here in full.
+                    Some(zone) => match self.picked.and_then(|i| self.shown.get(i)) {
+                        Some(p) if !p.comment.is_empty() => format!("{zone}: {}.", p.comment),
+                        _ => format!("Picked {zone}."),
+                    },
                     None => format!("The time zone is {}.", self.timezone),
                 },
                 false,
@@ -396,7 +398,7 @@ impl App for TimezoneWindow {
         let regions = List::new(vec![ListColumn::new("Region", Length::Fill)], region_rows)
             .selected((!searching).then_some(self.region))
             .on_select(Message::Region)
-            .width(Length::Fixed(96))
+            .width(Length::Fixed(110))
             .id("regions");
 
         let place_rows: Vec<ListRow<'_>> = self
@@ -427,8 +429,7 @@ impl App for TimezoneWindow {
             .clocks
             .iter()
             .map(|c| {
-                let label =
-                    pbr_tz::setting(c).map(|z| clock::label(&z)).unwrap_or_else(|| c.clone());
+                let label = pbr_tz::clock(c).map(|z| clock::label(&z)).unwrap_or_else(|| c.clone());
                 ListRow::new().cell(label)
             })
             .collect();
@@ -438,6 +439,8 @@ impl App for TimezoneWindow {
             .empty("No extra clocks.")
             .id("clocks");
 
+        // The time zone must tell the time; an extra clock may show a distance instead.
+        let can_use = self.picked().is_some_and(|z| pbr_tz::setting(z).is_some());
         let can_add = self.picked().is_some() && self.clocks.len() < MAX_CLOCKS;
         let buttons = Row::new()
             .spacing(6)
@@ -479,7 +482,7 @@ impl App for TimezoneWindow {
                     .push(Stretch::new())
                     .push(
                         Button::new("Use")
-                            .on_press_maybe(self.picked().map(|_| Message::Use))
+                            .on_press_maybe(can_use.then_some(Message::Use))
                             .default()
                             .width(Length::Fixed(80))
                             .id("use"),
@@ -566,6 +569,11 @@ impl TimezoneWindow {
     /// Asks for the picked place as the time zone, unless it is the zone already in use.
     fn ask_use(&mut self) {
         let Some(zone) = self.picked().map(String::from) else { return };
+        // A double click asks too, where the button would be switched off: the words under the
+        // lists already say why not.
+        if pbr_tz::setting(&zone).is_none() {
+            return;
+        }
         let same = pbr_tz::setting(&zone) == pbr_tz::setting(&self.timezone);
         if same {
             self.said = Said::Done(format!("The time zone is already {zone}."));
@@ -580,7 +588,7 @@ impl TimezoneWindow {
         let Some(zone) = self.picked().map(String::from) else { return };
         if self.clocks.len() >= MAX_CLOCKS {
             self.said = Said::Failed(format!("Up to {MAX_CLOCKS} extra clocks: remove one first."));
-        } else if self.clocks.iter().any(|c| pbr_tz::setting(c) == pbr_tz::setting(&zone)) {
+        } else if self.clocks.iter().any(|c| pbr_tz::clock(c) == pbr_tz::clock(&zone)) {
             self.said = Said::Failed(format!("{zone} is shown already."));
         } else {
             let mut all = self.clocks.clone();

@@ -7,7 +7,7 @@
 //! - [`ClockMenu`], from a right click: one item, Time zone…, which opens the dialog
 //!   ([`crate::timezone_window`]). It is drawn as the wallpaper's menu is ([`crate::wallmenu`]).
 //! - [`ClockInfo`], from a left click: each clock's full day, time and abbreviation, one to a
-//!   line. It is the clocks' "hover text" (decision 10: each extra clock shows its full text, and
+//!   line, with a few words more about another world (note 0044). It is the clocks' "hover text" (decision 10: each extra clock shows its full text, and
 //!   when the extras don't fit the bar they are only here). The display server has no tooltips
 //!   (a window that appears when the pointer rests), and a *popup* (a window the display server
 //!   closes when the user clicks elsewhere) can only be opened by a click, which gives it the
@@ -57,10 +57,10 @@ impl ClockMenu {
     }
 }
 
-/// The left-click popup on the clock: one line for each clock.
+/// The left-click popup on the clock: a line for each clock, and more under another world's.
 #[derive(Clone, Copy, Debug)]
 pub struct ClockInfo<'a> {
-    /// The lines, as `clock::hover_text` writes them.
+    /// The lines, as `clock::hover_card` writes them.
     pub lines: &'a [String],
 }
 
@@ -74,6 +74,15 @@ impl ClockInfo<'_> {
         let widest = self.lines.iter().map(|l| TextStyle::PLAIN.width(l)).max().unwrap_or(0);
         let rows = i32::try_from(self.lines.len()).unwrap_or(0);
         (widest.saturating_add(2 * INFO_PAD).max(WIDTH), rows * INFO_ROW + 2 * INFO_PAD)
+    }
+
+    /// The widest a line may be, and the most lines, on a screen `width` by `height` logical
+    /// pixels: what [`crate::clock::hover_card`] needs. Lines much longer than this are hard to
+    /// read even where there is room.
+    pub fn room(width: i32, height: i32) -> (i32, usize) {
+        let wide = width.saturating_sub(2 * INFO_PAD + 8).clamp(0, 460);
+        let tall = height.saturating_sub(crate::taskbar::HEIGHT + 2 * INFO_PAD + 8) / INFO_ROW;
+        (wide, usize::try_from(tall).unwrap_or(0))
     }
 
     /// Draws it into `canvas` (sized [`ClockInfo::size`], any scale) at 0, 0.

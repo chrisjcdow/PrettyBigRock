@@ -175,5 +175,19 @@ world Venus
   - **Local solar time runs forwards on every world**: where the Sun rises in the west, places
     to the west have their morning first. On Mercury the Sun stops and goes back for a few days
     around its closest point, and the clock does too, since that is what the sky does.
+- 27 December 2026, on showing them:
+  - **The user's own time zone must be able to tell the time.** `timezone` takes a world whose
+    time of day is known for good (`Titan/Huygens`); `clocks` takes any (`Voyager-1`). In
+    `lib/tz`, `setting` answers for the first and `clock` for both. In the Time zone… dialog,
+    Use is switched off for a world that can only be an extra clock, and the window says why.
+  - **Mars is in the Solar System region**, not one of its own, and UTC comes before the two new
+    regions. Mars gains Meridiani, Gusev and Olympus Mons, from the catalogue.
+  - **A world's name alone is a clock too** (`Ceres`): the one at its prime meridian.
+  - **The card over the clocks** says more under each clock on another world: its years since
+    2000, its distance, its line, and what isn't certain. Where that wouldn't fit the screen,
+    it lists only the clocks. `date WORLD` says the same.
+  - **`worlds`** lists them, `worlds jupiter` Jupiter and its moons, and `worlds titan` everything
+    about one, with where its numbers come from.
+  - **About** thanks the NASA Exoplanet Archive.
 - 8 December 2026: accepted by Chris from its key decisions.
 - 8 December 2026: first draft.

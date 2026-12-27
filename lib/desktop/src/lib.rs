@@ -53,6 +53,8 @@ pub mod wallpaper;
 pub mod wallpaper_window;
 pub mod wallpapers;
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use pbr_draw::{Canvas, Colour, TextStyle};
 use pbr_font::ABOVE;
 
@@ -69,4 +71,20 @@ pub(crate) fn text(
 ) {
     let up = (ABOVE as i32).saturating_mul(style.size.clamp(1, 16) as i32);
     canvas.text(x, y.saturating_sub(up), text, colour, style);
+}
+
+/// `text` broken into lines no wider than `room` at `style`, between words; a word longer than
+/// a line stays whole (it is cut off at the edge when drawn).
+pub(crate) fn wrap(text: &str, style: TextStyle, room: i32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if style.width(line) + style.advance() + style.width(word) <= room => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(String::from(word)),
+        }
+    }
+    lines
 }

@@ -67,7 +67,9 @@ then everything built says that it is a development build. The image writer (`to
 Linux and Windows, with a window there; `cargo xtask writer` builds both, and a release has them. It hasn't
 met a real stick yet. **What Claude can do of stage 9 is built (27 December)**; the release keys, a real
 stick and the optional try of Secure Boot on Harriet (`cargo xtask secure-boot-trial`,
-`docs/roxy/harriet-secure-boot.md`) are Chris's. Next: stage 10 (note 0044). A
+`docs/roxy/harriet-secure-boot.md`) are Chris's. **Stage 10 is built (27 December)** (note 0044): `data/worlds` holds 48 worlds with
+their sources, `cargo xtask worlds` compiles it into `lib/worlds`, whose answers agree with JPL
+Horizons'; any can be an extra clock, and those with a time of day the time zone. Next: stage 11. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

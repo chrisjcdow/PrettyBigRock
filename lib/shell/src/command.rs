@@ -210,6 +210,8 @@ pub enum Command {
     Date(Option<String>),
     /// `zones [TEXT]`: the time zones whose name or note has TEXT in it.
     Zones(String),
+    /// `worlds [TEXT]`: the other worlds there are clocks for (note 0044).
+    Worlds(String),
     /// `tz`, which is gone: it says what to use instead (note 0041).
     Tz,
     /// `uptime`
@@ -296,6 +298,7 @@ impl Command {
             Command::Potato => "potato",
             Command::Date(_) => "date",
             Command::Zones(_) => "zones",
+            Command::Worlds(_) => "worlds",
             Command::Tz => "tz",
             Command::Uptime => "uptime",
             Command::Mem => "mem",
@@ -512,6 +515,10 @@ pub fn parse(words: &[String]) -> Result<Option<Command>, ParseError> {
         "zones" => {
             let text = args.join(" ");
             Command::Zones(limited("zones", "TEXT", &text, MAX_SETTING_VALUE)?)
+        }
+        "worlds" => {
+            let text = args.join(" ");
+            Command::Worlds(limited("worlds", "TEXT", &text, MAX_SETTING_VALUE)?)
         }
         // Like `echo`, the rest of the line is the sum, so `calc -3+5` and `calc 2 + 3` work.
         "calc" => {
@@ -1147,6 +1154,8 @@ mod tests {
         assert_eq!(ok("zones"), Command::Zones(s("")));
         assert_eq!(ok("zones mars"), Command::Zones(s("mars")));
         assert_eq!(ok("zones new york"), Command::Zones(s("new york")));
+        assert_eq!(ok("worlds"), Command::Worlds(s("")));
+        assert_eq!(ok("worlds jupiter"), Command::Worlds(s("jupiter")));
         assert!(err(&format!("zones {}", "a".repeat(200))).contains("TEXT is too long"));
     }
 

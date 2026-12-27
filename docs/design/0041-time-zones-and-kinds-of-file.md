@@ -272,6 +272,8 @@ Allison and McEwen (2000). In short:
 
 ## Changes
 
+- 27 December 2026: other worlds than Mars have clocks (note 0044). The Time zone… dialog's Mars
+  region is now part of its Solar System region.
 - 9 December 2026, Chris: the file picker reads the time zone through a `pbr.users` that may
   only call `settings` and `watch_settings` (note 0025, Changes), so its times are the user's,
   not UTC, and follow a change while it is open. Every program that can read the time zone is

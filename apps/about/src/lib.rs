@@ -224,11 +224,11 @@ pub enum Message {
     Tick,
 }
 
-/// The window's size: 1.3's 400 x 260 and 20 more for the wallpaper's credit, and not
+/// The window's size: 1.3's 400 x 260 and 40 more for two lines of credits, and not
 /// resizable.
 pub fn settings() -> Settings {
     Settings {
-        size: (WIDTH as u32, 280),
+        size: (WIDTH as u32, 300),
         resizable: false,
         min_size: (0, 0),
         over: None,
@@ -275,6 +275,11 @@ pub fn wallpaper_credit() -> String {
         None => String::new(),
     }
 }
+
+/// Thanks to where the planets of other stars come from, which asks for it (note 0044, decision
+/// 7). The whole sentence it asks for is in `data/worlds/beyond.txt`; the shell's `worlds` names
+/// the sources of each world.
+pub const WORLDS_CREDIT: &str = "Planets of other stars: NASA Exoplanet Archive";
 
 /// About, over `S`.
 pub struct About<S: Sysinfo> {
@@ -385,7 +390,8 @@ impl<S: Sysinfo> App for About<S> {
                     .push(Label::new("from scratch in Rust.").colour(t.text_dim)),
             )
             .push(Space::new(0, 3))
-            .push(Label::new(&wallpaper_credit()).colour(t.text_dim).id("credit"));
+            .push(Label::new(&wallpaper_credit()).colour(t.text_dim).id("credit"))
+            .push(Label::new(WORLDS_CREDIT).colour(t.text_dim).id("worlds-credit"));
         Panel::new(Column::new().width(Length::Fill).push(self.banner_view()).push(
             Panel::new(facts).padding_each(Padding { top: 16, right: LEFT, bottom: 0, left: LEFT }),
         ))

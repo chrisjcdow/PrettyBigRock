@@ -149,12 +149,12 @@ fn good_value(key: &str, value: &str) -> bool {
 }
 
 /// Whether `value` is a list of extra clocks: 1 to [`MAX_CLOCKS`] zones, each as `timezone`
-/// takes it, separated by single spaces, and no zone twice (an old name and its new one are
+/// takes it or a world with no time of day (`Voyager-1`, note 0044), separated by single spaces, and no zone twice (an old name and its new one are
 /// the same zone: `Asia/Calcutta Asia/Kolkata` is refused).
 fn good_clocks(value: &str) -> bool {
     let mut seen: Vec<Zone> = Vec::new();
     for word in value.split(' ') {
-        let Some(zone) = pbr_tz::setting(word) else { return false };
+        let Some(zone) = pbr_tz::clock(word) else { return false };
         if seen.len() == MAX_CLOCKS || seen.contains(&zone) {
             return false;
         }
@@ -218,7 +218,7 @@ impl Settings {
     /// The extra clocks, in the order the file gives them; none if absent.
     pub fn clocks(&self) -> Vec<Zone> {
         let value = self.get(CLOCKS).unwrap_or("");
-        value.split(' ').filter_map(pbr_tz::setting).take(MAX_CLOCKS).collect()
+        value.split(' ').filter_map(pbr_tz::clock).take(MAX_CLOCKS).collect()
     }
 
     /// Every pair, in order, unknown keys included.
@@ -381,6 +381,11 @@ mod tests {
 
     #[test]
     fn clocks_are_up_to_four_zones_none_twice() {
+        // Other worlds: any may be an extra clock, but the user's own zone must tell the time.
+        let far = "Titan/Huygens Voyager-1 TRAPPIST-1/e Ceres/120E";
+        assert_eq!(parse(&format!("clocks {far}\n")).unwrap().clocks().len(), 4);
+        assert!(parse("timezone Titan/Huygens\n").is_ok());
+        assert!(parse("timezone Voyager-1\n").is_err() && parse("clocks Earth\n").is_err());
         let s = parse("clocks Europe/London +05:30\n").unwrap();
         let names: Vec<_> = s.clocks().iter().map(|z| z.name()).collect();
         assert_eq!(names, ["Europe/London", "+05:30"]);

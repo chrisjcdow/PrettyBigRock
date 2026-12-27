@@ -260,4 +260,5 @@ fn the_wallpaper_photo_is_credited() {
     assert_eq!(wallpaper_credit(), "Wallpaper photo by Christopher Cameron-Dow, CC BY-SA 4.0");
     let h = Harness::new(About::new(fake()), settings());
     assert_eq!(shown(&h, "credit"), wallpaper_credit());
+    assert_eq!(shown(&h, "worlds-credit"), WORLDS_CREDIT);
 }

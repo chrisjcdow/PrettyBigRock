@@ -330,7 +330,7 @@ pub fn users_reason(op: UsersOp, e: &CallError<UsersError>) -> Reason {
         UsersError::BadSetting => {
             "the settings are layout (a keyboard layout there is, such as us, gb or us-intl), \
              timezone (a place such as Europe/London, or an offset such as +02:00; see zones) \
-             and clocks (up to four zones)"
+             and clocks (up to four zones or worlds)"
         }
         UsersError::NotSupported => match op {
             UsersOp::Check => "only RockFS volumes can be checked (FAT32 can't be, yet)",

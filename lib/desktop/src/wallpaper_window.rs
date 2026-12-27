@@ -27,12 +27,13 @@
 //! row that holds a picture this big beside two kinds of text.
 
 use crate::wallpapers::{self, Kind, Wallpaper};
+use crate::wrap;
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::any::{Any, TypeId};
-use pbr_draw::{Canvas, Rect, TextStyle};
+use pbr_draw::{Canvas, Rect};
 use pbr_sandstone::event::Button as MouseButton;
 use pbr_sandstone::{
     App, Button, Column, Context, Describe, DrawCx, Element, Event, Identify, Image, Key, Label,
@@ -320,22 +321,6 @@ impl Gallery<'_> {
     fn words_width(width: i32) -> i32 {
         (width - PAD - THUMB_WIDTH - GAP - PAD).max(0)
     }
-}
-
-/// `text` broken into lines no wider than `room` at `style`, between words; a word longer than
-/// a line stays whole (it is cut off at the edge when drawn).
-fn wrap(text: &str, style: TextStyle, room: i32) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if style.width(line) + style.advance() + style.width(word) <= room => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_string()),
-        }
-    }
-    lines
 }
 
 impl<'a> From<Gallery<'a>> for Element<'a, Message> {

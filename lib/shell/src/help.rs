@@ -23,8 +23,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
          shown or saved in FILE",
     ),
     ("clear", "clear the screen (also cls)"),
-    ("date [ZONE]", "show the date and time, here or in a zone such as Mars/Jezero (also time)"),
+    ("date [ZONE]", "show the date and time, here or in a zone such as Titan/Huygens (also time)"),
     ("zones [TEXT]", "list the time zones with TEXT in their name or note, as in zones africa"),
+    ("worlds [TEXT]", "list the other worlds there are clocks for, as in worlds jupiter"),
     ("uptime", "how long the computer has been on"),
     ("mem", "memory: installed and free"),
     ("echo TEXT...", "print text"),
@@ -223,10 +224,10 @@ mod tests {
         let listed: alloc::vec::Vec<&str> =
             COMMANDS.iter().map(|(u, _)| u.split(' ').next().unwrap()).collect();
         for name in [
-            "help", "about", "fetch", "clear", "date", "zones", "uptime", "mem", "echo", "calc",
-            "ls", "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm", "edit",
-            "volumes", "df", "disk", "check", "format", "setup", "whoami", "settings", "set",
-            "unset", "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop",
+            "help", "about", "fetch", "clear", "date", "zones", "worlds", "uptime", "mem", "echo",
+            "calc", "ls", "cd", "pwd", "cat", "info", "mkdir", "write", "append", "cp", "mv", "rm",
+            "edit", "volumes", "df", "disk", "check", "format", "setup", "whoami", "settings",
+            "set", "unset", "users", "adduser", "run", "open", "apps", "grants", "revoke", "stop",
             "fortune", "shutdown", "poweroff", "reboot", "net", "ping", "lookup", "update",
         ] {
             assert!(listed.contains(&name), "{name} is not in help");

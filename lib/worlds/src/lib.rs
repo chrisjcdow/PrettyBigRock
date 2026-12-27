@@ -45,6 +45,7 @@ mod maths;
 #[rustfmt::skip]
 #[allow(clippy::approx_constant)]
 mod table;
+pub mod words;
 
 #[cfg(test)]
 mod tests;
@@ -618,6 +619,29 @@ impl PartialEq for Spot {
     }
 }
 
+impl Spot {
+    /// The name people read for it: "Titan, Kraken Mare", "Ceres, 120E", "Voyager-1".
+    pub fn plain(&self) -> impl fmt::Display {
+        PlainSpot(*self)
+    }
+}
+
+struct PlainSpot(Spot);
+
+impl fmt::Display for PlainSpot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        words::plain(self.0.world.name).fmt(f)?;
+        match self.0.whereabouts {
+            Whereabouts::World => Ok(()),
+            Whereabouts::Place(p) => write!(f, ", {}", words::plain(p.name)),
+            Whereabouts::Longitude(l) => {
+                f.write_str(", ")?;
+                write_longitude(f, l)
+            }
+        }
+    }
+}
+
 /// Writes the spot's name, which [`Spot::parse`] reads back.
 impl fmt::Display for Spot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -625,14 +649,18 @@ impl fmt::Display for Spot {
         match self.whereabouts {
             Whereabouts::World => Ok(()),
             Whereabouts::Place(p) => write!(f, "/{}", p.name),
-            Whereabouts::Longitude(l) => write_longitude(f, l),
+            Whereabouts::Longitude(l) => {
+                f.write_str("/")?;
+                write_longitude(f, l)
+            }
         }
     }
 }
 
-fn write_longitude(f: &mut fmt::Formatter<'_>, longitude: i16) -> fmt::Result {
+/// Writes a longitude in hundredths of a degree east as [`longitude`] reads it: `12.5W`.
+pub fn write_longitude(f: &mut fmt::Formatter<'_>, longitude: i16) -> fmt::Result {
     let a = longitude.unsigned_abs();
-    write!(f, "/{}", a / 100)?;
+    write!(f, "{}", a / 100)?;
     match a % 100 {
         0 => {}
         part if part % 10 == 0 => write!(f, ".{}", part / 10)?,

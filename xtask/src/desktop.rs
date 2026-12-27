@@ -3395,9 +3395,10 @@ impl Run<'_> {
 
     /// The desktop's Time zone dialog (note 0041, section 3): a right click on the taskbar's
     /// clock, Time zone…, a search for London, Europe/London chosen and used (the clock shows
-    /// London's time and abbreviation), Mars's Jezero added under Also show (the taskbar says
-    /// it shows an extra clock), then everything put back: the extra clock removed (the last
-    /// one: the desktop sets `clocks` to nothing, which removes the setting) and UTC used.
+    /// London's time and abbreviation), Mars's Jezero and Titan added under Also show (the taskbar
+    /// says it shows them, and the clock's card tells of them), then everything put back: the
+    /// extra clocks removed (after the last one the desktop sets `clocks` to nothing, which
+    /// removes the setting) and UTC used.
     fn timezone_dialog(&mut self, first: &ScreenLine) -> Result<(), String> {
         use pbr_desktop::timezone_window as tzw;
         const TITLE: &str = "Time zone";
@@ -3448,51 +3449,85 @@ impl Run<'_> {
             g.other("current ") == Some("Europe/London")
         })?;
 
-        // Add Mars's Jezero: its region (Mars is the one before UTC), then its row.
+        // Add Mars's Jezero and Titan's Huygens. Picking the Solar System's region ends the
+        // search before, and then each is searched for.
         let regions = tzw::regions();
-        let mars = regions.iter().position(|r| r == tzw::MARS_REGION).ok_or("no Mars region")?;
-        let jezero = tzw::places_in(tzw::MARS_REGION)
-            .iter()
-            .position(|p| p.zone == "Mars/Jezero")
-            .ok_or("no Mars/Jezero")?;
-        self.click_row("timezone", TITLE, "regions", mars)?;
-        self.click_row("timezone", TITLE, "places", jezero)?;
-        self.program_view("timezone", "Jezero picked", |g| {
-            g.other("selected ") == Some("Mars/Jezero")
-        })?;
-        let extra = self.count("desktop: extra clock Jezero ");
-        let set = self.count("desktop: clocks set Mars/Jezero");
-        self.click_program_widget("timezone", TITLE, "add")?;
-        self.lines("desktop: clocks set Mars/Jezero", set + 1)?;
-        // The taskbar draws it: its line is `extra clock Jezero TIME LMST`, the time on
-        // Jezero's clock within the last few minutes.
-        self.lines("desktop: extra clock Jezero ", extra + 1)?;
-        let text = self.text();
-        let line = text
-            .lines()
-            .rev()
-            .find_map(|l| l.split_once("desktop: extra clock Jezero ").map(|(_, r)| r.trim()))
-            .ok_or("no extra clock line")?
-            .to_string();
-        let jezero_zone = zone_of("Mars/Jezero")?;
-        let now = host_seconds();
-        let shows = (0..=5u64).any(|m| {
-            let s = pbr_desktop::clock::local(now.saturating_sub(m * 60), &jezero_zone);
-            format!("{} {}", s.time, s.abbreviation) == line
-        });
-        if !shows {
-            return Err(format!("the taskbar's Jezero clock shows {line}, not Jezero's time"));
+        let solar = regions.iter().position(|r| r == tzw::SOLAR_REGION).ok_or("no region")?;
+        let mut clocks: Vec<&str> = Vec::new();
+        for (zone, label, word) in
+            [("Mars/Jezero", "Jezero", "jezero"), ("Titan/Huygens", "Titan", "huygens")]
+        {
+            self.click_row("timezone", TITLE, "regions", solar)?;
+            self.program_view("timezone", "the Solar System", |g| {
+                g.other("region ") == Some(tzw::SOLAR_REGION) && g.other("query ") == Some("[]")
+            })?;
+            self.click_program_widget("timezone", TITLE, "search")?;
+            self.type_typed(word)?;
+            self.program_view("timezone", &format!("{label} found"), |g| {
+                g.other("query ") == Some(&format!("[{word}]")) && g.other("shown ") == Some("1")
+            })?;
+            self.click_row("timezone", TITLE, "places", 0)?;
+            self.program_view("timezone", &format!("{label} picked"), |g| {
+                g.other("selected ") == Some(zone)
+            })?;
+            clocks.push(zone);
+            let extra_line = format!("desktop: extra clock {label} ");
+            let set_line = format!("desktop: clocks set {}", clocks.join(" "));
+            let (extra, set) = (self.count(&extra_line), self.count(&set_line));
+            self.click_program_widget("timezone", TITLE, "add")?;
+            self.lines(&set_line, set + 1)?;
+            // The taskbar draws it: its line is `extra clock Jezero TIME LMST`, the time on
+            // that clock within the last few minutes.
+            self.lines(&extra_line, extra + 1)?;
+            let text = self.text();
+            let line = text
+                .lines()
+                .rev()
+                .find_map(|l| l.split_once(&extra_line).map(|(_, r)| r.trim()))
+                .ok_or("no extra clock line")?
+                .to_string();
+            let clock = zone_of(zone)?;
+            let now = host_seconds();
+            let shows = (0..=5u64).any(|m| {
+                let s = pbr_desktop::clock::local(now.saturating_sub(m * 60), &clock);
+                format!("{} {}", s.time, s.abbreviation) == line
+            });
+            if !shows {
+                return Err(format!("the taskbar's {label} clock shows {line}, not its time"));
+            }
+            self.program_view("timezone", &format!("{label} among the extra clocks"), |g| {
+                g.other("extra ") == Some(&format!("[{}]", clocks.join("|")))
+            })?;
         }
-        self.program_view("timezone", "Jezero among the extra clocks", |g| {
-            g.other("extra ") == Some("[Mars/Jezero]")
-        })?;
 
-        // Back to how it was: remove the extra clock (nothing is left), then use UTC.
-        let set = self.count("desktop: clocks set none");
-        self.click_row("timezone", TITLE, "clocks", 0)?;
-        self.click_program_widget("timezone", TITLE, "remove")?;
-        self.lines("desktop: clocks set none", set + 1)?;
-        self.program_view("timezone", "no extra clocks", |g| g.other("extra ") == Some("[]"))?;
+        // A click on the clock opens its card, which says more of other worlds (note 0044); a
+        // second one closes it.
+        let cards = self.count("desktop: the clock's hover open, ");
+        self.click_at(x, y)?;
+        self.lines("desktop: the clock's hover open, ", cards + 1)?;
+        self.lines("desktop: the clock's hover: Titan, Huygens: day ", 1)?;
+        self.lines("Light from Titan takes", 1)?;
+        let v =
+            self.view("the clock's card", |v| v.window("Clocks").is_some_and(|w| w.is("drawn")))?;
+        let card = v.window("Clocks").cloned().ok_or("no card")?;
+        self.keep_window(&v, &card, "clocks")?;
+        let closed = self.count("desktop: the clock's popup closed.");
+        self.click_at(x, y)?;
+        self.lines("desktop: the clock's popup closed.", closed + 1)?;
+
+        // Back to how it was: remove the extra clocks, then use UTC.
+        while clocks.pop().is_some() {
+            // The last in the list goes first, so its row is how many are left.
+            let left = if clocks.is_empty() { "none".into() } else { clocks.join(" ") };
+            let line = format!("desktop: clocks set {left}");
+            let set = self.count(&line);
+            self.click_row("timezone", TITLE, "clocks", clocks.len())?;
+            self.click_program_widget("timezone", TITLE, "remove")?;
+            self.lines(&line, set + 1)?;
+            self.program_view("timezone", "one clock fewer", |g| {
+                g.other("extra ") == Some(&format!("[{}]", clocks.join("|")))
+            })?;
+        }
         let utc = regions.iter().position(|r| r == tzw::UTC_REGION).ok_or("no UTC region")?;
         self.click_row("timezone", TITLE, "regions", utc)?;
         self.click_row("timezone", TITLE, "places", 0)?;

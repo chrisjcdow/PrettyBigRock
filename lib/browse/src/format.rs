@@ -54,7 +54,8 @@ pub fn size(bytes: u64) -> String {
 /// A date and time as people read them: `14 Nov 2026 21:09`, in the user's time zone `zone`
 /// (note 0041). The offset used is the one in force *at that moment*, so a file saved in July
 /// in London shows British Summer Time and one saved in December shows GMT, whatever the zone
-/// says today. On a zone on Mars the day is a sol: `Sol 54366 11:39`, as `pbr_tz::local` has it.
+/// says today. On a zone on Mars the day is a sol, `Sol 54366 11:39`, and on another world the
+/// day since 2000, `Day 617 14:02`, as `pbr_tz::local` has them.
 /// `0` seconds means "no date" and gives an empty string. The day has no leading zero.
 pub fn date(seconds: u64, zone: &Zone) -> String {
     if seconds == 0 {
@@ -73,6 +74,7 @@ pub fn date(seconds: u64, zone: &Zone) -> String {
             format!("{day} {month_name} {year} {hour:02}:{minute:02}")
         }
         Day::Sol(sol) => format!("Sol {sol} {hour:02}:{minute:02}"),
+        Day::Since2000(day) => format!("Day {day} {hour:02}:{minute:02}"),
         _ => format!("{hour:02}:{minute:02}"),
     }
 }

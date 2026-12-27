@@ -1393,6 +1393,10 @@ const SHELL_COMMANDS: &[ShellCommand] = &[
     ("set timezone", &["timezone Europe/London", "unset timezone"], &[]),
     ("unset layout", &["only timezone, clocks and wallpaper can be unset"], &[]),
     ("date Mars/Jezero", &["Sol ", " LMST"], &[]),
+    // Other worlds (note 0044): one with a time of day, and one with only a distance.
+    ("date Titan/Huygens", &["Day ", " since 2000, ", "Light from Titan takes"], &["date:"]),
+    ("date Voyager-1", &["Time of day unknown", "Light from Voyager-1 takes"], &["date:"]),
+    ("worlds jupiter", &["Ganymede", "moon of Jupiter"], &["Titan "]),
     ("zones london", &["Europe/London"], &[]),
     ("shutdown", &["It's now safe to turn off your computer."], &[]),
 ];

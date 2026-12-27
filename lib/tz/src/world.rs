@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Christopher Cameron-Dow
 
-//! Clocks for other worlds: Mars first (note 0041, decision 9 and section 5).
+//! Mars's clocks (note 0041, decision 9 and section 5). The other worlds' are in `lib/worlds`
+//! (note 0044); Mars has a time of its own, exact to the second, which its missions keep.
 //!
 //! # Where the time comes from
 //!
@@ -30,6 +31,8 @@
 //! `i128::div_euclid` and `rem_euclid` divide rounding down, so the remainder is never
 //! negative, even for moments before the starting point. `const` items are values fixed when
 //! the program is built.
+
+use core::fmt;
 
 use crate::leap::{LEAP_LIST_EXPIRES, LEAPS};
 
@@ -64,57 +67,35 @@ pub fn list_expiry() -> i64 {
     LEAP_LIST_EXPIRES
 }
 
-/// A world's clock: when its day count starts, how long its day is, and where on it the clock
-/// is kept.
+/// A clock on Mars: which place its zone is named for, and that place's longitude.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct World {
-    /// The world's name, the first part of its zones' names (`Mars`).
-    pub body: &'static str,
+pub(crate) struct Mars {
     /// Which place the zone is named for (see [`Place`]).
     pub place: Place,
-    /// The moment day number 0 starts, in nanoseconds of TT since 1970-01-01T00:00:00 TT.
-    epoch_ns: i128,
-    /// The length of the world's day in nanoseconds.
-    day_ns: i128,
     /// East longitude in hundredths of a degree, -18000 to 18000.
     pub longitude: i16,
 }
 
-/// How a world zone is named.
+/// How a zone on Mars is named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     /// `Mars/Coordinated`.
     Coordinated,
-    /// `Mars/Jezero`.
-    Jezero,
-    /// `Mars/Gale`.
-    Gale,
+    /// A place in the catalogue of worlds, such as `Mars/Jezero`.
+    Named(&'static str),
     /// `Mars/150.2E`: only a longitude.
     Longitude,
 }
 
-/// The named places on Mars: full name, text for pickers, east longitude in hundredths of a degree.
-pub(crate) const NAMED: [(Place, &str, &str, i16); 3] = [
-    (Place::Coordinated, "Mars/Coordinated", "Mars Coordinated Time, at the prime meridian", 0),
-    (Place::Jezero, "Mars/Jezero", "Jezero crater, where Perseverance landed", 7745),
-    (Place::Gale, "Mars/Gale", "Gale crater, where Curiosity landed", 13744),
-];
+/// The moment the Mars Sol Date's sol 0 starts, in nanoseconds of TT since 1970-01-01T00:00:00
+/// TT. It is JD_TT 2405522.0028779. Julian date 2440587.5 is 1970-01-01T00:00 TT, so it is
+/// 35065.4971221 days (350654971221 units of 1e-7 day, 8.64e6 ns each) before.
+const EPOCH_NS: i128 = -350_654_971_221 * 8_640_000;
 
-impl World {
-    /// Mars, by the Mars24 definition, at `longitude` (hundredths of a degree east).
-    pub fn mars(place: Place, longitude: i16) -> World {
-        World {
-            body: "Mars",
-            place,
-            // MSD 0 is JD_TT 2405522.0028779. Julian date 2440587.5 is 1970-01-01T00:00 TT, so
-            // it is 35065.4971221 days (350654971221 units of 1e-7 day, 8.64e6 ns each) before.
-            epoch_ns: -350_654_971_221 * 8_640_000,
-            // 1.0274912517 days is 88775.24414688 s.
-            day_ns: 88_775_244_146_880,
-            longitude,
-        }
-    }
+/// The length of a sol in nanoseconds: 1.0274912517 days is 88775.24414688 s.
+const SOL_NS: i128 = 88_775_244_146_880;
 
+impl Mars {
     /// The day number (the whole part of the Sol Date at this clock's longitude) and the
     /// second of that day (0 to 86399, rounding down) at `utc_seconds`.
     pub fn day_and_second(&self, utc_seconds: i64) -> (i64, u32) {
@@ -125,7 +106,7 @@ impl World {
         (day as i64, (into * 86_400 / d) as u32)
     }
 
-    /// The count of this world's minutes (as a whole number, rounding down) at this clock.
+    /// The count of Mars's minutes (as a whole number, rounding down) at this clock.
     fn minute_count(&self, utc_seconds: i64) -> i128 {
         let (n, d) = self.scaled(utc_seconds);
         (n * 1440).div_euclid(d)
@@ -137,8 +118,8 @@ impl World {
     fn scaled(&self, utc_seconds: i64) -> (i128, i128) {
         let u = utc_seconds.clamp(-FAR, FAR);
         let tt_ns = (i128::from(u) + i128::from(tai_minus_utc(u))) * NS + TT_MINUS_TAI_NS;
-        let since = tt_ns - self.epoch_ns;
-        (since * 36_000 + i128::from(self.longitude) * self.day_ns, self.day_ns * 36_000)
+        let since = tt_ns - EPOCH_NS;
+        (since * 36_000 + i128::from(self.longitude) * SOL_NS, SOL_NS * 36_000)
     }
 
     /// The first UTC second after `utc_seconds` at which the clock shows a new minute.
@@ -159,89 +140,48 @@ impl World {
     }
 }
 
-/// Parses the part after `Mars/`: `Coordinated`, a named place, or a longitude such as `150.2E`
-/// or `24.6W`: digits, then up to two decimals, then `E` or `W`, 0 to 180.
-pub(crate) fn parse_mars(rest: &str) -> Option<World> {
-    for (place, name, _, longitude) in NAMED {
-        if name.strip_prefix("Mars/") == Some(rest) {
-            return Some(World::mars(place, longitude));
-        }
+/// Parses the part after `Mars/`: `Coordinated`, a place in the catalogue of worlds, or a
+/// longitude such as `150.2E`.
+pub(crate) fn parse_mars(rest: &str) -> Option<Mars> {
+    if rest == "Coordinated" {
+        return Some(Mars { place: Place::Coordinated, longitude: 0 });
     }
-    let (number, east) = if let Some(n) = rest.strip_suffix('E') {
-        (n, true)
-    } else {
-        (rest.strip_suffix('W')?, false)
-    };
-    let (whole, fraction) = match number.split_once('.') {
-        Some((w, f)) => (w, f),
-        None => (number, ""),
-    };
-    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if whole.is_empty()
-        || whole.len() > 3
-        || !digits(whole)
-        || fraction.len() > 2
-        || !digits(fraction)
-    {
-        return None;
+    if let Some(place) = pbr_worlds::find("Mars")?.places.iter().find(|p| p.name == rest) {
+        // Rounded to a hundredth, away from zero as people do it; `as` alone would cut off.
+        let half = if place.longitude < 0.0 { -0.5 } else { 0.5 };
+        let longitude = (place.longitude * 100.0 + half) as i16;
+        return Some(Mars { place: Place::Named(place.name), longitude });
     }
-    // A decimal point must be followed by something (`12.E` is refused).
-    if number.contains('.') && fraction.is_empty() {
-        return None;
-    }
-    let mut hundredths = whole.parse::<i32>().ok()? * 100;
-    if !fraction.is_empty() {
-        let f = fraction.parse::<i32>().ok()?;
-        hundredths += if fraction.len() == 1 { f * 10 } else { f };
-    }
-    if hundredths > 18_000 {
-        return None;
-    }
-    let signed = if east { hundredths } else { -hundredths };
-    Some(World::mars(Place::Longitude, signed as i16))
+    let longitude = pbr_worlds::longitude(rest)?;
+    Some(Mars { place: Place::Longitude, longitude })
 }
 
-/// The zone's name, written into `buf`; gives the length.
-pub(crate) fn write_name(w: &World, buf: &mut [u8; 24]) -> usize {
-    let mut len = 0;
-    let mut put = |bytes: &[u8]| {
-        buf[len..len + bytes.len()].copy_from_slice(bytes);
-        len += bytes.len();
-    };
-    match w.place {
-        Place::Longitude => {
-            put(w.body.as_bytes());
-            put(b"/");
-            let a = i32::from(w.longitude).abs();
-            let (whole, frac) = (a / 100, a % 100);
-            let mut digits = [0u8; 3];
-            let mut n = 0;
-            for (i, div) in [100, 10, 1].into_iter().enumerate() {
-                let digit = (whole / div % 10) as u8;
-                if digit != 0 || n > 0 || i == 2 {
-                    digits[n] = b'0' + digit;
-                    n += 1;
-                }
-            }
-            put(&digits[..n]);
-            if frac != 0 {
-                put(b".");
-                put(&[b'0' + (frac / 10) as u8]);
-                if frac % 10 != 0 {
-                    put(&[b'0' + (frac % 10) as u8]);
-                }
-            }
-            put(if w.longitude < 0 { b"W" } else { b"E" });
-        }
-        named => {
-            for (place, name, _, _) in NAMED {
-                if place == named {
-                    put(name.as_bytes());
-                }
+/// Writes the zone's name, which [`parse_mars`] reads back.
+impl fmt::Display for Mars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.place {
+            Place::Coordinated => f.write_str("Mars/Coordinated"),
+            Place::Named(name) => write!(f, "Mars/{name}"),
+            Place::Longitude => {
+                f.write_str("Mars/")?;
+                pbr_worlds::write_longitude(f, self.longitude)
             }
         }
     }
-    len
+}
+
+/// `utc_seconds` as the moment `lib/worlds` counts in: the whole seconds of Terrestrial Time.
+/// (The odd 0.184 of a second is far less than a clock for another world is out by.)
+pub(crate) fn terrestrial(utc_seconds: i64) -> i64 {
+    let u = utc_seconds.clamp(-FAR, FAR);
+    u + tai_minus_utc(u) + 32
+}
+
+/// The UTC second at which it is `terrestrial` seconds of Terrestrial Time.
+pub(crate) fn utc_of(terrestrial: i64) -> i64 {
+    // The count of leap seconds barely changes, so the one a minute or so later is right but
+    // for the moments around a leap second itself, where a clock is a second out for a second.
+    terrestrial - 32 - tai_minus_utc(terrestrial - 32 - 37)
 }
 
 /// For tests: TAI - UTC at a moment.

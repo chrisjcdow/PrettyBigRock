@@ -938,7 +938,6 @@ fn mars_names() {
         "Mars/E",
         "Mars/12",
         "Mars/",
-        "Mars",
         "Mars/180.01E",
         "Mars/12.E",
         "Mars/.5E",
@@ -952,19 +951,19 @@ fn mars_names() {
         "Mars/12EE",
         "Mars/EW",
         "mars/12E",
-        "Venus/12E",
     ] {
         assert!(zone(bad).is_none(), "{bad:?}");
         assert!(setting(bad).is_none(), "{bad:?}");
     }
     // Every name a zone gives for itself leads back to it.
     for w in worlds() {
-        assert_eq!(zone(w.name).unwrap().name(), w.name);
+        assert_eq!(clock(&w.name).unwrap().name(), w.name);
     }
-    let names: Vec<&str> = worlds().map(|w| w.name).collect();
-    assert_eq!(names, ["Mars/Coordinated", "Mars/Jezero", "Mars/Gale"]);
-    assert_eq!(worlds().map(|w| w.longitude).collect::<Vec<_>>(), [0, 7745, 13744]);
-    // Earth's list is untouched.
+    let mars: Vec<String> =
+        worlds().map(|w| w.name.to_string()).filter(|n| n.starts_with("Mars/")).collect();
+    let places = ["Coordinated", "Jezero", "Gale", "Meridiani", "Gusev", "Olympus_Mons"];
+    assert_eq!(mars, places.map(|p| format!("Mars/{p}")));
+    assert_eq!(zone("Mars"), zone("Mars/Coordinated"));
     assert!(zones().all(|z| !z.name.starts_with("Mars/")));
 }
 
@@ -1021,4 +1020,66 @@ fn cross_check_mars_clocks() {
         String::from_utf8_lossy(&out.stderr)
     );
     std::println!("{}", text.trim());
+}
+
+// ---- Other worlds (note 0044) -----------------------------------------------------------------
+
+#[test]
+fn every_world_to_choose_is_a_clock() {
+    for w in worlds() {
+        let c = clock(&w.name).unwrap_or_else(|| panic!("{}", w.name));
+        assert_eq!(c.name(), w.name);
+        assert_eq!(c.world().unwrap().name, w.world.name);
+        // Those that tell the time may be the user's own zone, and no others.
+        assert_eq!(setting(&w.name).is_some(), c.tells_time(), "{}", w.name);
+        // No name means both a place on Earth and another world.
+        assert!(builtin().lookup(&w.name).is_none(), "{}", w.name);
+        assert!(w.name.len() < TEXT_CAP && !w.name.contains(' '), "{}", w.name);
+    }
+    assert!(worlds().count() > 60);
+    assert_eq!(worlds().filter(|w| w.beyond()).count(), 19);
+    for name in ["Earth", "Earth/10E", "Sun", "Titan/Paris", "Voyager-1/3E"] {
+        assert_eq!(clock(name), None, "{name}");
+    }
+}
+
+#[test]
+fn a_world_with_a_time_of_day_is_a_zone() {
+    let t = utc_s(2026, 12, 27, 12, 0, 0);
+    let titan = the("Titan/Huygens");
+    let shown = local(&titan, t);
+    let Day::Since2000(day) = shown.day else { panic!("{shown:?}") };
+    // 26.98 years of 365.25 days, in days of 15.97.
+    assert_eq!(day, 617);
+    assert_eq!((&*shown.local.abbreviation, titan.tells_time()), ("LST", true));
+    assert_eq!(
+        titan.from_local(LocalDateTime::new(2026, 12, 8, 0, 0, 0).unwrap()),
+        FromLocal::Never
+    );
+    // Titan's minute lasts a sixtieth of a twenty-fourth of its day: 16 of ours.
+    let next = next_minute(&titan, t);
+    assert!(next > t && next - t <= 17 * 60, "{}", next - t);
+    assert_eq!(local(&titan, next - 1).minute, shown.minute);
+    assert_ne!(local(&titan, next).minute, shown.minute);
+    let far = far(&titan, t).unwrap();
+    assert!(matches!(far.light, Some(Light::Seconds(s)) if (4000.0..5600.0).contains(&s)));
+    assert_eq!(far.year.unwrap().count, 0);
+    assert!(super::far(&the("Europe/London"), t).is_none());
+}
+
+#[test]
+fn a_world_without_one_is_only_an_extra_clock() {
+    let t = utc_s(2026, 12, 27, 12, 0, 0);
+    for name in ["Voyager-1", "67P", "TRAPPIST-1/e", "Andromeda"] {
+        assert_eq!((zone(name), setting(name)), (None, None), "{name}");
+        let c = clock(name).unwrap();
+        assert!(!c.tells_time());
+        assert_eq!(local(&c, t).day, Day::Unknown);
+        assert!(far(&c, t).unwrap().light.is_some());
+        let next = next_minute(&c, t);
+        assert!(next > t && next - t <= 600, "{name}");
+        for t in [i64::MIN, -1, i64::MAX] {
+            let _ = (local(&c, t), next_minute(&c, t), far(&c, t));
+        }
+    }
 }

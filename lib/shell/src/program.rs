@@ -504,6 +504,7 @@ impl<C: Console> Shell<C> {
             Command::Fortune => self.say(&help::fortune(time::now())),
             Command::Date(zone) => self.show_plain(name, self.date(zone.as_deref())),
             Command::Zones(text) => self.say(&clock::zones_text(&text)),
+            Command::Worlds(text) => self.say(&clock::worlds_text(&text)),
             Command::Tz => self.say(clock::TZ_GONE),
             Command::Uptime => self.say(&clock::uptime_line(time::now() / 1_000_000_000)),
             Command::Mem => self.show_plain(name, self.mem()),

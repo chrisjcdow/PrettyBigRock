@@ -50,6 +50,9 @@ mod posix;
 pub mod table;
 mod world;
 
+/// The catalogue of worlds, for what a clock on one says besides the time.
+pub use pbr_worlds;
+
 #[cfg(test)]
 mod tests;
 
@@ -57,8 +60,9 @@ use core::fmt;
 use core::ops::Deref;
 
 use civil::{civil_from_days, days_from_civil, month_length, weekday_of};
+use pbr_worlds::{Kind, Light, Moment, Spot, World, Year};
 pub use table::{Error, Table, ZoneData, ZoneInfo};
-use world::{NAMED, Place, World};
+use world::{Mars, Place};
 
 /// The built-in table, made by `cargo xtask tzdata` from `data/tzdata`.
 static BUILTIN: &[u8] = include_bytes!("zones.bin");
@@ -98,10 +102,29 @@ impl Text {
         Text { len: len as u8, bytes }
     }
 
+    /// What `format_args!` made, cut in the same way. (`Text` is written to a piece at a time
+    /// through `fmt::Write`, as a `String` would be.)
+    fn of(args: fmt::Arguments<'_>) -> Text {
+        let mut text = Text::new("");
+        // The only failure is having no room, and then what fitted is kept.
+        let _ = fmt::write(&mut text, args);
+        text
+    }
+
     /// The text.
     pub fn as_str(&self) -> &str {
         // The bytes were copied from a `str`, cut at a character boundary, so this holds.
         core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl fmt::Write for Text {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let from = usize::from(self.len);
+        let room = self.bytes.get_mut(from..from + s.len()).ok_or(fmt::Error)?;
+        room.copy_from_slice(s.as_bytes());
+        self.len += s.len() as u8;
+        Ok(())
     }
 }
 
@@ -178,6 +201,12 @@ pub enum Day {
     /// A sol on Mars: the Mars Sol Date's whole part at the clock's longitude, so the sol
     /// changes when that clock passes midnight (note 0041, section 5).
     Sol(i64),
+    /// A day on another world, counted from the one 1 January 2000, 12:00 was in, which is 0
+    /// (note 0044). That count is our own convention, so what shows it says "since 2000".
+    Since2000(i64),
+    /// The clock is for a world whose time of day isn't known, or that has none, so the time
+    /// beside this means nothing: see [`Zone::tells_time`] and [`far`].
+    Unknown,
 }
 
 /// A moment as a wall clock shows it.
@@ -270,8 +299,10 @@ enum Repr {
     Fixed(i16),
     /// UTC itself, named `UTC`; needs no table.
     Utc,
-    /// A clock for another world (Mars), see the `world` module.
-    World(World),
+    /// A clock on Mars, see the `world` module.
+    Mars(Mars),
+    /// A clock for another world, see `lib/worlds`.
+    World(Spot),
 }
 
 impl PartialEq for Zone {
@@ -318,13 +349,30 @@ pub fn release() -> &'static str {
 /// A zone by name (`Europe/London`) or by an old name for one (`Europe/Belfast`,
 /// `Asia/Calcutta`). Names are matched exactly.
 ///
-/// Mars's zones are found here too: `Mars/Coordinated`, `Mars/Jezero`, `Mars/Gale`, and any
-/// `Mars/LONGITUDE` such as `Mars/150.2E` or `Mars/24.6W` (0 to 180 degrees, up to two decimals).
+/// Other worlds' zones are found here too, where the time of day is known for good (notes 0041
+/// and 0044): `Mars/Coordinated`, `Titan/Huygens`, and any longitude such as `Mars/150.2E` or
+/// `Ceres/24.6W` (0 to 180 degrees, up to two decimals). See [`clock`] for the rest.
 pub fn zone(name: &str) -> Option<Zone> {
-    if let Some(rest) = name.strip_prefix("Mars/") {
-        return world::parse_mars(rest).map(|w| Zone(Repr::World(w)));
+    if name == "Mars" {
+        return zone("Mars/Coordinated");
     }
-    builtin().lookup(name).map(|z| Zone(Repr::Earth(z)))
+    if let Some(rest) = name.strip_prefix("Mars/") {
+        return world::parse_mars(rest).map(|m| Zone(Repr::Mars(m)));
+    }
+    if let Some(z) = builtin().lookup(name) {
+        return Some(Zone(Repr::Earth(z)));
+    }
+    Spot::parse(name).filter(|s| s.world.keeps_time()).map(|s| Zone(Repr::World(s)))
+}
+
+/// What the `clocks` setting may name (note 0044): everything [`setting`] takes, and also the
+/// worlds that have no time of day we know, whose clocks show how far away they are or which
+/// year it is there: `Voyager-1`, `TRAPPIST-1/e`, `Sirius`.
+pub fn clock(value: &str) -> Option<Zone> {
+    setting(value).or_else(|| {
+        let spot = Spot::parse(value).filter(|s| !matches!(s.world.kind, Kind::Home))?;
+        Some(Zone(Repr::World(spot)))
+    })
 }
 
 /// A fixed offset, in minutes east of UTC: -720 (`-12:00`) to 840 (`+14:00`). Its name and
@@ -363,22 +411,69 @@ pub fn setting(value: &str) -> Option<Zone> {
     zone(value)
 }
 
-/// A named place on another world, for choosing (see [`worlds`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A clock for another world, for choosing (see [`worlds`]).
+#[derive(Clone, Copy, Debug)]
 pub struct WorldInfo {
-    /// The zone's name, such as `Mars/Jezero`.
-    pub name: &'static str,
+    /// The clock's name, such as `Mars/Jezero` or `Voyager-1`.
+    pub name: Text,
     /// What it is: `Jezero crater, where Perseverance landed`.
     pub comment: &'static str,
-    /// East longitude in hundredths of a degree (7745 is 77.45 degrees east).
-    pub longitude: i16,
+    /// The world it is on.
+    pub world: &'static World,
 }
 
-/// The named zones on other worlds, to choose from, apart from the ones written as a
-/// longitude (which [`zone`] also accepts). Today these are Mars's. It is separate from
-/// [`zones`], whose entries are Earth's with countries.
+impl WorldInfo {
+    /// Whether it is beyond the Sun's own worlds.
+    pub fn beyond(&self) -> bool {
+        matches!(self.world.kind, Kind::Exoplanet | Kind::Star | Kind::Galaxy)
+    }
+}
+
+/// The clocks for other worlds to choose from, in the catalogue's order (from the Sun outwards):
+/// each world's named places, or the world itself if it has none. [`zone`] and [`clock`] also
+/// take any longitude on them. It is separate from [`zones`], whose entries are Earth's.
 pub fn worlds() -> impl Iterator<Item = WorldInfo> {
-    NAMED.into_iter().map(|(_, name, comment, longitude)| WorldInfo { name, comment, longitude })
+    // `flat_map` gives several entries for each world, one after the other; `chain` joins two
+    // iterators, and an `Option` is an iterator of one thing or none.
+    pbr_worlds::all().iter().filter(|w| w.kind != Kind::Home).flat_map(|world| {
+        let mars = (world.name == "Mars").then_some(WorldInfo {
+            name: Text::new("Mars/Coordinated"),
+            comment: "Mars Coordinated Time, at the prime meridian",
+            world,
+        });
+        let alone = world.places.is_empty().then_some(WorldInfo {
+            name: Text::new(world.name),
+            comment: world.note,
+            world,
+        });
+        let places = world.places.iter().map(move |p| WorldInfo {
+            name: Text::of(format_args!("{}/{}", world.name, p.name)),
+            comment: p.text,
+            world,
+        });
+        mars.into_iter().chain(alone).chain(places)
+    })
+}
+
+/// What a clock for another world can say besides the time of day: see [`far`].
+#[derive(Clone, Copy, Debug)]
+pub struct Far {
+    /// The world.
+    pub world: &'static World,
+    /// The moment asked about, for `lib/worlds`'s own functions.
+    pub at: Moment,
+    /// How long light takes to come from it, if the catalogue covers the moment.
+    pub light: Option<Light>,
+    /// Its years since 2000, if it goes round something.
+    pub year: Option<Year>,
+}
+
+/// How far away the world of `zone`'s clock is, and which year it is there; `None` for a clock
+/// on Earth.
+pub fn far(zone: &Zone, utc_seconds: i64) -> Option<Far> {
+    let world = zone.world()?;
+    let at = Moment::from_seconds(world::terrestrial(utc_seconds));
+    Some(Far { world, at, light: world.light(at), year: world.year(at) })
 }
 
 /// The leap second list's expiry: the UTC second count after which Mars's clocks keep the
@@ -401,11 +496,35 @@ impl Zone {
             Repr::Earth(z) => Text::new(z.name()),
             Repr::Fixed(minutes) => fixed_text(*minutes),
             Repr::Utc => Text::new("UTC"),
-            Repr::World(w) => {
-                let mut buf = [0u8; 24];
-                let len = world::write_name(w, &mut buf);
-                Text::new(core::str::from_utf8(&buf[..len]).unwrap_or(""))
-            }
+            Repr::Mars(m) => Text::of(format_args!("{m}")),
+            Repr::World(spot) => Text::of(format_args!("{spot}")),
+        }
+    }
+
+    /// The world the clock is on, if it isn't Earth.
+    pub fn world(&self) -> Option<&'static World> {
+        match &self.0 {
+            Repr::Mars(_) => pbr_worlds::find("Mars"),
+            Repr::World(spot) => Some(spot.world),
+            Repr::Earth(_) | Repr::Fixed(_) | Repr::Utc => None,
+        }
+    }
+
+    /// Where on another world the clock is kept, for a world other than Mars (whose clocks this
+    /// library keeps itself).
+    pub fn spot(&self) -> Option<Spot> {
+        match &self.0 {
+            Repr::World(spot) => Some(*spot),
+            _ => None,
+        }
+    }
+
+    /// Whether it always has a time of day. Every zone [`zone`] and [`setting`] give does; one
+    /// from [`clock`] may not.
+    pub fn tells_time(&self) -> bool {
+        match &self.0 {
+            Repr::World(spot) => spot.world.keeps_time(),
+            _ => true,
         }
     }
 
@@ -429,30 +548,24 @@ impl Zone {
             Repr::Utc => {
                 (Local { offset_seconds: 0, abbreviation: Text::new("UTC"), summer: false }, None)
             }
-            // A world's clock has no offset from UTC that stays the same (a sol is not a
-            // whole number of Earth seconds), so `offset_seconds` is 0 and means nothing:
-            // use [`local`] for the time. It has no summer time and no changes.
-            Repr::World(w) => (
-                Local {
-                    offset_seconds: 0,
-                    abbreviation: Text::new(if w.place == Place::Coordinated {
-                        "MTC"
-                    } else {
-                        "LMST"
-                    }),
-                    summer: false,
-                },
-                None,
-            ),
+            // Another world's clock has no offset from UTC that stays the same (a sol is not a
+            // whole number of Earth seconds), so `offset_seconds` is 0 and means nothing: use
+            // [`local`] for the time. It has no summer time and no changes.
+            Repr::Mars(m) => {
+                let coordinated = m.place == Place::Coordinated;
+                (far_local(if coordinated { "MTC" } else { "LMST" }), None)
+            }
+            // Local solar time, as a sundial shows it (Mars's LMST is the *mean* one).
+            Repr::World(_) => (far_local(if self.tells_time() { "LST" } else { "" }), None),
         }
     }
 
     /// The UTC moment or moments at which this zone's wall clock showed `local`.
     ///
-    /// For a clock on another world (Mars) this is always [`FromLocal::Never`]: an Earth date
-    /// is not a time on Mars, and turning a sol and time back into UTC is not offered yet.
+    /// For a clock on another world this is always [`FromLocal::Never`]: an Earth date
+    /// is not a time there, and turning a sol and time back into UTC is not offered yet.
     pub fn from_local(&self, local: LocalDateTime) -> FromLocal {
-        if let Repr::World(_) = self.0 {
+        if self.world().is_some() {
             return FromLocal::Never;
         }
         let seconds = local.as_seconds();
@@ -500,6 +613,11 @@ impl ZoneData<'_> {
     }
 }
 
+/// The local time type of a clock on another world.
+fn far_local(abbreviation: &str) -> Local {
+    Local { offset_seconds: 0, abbreviation: Text::new(abbreviation), summer: false }
+}
+
 /// `+02:00` as a [`Text`].
 fn fixed_text(minutes: i16) -> Text {
     let m = i32::from(minutes);
@@ -518,10 +636,20 @@ fn fixed_text(minutes: i16) -> Text {
 /// The date and time of day on `zone`'s clocks at `utc_seconds`.
 pub fn local(zone: &Zone, utc_seconds: i64) -> LocalTime {
     let (local, _) = zone.at(utc_seconds);
-    if let Repr::World(w) = &zone.0 {
-        let (sol, in_day) = w.day_and_second(utc_seconds);
+    let elsewhere = match &zone.0 {
+        Repr::Mars(m) => {
+            let (sol, in_day) = m.day_and_second(utc_seconds);
+            Some((Day::Sol(sol), in_day))
+        }
+        Repr::World(spot) => {
+            let at = Moment::from_seconds(world::terrestrial(utc_seconds));
+            Some(spot.time(at).map_or((Day::Unknown, 0), |t| (Day::Since2000(t.day), t.second)))
+        }
+        Repr::Earth(_) | Repr::Fixed(_) | Repr::Utc => None,
+    };
+    if let Some((day, in_day)) = elsewhere {
         return LocalTime {
-            day: Day::Sol(sol),
+            day,
             hour: (in_day / 3600) as u8,
             minute: (in_day % 3600 / 60) as u8,
             second: (in_day % 60) as u8,
@@ -548,11 +676,17 @@ pub fn local(zone: &Zone, utc_seconds: i64) -> LocalTime {
 /// clock on screen can set one timer for it instead of polling. It is always later than
 /// `utc_seconds`. For an Earth zone it is the next whole minute of local time, or the next
 /// change of the zone if that comes first (the clock may jump); at most 60 seconds ahead. For
-/// Mars it is the next Mars minute, 61.6 seconds on, so at most 62 seconds ahead. (At
-/// `i64::MAX` there is no later second, and that is returned.)
+/// Mars it is the next Mars minute, 61.6 seconds on, so at most 62 seconds ahead; for another
+/// world, its own next minute, which on Venus is about two hours on, or, where the clock shows
+/// a distance, some minutes on. (At `i64::MAX` there is no later second, and that is returned.)
 pub fn next_minute(zone: &Zone, utc_seconds: i64) -> i64 {
-    if let Repr::World(w) = &zone.0 {
-        return w.next_minute(utc_seconds);
+    match &zone.0 {
+        Repr::Mars(m) => return m.next_minute(utc_seconds),
+        Repr::World(spot) => {
+            let next = world::utc_of(spot.next_change(world::terrestrial(utc_seconds)));
+            return next.max(utc_seconds.saturating_add(1));
+        }
+        Repr::Earth(_) | Repr::Fixed(_) | Repr::Utc => {}
     }
     const FAR: i64 = 1 << 45;
     let (local, next) = zone.at(utc_seconds);

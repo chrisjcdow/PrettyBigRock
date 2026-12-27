@@ -323,6 +323,9 @@ dependencies = [
 [[package]]
 name = "pbr-tz"
 version = "0.0.0"
+dependencies = [
+ "pbr-worlds",
+]
 
 [[package]]
 name = "pbr-usb"

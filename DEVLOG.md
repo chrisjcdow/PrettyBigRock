@@ -2434,3 +2434,8 @@ how long its light takes, and the time of day there. Its answers were compared w
 agreed at the first try, to within two minutes. The comparison also showed that JPL uses finer spin rates
 for Ceres and Vesta than the IAU's report. A comment's claim that a spacecraft's path holds for 25 years
 was false for New Horizons until its path was taken in steps; it is a test now.
+
+27 December, stage 10: **the clocks can be seen.** Titan's time, Voyager 1's distance (light from it takes 24
+hours and 3 minutes) or a TRAPPIST-1 planet's year beside the taskbar's clock, chosen in the Time zone…
+dialog; the card over the clocks says more; `date Titan/Huygens` and `worlds` in the shell. A world that can't
+tell the time can be an extra clock but not the time zone.

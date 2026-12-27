@@ -70,7 +70,8 @@ fuzz_target!(|data: &[u8]| {
     // Mars's clocks and `next_minute`, for any moment.
     if let Some(chunk) = data.get(..8) {
         let t = i64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
-        for name in ["Mars/Jezero", "Mars/180W", "Europe/London", "UTC"] {
+        for name in ["Mars/Jezero", "Mars/180W", "Titan/Huygens", "Mercury", "Europe/London", "UTC"]
+        {
             if let Some(zone) = pbr_tz::zone(name) {
                 let _ = pbr_tz::local(&zone, t);
                 assert!(pbr_tz::next_minute(&zone, t) > t || t == i64::MAX);

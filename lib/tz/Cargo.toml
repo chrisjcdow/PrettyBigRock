@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
 [package]
 name = "pbr-tz"
-description = "Time zones by place, from the IANA time zone database, and Mars's clocks (note 0041)"
+description = "Time zones by place, from the IANA time zone database, and other worlds' clocks (notes 0041 and 0044)"
 version.workspace = true
 edition.workspace = true
 license = "MPL-2.0"
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+pbr-worlds = { path = "../worlds" }
 
 [lints]
 workspace = true

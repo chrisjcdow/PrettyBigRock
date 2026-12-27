@@ -34,7 +34,6 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 use granite::endpoint::Endpoint;
 use granite::interface::CallError;
@@ -799,6 +798,12 @@ impl Desktop {
         self.screens.iter().find(|s| Some(s.screen) == screen).map_or(0, |s| s.size.width as i32)
     }
 
+    /// The height of the screen the taskbar is on, in logical pixels.
+    fn taskbar_screen_height(&self) -> i32 {
+        let screen = self.panel.map(|(s, _)| s);
+        self.screens.iter().find(|s| Some(s.screen) == screen).map_or(0, |s| s.size.height as i32)
+    }
+
     fn draw_panel(&mut self) {
         let Some((_, win)) = self.panel else { return };
         let now = time::wall_seconds();
@@ -936,7 +941,7 @@ impl Desktop {
         self.clocks_text =
             value(CLOCKS).map(|v| v.split(' ').map(String::from).collect()).unwrap_or_default();
         self.clocks =
-            self.clocks_text.iter().filter_map(|c| pbr_tz::setting(c)).take(MAX_CLOCKS).collect();
+            self.clocks_text.iter().filter_map(|c| pbr_tz::clock(c)).take(MAX_CLOCKS).collect();
     }
 
     /// Asks the users service to signal [`SETTINGS_CHANGED`] when this user's settings change
@@ -1314,8 +1319,10 @@ impl Desktop {
             return;
         }
         let now = time::wall_seconds();
-        let mut lines = vec![clock::hover_text(now, &self.timezone)];
-        lines.extend(self.clocks.iter().map(|z| clock::hover_text(now, z)));
+        let zones: Vec<pbr_tz::Zone> =
+            core::iter::once(self.timezone).chain(self.clocks.iter().copied()).collect();
+        let (room, most) = ClockInfo::room(self.taskbar_width(), self.taskbar_screen_height());
+        let lines = clock::hover_card(now, &zones, room, most);
         let (w, h) = if menu { ClockMenu::size() } else { ClockInfo { lines: &lines }.size() };
         let at = (self.taskbar_width().saturating_sub(w + 4), -h);
         let title = if menu { "Clock menu" } else { "Clocks" };
@@ -1487,7 +1494,7 @@ impl Desktop {
         }
         say!("clocks set {}", if zones.is_empty() { "none" } else { &value });
         self.clocks_text = zones.to_vec();
-        self.clocks = zones.iter().filter_map(|c| pbr_tz::setting(c)).collect();
+        self.clocks = zones.iter().filter_map(|c| pbr_tz::clock(c)).collect();
         self.tick();
         Ok(())
     }
