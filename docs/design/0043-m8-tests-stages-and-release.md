@@ -148,6 +148,69 @@ loses it again after the test.
 Each visit has a short sheet of steps in `docs/roxy/` (as M7's did), and its results go into
 DEVLOG and the notes.
 
+### 4a. The soak test, in detail
+
+Two words on the kernel's command line, so that the same system can be soaked on Impala and on
+Roxy, and a release build can be:
+
+- **`soak`** (or `soak=SECONDS`, for trying the test itself): the system starts as it does for a
+  person, and **counts itself** every ten minutes. It works in a release build: whoever can write
+  the command line already owns the machine, and the counts name no files and no users.
+- **`soakleak`**: the planted leak. The root program keeps one more handle every minute. It is
+  compiled out of release builds.
+
+**What is counted, and by whom.** Everything goes to the log, so Roxy's run keeps its own record
+on the stick (note 0032).
+
+| Who | Line | What |
+|-----|------|------|
+| The kernel | `Census N: …` | Pages free; heap in use; capabilities; how many of each kind of object exist (processes, threads, memory objects, endpoints, notifications, replies); records logged so far |
+| The kernel | `Census N: "NAME": …` | For all running processes of one name together: how many, their threads, their handles, and the memory they have used of their budgets |
+| The root program | `Soak: …` | The network service's sockets and grants; each volume's free space |
+
+Objects are counted **where they are made and freed**, not by walking the processes. A process
+that has ended but is still held by somebody is on no list; that is exactly the leak to find.
+
+**Services crashed on purpose**, in one stretch a day: from the second hour to the seventh the root
+program stops one service every ten minutes as a crash would: input, network, display, update,
+storage, the device manager, in turn, so each once an hour. It says so **three minutes before**
+(`Soak: stopping NAME in 180 s`) and says when it was started again, so whoever drives the desktop can finish
+what it is doing and wait. ("Started again" in the log means that a new process runs, not yet that it
+answers; that the services work shows in the rounds that follow, and in the counts that ask the
+network and storage services.) That is far below the restart policy's limit (note 0018, section 3).
+Then nothing is stopped for eighteen hours. Both halves are needed: something lost at each restart
+shows in the first; a service's own leak shows only in the second, since a restart gives back
+everything the service held.
+
+**Driving it** (`cargo xtask soak`, the Roxy-like x86-64 BIOS machine under KVM, with `desktoptest soak` so that the
+desktop describes itself). A round takes a few minutes and is mostly waiting, since Impala is used
+for other things: an app opened and closed; a file written, changed and removed; a page fetched
+from the test network; a screenshot taken and removed; the USB stick plugged and pulled. Every
+sixth hour an update is installed, which writes the other slot and needs no restart. **The
+restart, and an update that falls back, come once, after the last count**: a restart sets every
+count back to nothing, so in the middle it would hide a leak.
+
+QEMU's serial port goes to the runner through a pipe, not to a file: three days of the desktop
+describing itself would be gigabytes. The runner keeps the last part for driving, and saves the
+counts, the warnings and the errors for good.
+
+**Judging it** (`xtask/src/soak.rs`, on any log: `cargo xtask soak-check FILE` reads the serial log
+or a stick's `start-NNNN.jsonl`). Counts go up and down as apps open and close, so two counts can't
+be compared. After the first hour the run is cut into windows, and a count **keeps growing** if over
+five windows in a row
+1. each window's *lowest* value is above the one before's, and
+2. the last window's lowest is above the first window's *highest*.
+
+A count that only wanders doesn't do both; a leak must in the end, however noisy the count,
+because its lowest value rises without limit. Windows of 40 minutes, then of 1, 2, 3, 6 and 12
+hours: short ones find a fast leak in an afternoon; those of 3 hours a service's leak of a handle
+every 3 hours, the slowest one that shows between two busy stretches; the longest, the kernel's and
+the root program's, which nothing restarts. Free
+pages and free disk space are judged by how much is *used*. Records logged grow by nature, so what
+is judged is how many are logged between counts; and a volume may grow by the 4 MiB that a start's
+kept log may take (note 0032, section 5). A cache that fills up once can look
+like a leak; the answer is to find out and say so here, not to loosen the rule.
+
 ### 5. The order of building
 
 Each stage ends as before: every test passing on all configurations on GitHub's CI, small
@@ -221,6 +284,9 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   to check their network, later.
 
 ## Changes
+- 27 December 2026: **the soak test in detail** (section 4a, new): the system counts itself, with
+  a word on the command line, so Roxy's run needs nothing beside it; the update's restart and
+  fallback come at the end, since a restart sets every count back.
 - 26 December 2026: **the test machines' UEFI firmware doesn't use the network card** (`-fw_cfg
   opt/org.tianocore/VirtioNetSupport=no`; section 3). Its network drivers ask its virtio random number
   driver for bytes from a timer, and that driver waits for ever if a second request comes while a first
