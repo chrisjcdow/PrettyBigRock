@@ -89,6 +89,19 @@ fn read(root: &file::Client, name: &str) -> Result<Vec<u8>, String> {
     f.read(0, 4096).map_err(|e| format!("reading {name}: {e}"))
 }
 
+/// All of a file that is longer than one `read` gives.
+fn read_all(root: &file::Client, name: &str) -> Option<Vec<u8>> {
+    let f = root.open(name, FileRights::READ).ok()?.node;
+    let mut all = Vec::new();
+    loop {
+        let piece = f.read(all.len() as u64, 65536).ok()?;
+        if piece.is_empty() {
+            return Some(all);
+        }
+        all.extend(piece);
+    }
+}
+
 /// Checks that chris's session has been started afresh: the sandbox manager it had is gone,
 /// and a new session answers.
 fn session_restarted(u: &Users, old: &sandboxtest::Session) -> Result<(), String> {
@@ -97,6 +110,33 @@ fn session_restarted(u: &Users, old: &sandboxtest::Session) -> Result<(), String
         let s = session(u, "chris").ok()?;
         (s.users.whoami().ok()?.name == "chris" && s.sandbox.list().is_ok()).then_some(())
     })
+}
+
+/// What is logged after the storage service was restarted, to be found in the kept log.
+const LOGGED: &str = "Supervision self-test: logged after the storage service came back.";
+
+/// Waits for [`LOGGED`] to be in this start's log file on the system volume at `root`, whose record
+/// numbers must go up from line to line.
+fn log_kept(root: &file::Client) -> Result<(), String> {
+    let next = read(root, "System/logs/next.txt")?;
+    let next = core::str::from_utf8(&next).ok().and_then(|t| t.trim().parse::<u32>().ok());
+    let number = next.and_then(|n| n.checked_sub(1)).ok_or("the next log's number isn't one")?;
+    let path = format!("System/logs/start-{number:04}.jsonl");
+    let text = within(30, "the log kept after storage restarted", || {
+        let text = String::from_utf8(read_all(root, &path)?).ok()?;
+        text.contains(LOGGED).then_some(text)
+    })?;
+    // Each of the two crashes before this found the log already on the disk, and went on after it.
+    // (From record 0 would mean that nothing of it had been saved.)
+    if text.contains("log again, from record 0.") {
+        return Err(format!("{path}: none of it was on the disk when the server crashed"));
+    }
+    let seq = |l: &str| l.strip_prefix("{\"seq\":")?.split_once(',')?.0.parse::<u64>().ok();
+    let numbers: Vec<u64> = text.lines().filter_map(seq).collect();
+    if !numbers.is_sorted_by(|a, b| a < b) {
+        return Err(format!("{path}: a record is there twice, or out of order"));
+    }
+    Ok(())
 }
 
 /// The supervision self-test. Returns a short summary.
@@ -158,6 +198,11 @@ fn all(sup: &Supervisor, u: &Users) -> Result<String, String> {
     if sys.volume != id || sys.in_memory {
         return Err(format!("after storage restarted, the users are kept on {sys:?}, not {id}"));
     }
+
+    // The log is kept again: a line written now reaches this start's file, after the one before
+    // the crash. (Until 27 December 2026 it was kept no more once storage had been restarted.)
+    granite::println!("{LOGGED}");
+    log_kept(&root)?;
 
     // 3. The device manager crashes, taking its drivers (tied to it). The supervisor keeps the
     // DMA memory it gave them until the next device manager has switched the devices off.

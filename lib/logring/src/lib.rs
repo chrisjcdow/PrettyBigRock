@@ -419,5 +419,27 @@ pub fn json_lost(out: &mut impl Write, n: u64) -> fmt::Result {
     write!(out, "{{\"lost\":{n}}}")
 }
 
+/// Where a log file can be carried on from after whoever wrote it was cut short: `tail` is the end
+/// of the file, and the answer is how many of its bytes to keep (up to the end of the last whole
+/// record) and that record's sequence number. `None` if there is no whole record in it.
+///
+/// A line cut off in the middle, and a line about lost records with none after it, aren't kept: the
+/// records after the one named are written again, and what is lost is worked out again.
+pub fn last_record(tail: &[u8]) -> Option<(usize, u64)> {
+    let mut end = tail.iter().rposition(|&b| b == b'\n')?;
+    loop {
+        let start = tail[..end].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        let seq = (|| {
+            let line = core::str::from_utf8(&tail[start..end]).ok()?;
+            let rest = line.strip_suffix('}')?.strip_prefix("{\"seq\":")?;
+            rest.split_once(',')?.0.parse().ok()
+        })();
+        if let Some(seq) = seq {
+            return Some((end + 1, seq));
+        }
+        end = start.checked_sub(1)?;
+    }
+}
+
 #[cfg(test)]
 mod tests;

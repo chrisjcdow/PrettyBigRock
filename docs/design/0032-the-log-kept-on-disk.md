@@ -184,6 +184,18 @@ None.
 
 ## Changes
 
+- 27 December 2026 (M8 stage 11): **every write of the log is synced** (one sync for each gathered
+  burst, on the system volume and on `PBR LOGS`). It never had been: a file's changes are part of it on
+  the disk only once it is synced or closed (note 0016), so a start that ended in a power cut, a hang or a
+  crash left an empty file, although section 6 says that at most the last line is lost. The cost is a
+  few more blocks written for each burst; nothing logged is still nothing written. The copy on
+  `PBR LOGS` is also synced as soon as it is made.
+- 27 December 2026 (M8 stage 11, found by the soak test): **the log is kept again after the storage
+  service or the system volume's server restarts.** Until now the first such restart ended it for the
+  rest of the start, and the users service held on to the dead service's file, which kept that
+  service's whole budget (176 MiB) from being given back. Now the file is let go of at once and carried
+  on when the volume is back, after the last whole record that reached the disk; the kernel holds the
+  records between. Taking the system disk out still ends it (note 0030, section 8).
 - 8 December 2026 (M8 stage 0): every program's messages now have their level (section 2):
   about 120 errors, 190 warnings, 110 info lines and a few debug lines across the services,
   drivers, apps and libraries. Lines the boot tests read stay at info, and self-tests are

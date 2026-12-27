@@ -1387,6 +1387,9 @@ impl Service {
             if storage_gone { "storage service" } else { "system volume" }
         );
         self.front(false);
+        if let Some(k) = &mut self.keeper {
+            k.let_go();
+        }
         let mut logged: Vec<(User, History)> = Vec::new();
         for s in self.sessions.drain(..) {
             let _ = s.sandbox.process.stop(0);
@@ -1413,6 +1416,10 @@ impl Service {
                     self.volumes.refresh(&self.storage);
                     self.watch(self.storage.endpoint(), VOLUME_GONE);
                     self.watch(self.system.root.endpoint(), VOLUME_GONE);
+                    if let Some(k) = &mut self.keeper {
+                        k.resume(&self.system.root);
+                    }
+                    self.find_log_drive();
                     // The terminal belongs to the first administrator in the users read now.
                     self.console_user =
                         users.iter().find(|u| u.kind == Kind::Admin).map(|u| u.name.clone());

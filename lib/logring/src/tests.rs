@@ -200,3 +200,31 @@ fn dates_are_right_across_leap_years_and_centuries() {
     assert_eq!(format!("{}", Utc(1_500)), "1970-01-01T00:00:00.000Z");
     assert_eq!(format!("{}", Utc(1_234_000_000)), "1970-01-01T00:00:01.234Z");
 }
+
+#[test]
+fn a_file_is_carried_on_after_its_last_whole_record() {
+    let line = |seq: u64| {
+        let r = Record { seq, up_ns: 5, process: 1, level: Level::Info, name: "a", text: "t\n}" };
+        let mut s = String::new();
+        json_record(&mut s, &r, 0).unwrap();
+        s + "\n"
+    };
+    let whole = line(7) + &line(8);
+    assert_eq!(last_record(whole.as_bytes()), Some((whole.len(), 8)));
+    // The next record cut off anywhere, even just before its newline, isn't there yet.
+    let next = line(9);
+    for cut in 0..next.len() {
+        let text = whole.clone() + &next[..cut];
+        assert_eq!(last_record(text.as_bytes()), Some((whole.len(), 8)), "{cut}");
+    }
+    // Nor is a line about lost records with none after it, nor anything that isn't a record.
+    let text = whole.clone() + "{\"lost\":3}\n\0\0\0\n\n";
+    assert_eq!(last_record(text.as_bytes()), Some((whole.len(), 8)));
+    // The tail may start in the middle of a line.
+    assert_eq!(last_record(&whole.as_bytes()[5..]), Some((whole.len() - 5, 8)));
+    let mut header = String::new();
+    json_header(&mut header, 1, "2", 0).unwrap();
+    for none in ["", "\n", "no newline", header.as_str(), &(header.clone() + "\n")] {
+        assert_eq!(last_record(none.as_bytes()), None);
+    }
+}
