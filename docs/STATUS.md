@@ -78,7 +78,15 @@ service stopped. Still to run: the planted leak (`--leak`, which must fail withi
 Chris first: no other boot test can run on Impala meanwhile). **Open question for Chris**: the desktop's
 Terminal has no network (only the text shell's manifest asks for it), so `fetch`, `ping` and `lookup` are
 refused there, though visit 2's sheet has them typed there; Roxy visit 2 waits for the answer, and so does
-the soak's page fetch. A
+the soak's page fetch.
+**The capability review of M8 has begun** (27 December). Read so far: `services/update`, `lib/update`, storage's
+boot partition, the supervisor's lookups, the network service's grants, the sandbox manager's network, opener and
+capture flag, the users service's `update` and `network_control`, `ENTROPY` and `CLOCK`, and `lib/fsserve`'s
+drafts. Still to read: `handle_info`'s originals, `lib/manifest`'s network rules, `give_network_secret`, the
+soak's own words. **Found, to fix**: a boot stick pulled out and put back is a new disk to the storage service,
+whose answer to "which disk did we start from" has settled by then (`BootDisk::is_boot`), so `open` gives out the
+EFI system partition with writing. `is_system` should ask whether the disk *holds* the boot partition
+(`holders`), which is true of the stick put back, and of a second copy of it. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub
