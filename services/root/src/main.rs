@@ -48,6 +48,7 @@ mod sandboxtest;
 mod seattest;
 mod selftest;
 mod shelltest;
+mod soak;
 mod storagetest;
 mod supervisetest;
 mod supervisor;
@@ -119,6 +120,11 @@ fn main(mut start: granite::Start) -> i32 {
             return 1;
         }
     };
+    if let Some(asked) = soak::Asked::read(start.args()) {
+        // (With `desktoptest` too, the desktop describes itself for the runner outside, and the
+        // soak test takes the place of that test's own steps.)
+        soak::run(&sup, asked);
+    }
     if test {
         return desktoptest::run(&sup, screen == Screen::Text);
     }
