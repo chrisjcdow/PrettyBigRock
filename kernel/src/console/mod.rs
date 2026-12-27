@@ -253,6 +253,11 @@ pub fn read_kept(from: u64, out: &mut [u8]) -> Read {
     CONSOLE.lock().kept.read(from, out)
 }
 
+/// How many records have been kept since the start, the ones since dropped too.
+pub fn records() -> u64 {
+    CONSOLE.lock().kept.next()
+}
+
 /// Prints even if the console is locked: for reporting a panic, which may have happened while
 /// this core was printing. Its lines are kept as errors.
 pub fn print_panic(args: fmt::Arguments<'_>) {

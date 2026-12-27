@@ -18,6 +18,7 @@ use super::budget::{Budget, Charge};
 use super::notification::Notification;
 use super::table::Table;
 use super::{Error, charge};
+use crate::census::{Counted, Kind};
 use crate::mem::space::{Backing, Mapping, Space, perm};
 use crate::sched::{self, Thread, WaitQueue};
 use crate::sync::{Level, Once, SpinLock};
@@ -126,6 +127,7 @@ pub struct Process {
     /// tied child had ended went nowhere, so its end never completed).
     creator: SpinLock<Option<Arc<Process>>>,
     _charge: Charge,
+    _counted: Counted,
 }
 
 impl Process {
@@ -173,6 +175,7 @@ impl Process {
             tied: SpinLock::new(Level::ProcessTied, "a process's tied children", Tied::default()),
             creator: SpinLock::new(Level::ProcessCreator, "a process's creator", None),
             _charge: c,
+            _counted: Counted::new(Kind::Process),
         }))
     }
 

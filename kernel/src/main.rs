@@ -21,6 +21,7 @@
 extern crate alloc;
 
 mod arch;
+mod census;
 mod console;
 mod hw;
 mod irq;
@@ -276,6 +277,7 @@ extern "C" fn continue_start_up() -> ! {
             // After the kernel's own self-test, whose heap check would count its list.
             obj::process::watch_slow_ends();
         }
+        census::start(&boot.command_line);
         start_root(selftest);
     });
     sched::idle_loop()

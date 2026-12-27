@@ -8,6 +8,7 @@
 use super::Error;
 use super::budget::Charge;
 use super::endpoint::Endpoint;
+use crate::census::{Counted, Kind};
 use crate::sched::{self, Thread, Woken};
 use crate::sync::{Level, SpinLock};
 use alloc::sync::{Arc, Weak};
@@ -20,6 +21,7 @@ pub struct Notification {
     waiters: SpinLock<Vec<Arc<Thread>>>,
     bound: SpinLock<Option<Weak<Endpoint>>>,
     _charge: Option<Charge>,
+    _counted: Counted,
 }
 
 impl Notification {
@@ -34,6 +36,7 @@ impl Notification {
             ),
             bound: SpinLock::new(Level::NotificationBound, "a notification's endpoint", None),
             _charge: charge,
+            _counted: Counted::new(Kind::Notification),
         })
     }
 

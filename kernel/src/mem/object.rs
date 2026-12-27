@@ -6,6 +6,7 @@
 //! object is made, and charged to its creator's budget.
 
 use super::{PAGE, phys_ptr, pmm};
+use crate::census::{Counted, Kind};
 use crate::obj::Error;
 use crate::obj::budget::{Budget, Charge};
 use alloc::sync::Arc;
@@ -22,6 +23,7 @@ pub const MAX_DMA_SIZE: u64 = 16 << 20;
 pub struct MemoryObject {
     pages: Vec<u64>,
     _charge: Option<Charge>,
+    _counted: Counted,
 }
 
 impl MemoryObject {
@@ -55,6 +57,7 @@ impl MemoryObject {
         Ok(Arc::new(MemoryObject {
             pages: (0..count).map(|i| base + i * PAGE).collect(),
             _charge: Some(charge),
+            _counted: Counted::new(Kind::Memory),
         }))
     }
 
@@ -77,7 +80,7 @@ impl MemoryObject {
                 }
             }
         }
-        Ok(Arc::new(MemoryObject { pages, _charge: charge }))
+        Ok(Arc::new(MemoryObject { pages, _charge: charge, _counted: Counted::new(Kind::Memory) }))
     }
 
     /// Its size in bytes.

@@ -72,6 +72,11 @@ impl Table {
         s.entry.as_ref().ok_or(Error::BadHandle)
     }
 
+    /// How many capabilities it holds.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
     /// How many more capabilities fit without the table growing beyond its maximum.
     pub fn room(&self) -> usize {
         MAX_SLOTS - 1 - self.used

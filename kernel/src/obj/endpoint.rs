@@ -34,6 +34,7 @@ use super::caps;
 use super::notification::Notification;
 use super::table::Entry;
 use super::{Error, Object, charge, require, rights};
+use crate::census::{Counted, Kind};
 use crate::mem::space::{Space, perm};
 use crate::sched::{self, Thread, Woken};
 use crate::sync::{Level, SpinLock};
@@ -179,6 +180,7 @@ struct Inner {
 pub struct Endpoint {
     inner: SpinLock<Inner>,
     _charge: Option<Charge>,
+    _counted: Counted,
 }
 
 /// A one-time capability to answer one call.
@@ -186,6 +188,7 @@ pub struct Reply {
     caller: SpinLock<Option<Arc<Thread>>>,
     /// The capability the caller used, for a derived reply.
     through: CallerCap,
+    _counted: Counted,
 }
 
 fn phase_of(t: &Thread) -> &SpinLock<Phase> {
@@ -218,6 +221,7 @@ impl Reply {
         Arc::new(Reply {
             caller: SpinLock::new(Level::ReplyCaller, "a reply's caller", Some(caller)),
             through,
+            _counted: Counted::new(Kind::Reply),
         })
     }
 
@@ -261,6 +265,7 @@ impl Endpoint {
                 },
             ),
             _charge: charge,
+            _counted: Counted::new(Kind::Endpoint),
         })
     }
 

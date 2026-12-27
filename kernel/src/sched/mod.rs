@@ -9,6 +9,7 @@
 //! saved. Waking a thread that's still on its way off a core is handled by the `on_cpu` and
 //! `queued` flags, which make sure it's queued exactly once.
 
+use crate::census::{Counted, Kind};
 use crate::sync::{IrqSpinLock, Level, SpinLock};
 use crate::{arch, mem, percpu, time};
 use alloc::boxed::Box;
@@ -68,6 +69,7 @@ pub struct Thread {
     /// Makes waking it, taking it off a run queue and finishing switching away from it one step
     /// each (see [`Thread::locked`]).
     sched_lock: AtomicBool,
+    _counted: Counted,
 }
 
 /// [`Thread::running_on`] when it isn't running.
@@ -216,6 +218,7 @@ pub fn init_this_core() {
         wait_seq: AtomicU64::new(0),
         running_on: AtomicU32::new(cpu.index),
         sched_lock: AtomicBool::new(false),
+        _counted: Counted::new(Kind::Thread),
     });
     let irq = arch::irq_save();
     // SAFETY: only this core touches its own `current` and `idle`, with interrupts masked.
@@ -280,6 +283,7 @@ pub fn create(
         wait_seq: AtomicU64::new(0),
         running_on: AtomicU32::new(NOWHERE),
         sched_lock: AtomicBool::new(false),
+        _counted: Counted::new(Kind::Thread),
     });
     // SAFETY: the thread hasn't started, so nothing else uses its stack pointer. The stack
     // holds a pointer to the thread, kept alive by the run queue's reference until it runs.
@@ -370,6 +374,15 @@ pub fn dump() {
             }
         }
     }
+}
+
+/// Every thread that exists now, for the census. (From a kernel thread, not an interrupt.)
+///
+/// The references are collected first and the list's lock given back before the caller looks at
+/// any: should one turn out to be a thread's last reference, freeing the thread takes other
+/// locks, which mustn't happen under this one.
+pub fn threads() -> Vec<Arc<Thread>> {
+    ALL.lock().iter().filter_map(|w| w.upgrade()).collect()
 }
 
 /// One thread's scheduling state, for reports (from a kernel thread, not an interrupt).

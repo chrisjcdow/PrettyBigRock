@@ -14,6 +14,20 @@ extern crate self as pbr_captree;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NodeId(pub u64);
 
+/// The census's counters (`kernel/src/census.rs`), which count nothing here.
+pub mod census {
+    pub enum Kind {
+        Endpoint,
+        Notification,
+        Reply,
+    }
+    pub struct Counted;
+    impl Counted {
+        pub fn new(_: Kind) -> Counted {
+            Counted
+        }
+    }
+}
 pub mod sync {
     use std::sync::{Mutex, MutexGuard};
     pub enum Level {
