@@ -20,6 +20,8 @@
 //! not responding while the others carry on; a hostile app refused everything; Ctrl+W; and the
 //! display server crashed and started again.
 
+pub mod soak;
+
 use crate::pictures;
 use crate::qemu::{self, Config, Qmp, Screens};
 use std::fs;

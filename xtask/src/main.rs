@@ -52,6 +52,7 @@ mod repeat;
 mod roots;
 mod secureboot;
 mod slot;
+mod soak;
 mod symbols;
 mod testdisks;
 mod tzdata;
@@ -379,6 +380,17 @@ fn run(args: &[String]) -> Result {
     // (Those with arguments of their own.)
     match command {
         "compare" => return repeat::compare(rest),
+        "soak" => {
+            let options = desktop::soak::Options::parse(rest)?;
+            let roxy = qemu::TESTS.iter().find(|c| c.bios).ok_or("no Roxy-like machine")?;
+            // As a release is built, but trusting the test keys, which sign the update installed.
+            let imgs = build_all(&root, &Toolchain::find(&root)?, true, &cmdline_words())?;
+            let work = root.join("build/soak");
+            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            let image = desktop::soak::image(&imgs.text, &work, &options.words)?;
+            return desktop::soak::soak(roxy, &image, &work, &options);
+        }
+        "soak-check" => return soak::check(rest),
         "keys" => return keys::run(rest),
         "sign" => return keys::sign(rest),
         "release" => return release::run(&root, &mut Toolchain::find(&root)?, rest),
@@ -476,6 +488,11 @@ PrettyBigRock build tool
   cargo xtask run [--arch NAME] [--bios] [--el2] [--selftest] [--two-screens] [--cores N]
                   [--release]
                                          start PrettyBigRock in QEMU, in a window
+  cargo xtask soak [--hours N] [--every SECONDS] [--leak]
+                                         leave the system running under a light load, 72 hours
+                                         unless told otherwise, and look for what keeps growing
+                                         (needs KVM; --leak plants a leak it must find)
+  cargo xtask soak-check FILE            the same judgement, of a log from a soak test elsewhere
   cargo xtask qemu-test [--release]      boot every configuration; check the kernel starts
                                          (PBR_QEMU_ONLY=<text> picks configurations by name;
                                          PBR_QEMU_KVM=1 runs x86-64 under KVM)

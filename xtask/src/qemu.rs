@@ -347,7 +347,7 @@ pub fn read_log(path: &Path) -> String {
 
 /// Writes the stick the storage self-test has plugged in: one FAT32 volume over the whole
 /// disk, labelled `PLUGGED`, with a `README.TXT`.
-fn plugged_stick(path: &Path) -> Result<(), String> {
+pub(crate) fn plugged_stick(path: &Path) -> Result<(), String> {
     let readme = b"A stick plugged in by the boot test runner.\n";
     let fat =
         crate::image::fat32_labelled(&[("README.TXT", readme)], 0, 40 * 2048, b"PLUGGED    ")?;
