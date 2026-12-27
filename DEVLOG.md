@@ -2451,3 +2451,23 @@ uses the desktop meanwhile and judges the counts.
   visit would have run into it. Whether Terminal gets the network is Chris's to say.
 - An 80-minute trial passed: 17 rounds, every service stopped at least once, then an update that lost its power
   before it had proved itself, and the old system back.
+
+27 December, stage 11: **the planted leak was caught, and so was a fault nobody planted.**
+- Six hours with a handle leaked every minute: the root program's handles rose by exactly 40 in every 40
+  minutes, and the run failed as it should.
+- The root program's budget jumped by 176 MiB, once, at storage's first restart. The users service still held
+  the kept log's file from the dead service: **the log had not been kept since**, in this or any earlier
+  version, after a storage restart. No test had ever looked. One does now.
+- Ten rounds failed with `rite: no such command`. That was the test: `cd Documents` is typed every round, and
+  the runner took an earlier round's line for this one's, so it typed on while the command still ran.
+- The capability review found that the boot stick, pulled out and put back, had its loaders' partition opened
+  for writing: the rule asked which disk had been started from, not what the disk holds.
+- **The kept log was never synced.** The self-test for the fix above passed, but said "from record 0" each
+  time: nothing had been on the disk. A start that ended in a hang or a power cut had left an empty log since
+  the log was first kept. Each burst is synced now, and the self-test fails on "record 0". Read what a test
+  that passes says.
+- An 80-minute soak run then passed, and its log was whole across storage's restart (15,110 records, none
+  missing). Its counts, read by eye, showed what the rule for growth can't: **each restart of the network
+  service cost 64 MiB until the session ended**. The soak stops the display server next, which ends the
+  session and hides it. The sandbox manager now takes back the dead service's grants, and the shell
+  self-test checks that the budget returns.

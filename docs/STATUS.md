@@ -74,19 +74,21 @@ configurations. **Stage 11 has begun: the soak test** (note 0043, section 4a): `
 the desktop for as long as asked while the system counts itself (`soak` on the kernel's command line,
 `kernel/src/census.rs`, `services/root/src/soak.rs`), stops services on purpose, and judges the counts
 (`xtask/src/soak.rs`; `cargo xtask soak-check FILE` for any log). An 80-minute trial passed, 17 rounds with every
-service stopped. Still to run: the planted leak (`--leak`, which must fail within six hours), then 72 hours (tell
+service stopped. Still to run: 72 hours (tell
 Chris first: no other boot test can run on Impala meanwhile). **Open question for Chris**: the desktop's
 Terminal has no network (only the text shell's manifest asks for it), so `fetch`, `ping` and `lookup` are
 refused there, though visit 2's sheet has them typed there; Roxy visit 2 waits for the answer, and so does
 the soak's page fetch.
-**The capability review of M8 has begun** (27 December). Read so far: `services/update`, `lib/update`, storage's
+**The capability review of M8 is done** (27 December). Read: `services/update`, `lib/update`, storage's
 boot partition, the supervisor's lookups, the network service's grants, the sandbox manager's network, opener and
 capture flag, the users service's `update` and `network_control`, `ENTROPY` and `CLOCK`, and `lib/fsserve`'s
-drafts. Still to read: `handle_info`'s originals, `lib/manifest`'s network rules, `give_network_secret`, the
-soak's own words. **Found, to fix**: a boot stick pulled out and put back is a new disk to the storage service,
-whose answer to "which disk did we start from" has settled by then (`BootDisk::is_boot`), so `open` gives out the
-EFI system partition with writing. `is_system` should ask whether the disk *holds* the boot partition
-(`holders`), which is true of the stick put back, and of a second copy of it. A
+drafts, `handle_info`'s originals, `lib/manifest`'s network rules, `give_network_secret` and the soak's own
+words. **Found and fixed**: the boot stick, pulled out and put back,
+had its loaders' partition opened for writing (note 0030, Changes). **The planted leak was caught** (six hours,
+27 December), and the same run found that the log was no longer kept once storage had restarted (note 0032,
+Changes), also fixed. **Each restart of the network service also cost 64 MiB** until the session ended
+(note 0038, Changes), fixed. The growth the leak run flagged in endpoints and the root program's budget comes from the planted leak
+itself, which keeps old network services alive. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub
