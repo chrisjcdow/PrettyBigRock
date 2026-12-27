@@ -661,15 +661,14 @@ fn now_ms() -> u64 {
 /// `signals` when the network service goes (a receiver watch, note 0019). `None` if it can't be
 /// watched, which would leave it stale after a restart.
 fn network_client(h: Handle, signals: &Notification) -> Option<network_control::Client> {
-    let watched = h.duplicate(rights::ALL).ok().map(Endpoint)?;
-    if let Err(e) = watched.watch_receiver(signals, NETWORK_GONE) {
+    let mut c = network_control::Client::new(Endpoint(h));
+    // The watch belongs to the client's own capability, so both go when the client is dropped.
+    // Nothing of a network service that has ended may be held longer than that: it would keep
+    // the service's whole budget from being given back (note 0006, section 9).
+    if let Err(e) = c.endpoint().watch_receiver(signals, NETWORK_GONE) {
         granite::warn!("sandbox: watching the network service: {e}");
         return None;
     }
-    // The watch belongs to this copy, which must live as long as the client: forgotten, it is
-    // kept for the process's life (one per network service this session has seen).
-    core::mem::forget(watched);
-    let mut c = network_control::Client::new(Endpoint(h));
     c.set_timeout_ms(NETWORK_MS);
     Some(c)
 }
@@ -1899,7 +1898,14 @@ impl Sandbox {
         }
         granite::warn!("sandbox ({}): the network service has gone.", self.user);
         for a in &mut self.apps {
-            a.network = None;
+            // Revoked, not only dropped: the app's own copy goes too. An app that isn't using the
+            // network just now would otherwise hold on to it, and with it the dead service's
+            // whole budget. To the app both look the same: the service has gone, ask again.
+            if let Some((cap, _)) = a.network.take()
+                && let Err(e) = cap.revoke()
+            {
+                granite::warn!("sandbox ({}): revoking {}'s old network: {e}", self.user, a.name);
+            }
         }
         self.network_wait = NETWORK_RETRY_FIRST_MS;
         self.network_due = Some(now_ms());

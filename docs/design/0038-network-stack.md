@@ -328,6 +328,19 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 27 December 2026 (M8 stage 11, found by the soak test): **when the network service goes, the sandbox
+  manager revokes the grants it had given**, instead of only forgetting them, and keeps nothing of the old
+  service itself. An app that wasn't using the network held its dead grant until it next did, and the
+  sandbox manager kept a copy of the old `pbr.network.control` for its watch; either kept the dead
+  service's whole budget (64 MiB, note 0006, section 9) from being given back until the session ended.
+  An app sees no difference: a revoked grant already means "ask again". The shell self-test checks it.
+- 27 December 2026 (M8 stage 11, **the capability review**): read and found right: who may call
+  `pbr.network.control`, `network_again` and the users service's `network_control`; the manifest's and
+  the rules' `network` and `listen` (nothing is granted that the manifest didn't ask for, and a denial
+  takes every port); the rings' check that their memory is an original (closing a capability can make its
+  copies originals, but then none of them can revoke or unmap another's); and the machine's secret for
+  its stable addresses.
+
 - 25 December 2026 (M8, the stack's own review, **round 3**, one session on round 2's fixes): the
   kernel and the service came out clean, and TCP's recovery stood up to 30,000 lives with a lying
   receiver. Six faults, fixed: a pause of two round trips on a clean path was taken for a loss (a

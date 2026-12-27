@@ -37,6 +37,7 @@ use crate::supervisor::{Kind, NETWORK_CONTROL, SEAT_CONSUMER, Supervisor};
 use alloc::format;
 use alloc::string::String;
 use granite::interface::CallError;
+use granite::process;
 use granite::time;
 use pbr_interfaces::pbr_network_control as control;
 use pbr_interfaces::pbr_seat as seat;
@@ -54,6 +55,10 @@ const NETWORK_RESTARTED: &str = "Shell self-test: the network service was restar
 const TYPING_SECS: u64 = 400;
 /// How long the shell is given to show that the shutdown has finished.
 const SHOWN_MS: u64 = 10_000;
+
+/// How much more of this program's budget may be in use after the network service was restarted:
+/// well under that service's own budget, 64 MiB.
+const BUDGET_SLACK: u64 = 16 << 20;
 
 /// Waits up to `secs` seconds for `f` to give something.
 fn within<T>(secs: u64, what: &str, mut f: impl FnMut() -> Option<T>) -> Result<T, String> {
@@ -103,13 +108,25 @@ fn input_crash(sup: &Supervisor, u: &sandboxtest::Users) -> Result<(), String> {
 
 /// Crashes the network service while the shell holds a grant from it, and waits until the new
 /// one answers. Then tells the runner it may type the network commands.
+///
+/// The old service's budget must come back too. A process's budget is taken from its parent's
+/// (here, this program's), and the whole of it stays taken while anything the process made is
+/// still held somewhere (note 0006, section 9). The shell is idle, so nothing but the sandbox
+/// manager can see to it that the shell's dead grant goes. (Until 27 December 2026 each restart
+/// cost 64 MiB until the session ended.)
 fn network_crash(sup: &Supervisor) -> Result<(), String> {
+    let used = || process::info(process::self_handle()).map(|i| i.used).ok();
+    let before = used().ok_or("asking how much budget is used")?;
     let generation = sup.generation(Kind::Network);
     sup.crash(Kind::Network)?;
     sup.wait_started(Kind::Network, generation, 60)?;
     let mut ctl = control::Client::new(sup.client(Kind::Network, NETWORK_CONTROL, 30)?);
     ctl.set_timeout_ms(5_000);
     within(60, "the new network service answering", || ctl.counts().ok())?;
+    // (Other things come and go meanwhile, so it needn't be the same to the byte.)
+    within(30, "the old network service's budget coming back", || {
+        used().filter(|now| *now < before + BUDGET_SLACK).map(|_| ())
+    })?;
     granite::println!("{NETWORK_RESTARTED}");
     Ok(())
 }
