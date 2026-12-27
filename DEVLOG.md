@@ -2418,3 +2418,6 @@ Linux, where it can be checked but neither linked nor run: CI presses its button
 x86-64 BIOS: Dana, just added, wasn't there after the restart. The runner was so slow that the minute
 allowed for the stick to appear ran out just before the storage service noticed it, and another disk's
 `Home` was used instead. Giving up now needs a fresh look, and quiet, not only a minute.
+
+27 December, stage 9: **a stick for trying Secure Boot on a real PC** (note 0043, Changes): `cargo xtask
+secure-boot-trial`, with a key made for it and written nowhere. The visit is optional, and Chris's to choose.

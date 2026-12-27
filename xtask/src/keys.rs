@@ -16,7 +16,7 @@
 //! file or passed on a command line, where other programs could see them. What has to be shown
 //! once is cleared from the terminal afterwards.
 
-use crate::release::Signer;
+use crate::release::{SECURE_BOOT_NAME, Signer};
 use pbr_crypto::argon2::{self, Params};
 use pbr_crypto::poly1305 as aead;
 use pbr_crypto::rsa_key::SecretKey;
@@ -581,7 +581,15 @@ pub fn signer(seed: &[u8; 32]) -> Signer {
     Signer {
         keys: SigningKeys::from_seed(Trust::Release, seed),
         secure_boot: secure_boot_key(seed),
+        secure_boot_name: SECURE_BOOT_NAME,
     }
+}
+
+/// What signs a trial of Secure Boot (`release::trial`): the public test keys for the system, and for
+/// the loaders a new key that is written nowhere.
+pub fn trial_signer() -> Result<Signer> {
+    let seed = random(32)?;
+    Ok(Signer { secure_boot: secure_boot_key(seed_array(&seed)?), ..signer(TEST_SEED) })
 }
 
 fn unlock_seed(who: &mut impl Person, path: &Path) -> Result<Secret> {

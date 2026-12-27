@@ -93,14 +93,11 @@ pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> 
     let fail = |case: &str, why: String| format!("Secure Boot, {case}: {why}");
     let ours = authenticode::certificate(&keys::test_secure_boot_key(), TEST_NAME)?;
     let theirs = authenticode::certificate(&keys::other_secure_boot_key(), "Somebody else")?;
-    let path = work.join("secureboot.img");
     for (case, cert, change, starts) in [
         ("our loader", &ours, false, true),
         ("our loader, changed", &ours, true, false),
         ("another's certificate", &theirs, false, false),
     ] {
-        let cfg = qemu::Config { secure_boot: true, ..*cfg };
-        fs::write(work.join("secureboot.der"), cert).map_err(|e| fail(case, e.to_string()))?;
         let mut disk = fs::read(boot).map_err(|e| fail(case, e.to_string()))?;
         if change {
             // A letter of its first message: as small a change as there is, and not one that would
@@ -111,22 +108,42 @@ pub fn test(cfg: &qemu::Config, boot: &Path, work: &Path) -> Result<(), String> 
             let found = disk[at..at + len].windows(text.len()).position(|w| w == text);
             disk[at + found.ok_or_else(|| fail(case, "no message to change".into()))?] = b'p';
         }
-        crate::image::write_sparse(&path, &disk).map_err(|e| fail(case, e))?;
-        let limit = Duration::from_secs(300);
-        let until = [STARTED, REFUSED];
-        let said = qemu::says(&cfg, &path, work, &until, limit, true, Duration::ZERO)
-            .map_err(|e| fail(case, e))?;
-        let right = if starts {
-            said.contains(LOADER) && said.contains("Secure Boot is on") && said.contains(STARTED)
-        } else {
-            said.contains(REFUSED) && !said.to_ascii_lowercase().contains(&LOADER.to_lowercase())
-        };
-        if !right {
-            return Err(fail(case, format!("not what it should do:\n{said}")));
-        }
+        start(cfg, &disk, cert, starts, work).map_err(|e| fail(case, e))?;
     }
-    let _ = fs::remove_file(&path);
     Ok(())
+}
+
+/// Starts `disk`, made for trying Secure Boot on a real PC (`release::trial`): it must start on a
+/// machine that knows its certificate, `cert`, and not on one that knows only the public test key's,
+/// which would mean it was signed with that.
+pub fn trial(cfg: &qemu::Config, disk: &[u8], cert: &[u8], work: &Path) -> Result<(), String> {
+    let public = authenticode::certificate(&keys::test_secure_boot_key(), TEST_NAME)?;
+    start(cfg, disk, cert, true, work).map_err(|e| format!("with its certificate: {e}"))?;
+    start(cfg, disk, &public, false, work).map_err(|e| format!("with the public test key's: {e}"))
+}
+
+/// Starts `disk` with Secure Boot on and `cert` the only certificate known, and checks that it starts,
+/// or (if not `starts`) that the firmware refuses it before it says anything.
+fn start(
+    cfg: &qemu::Config,
+    disk: &[u8],
+    cert: &[u8],
+    starts: bool,
+    work: &Path,
+) -> Result<(), String> {
+    let cfg = qemu::Config { secure_boot: true, ..*cfg };
+    let path = work.join("secureboot.img");
+    fs::write(work.join("secureboot.der"), cert).map_err(|e| e.to_string())?;
+    crate::image::write_sparse(&path, disk)?;
+    let limit = Duration::from_secs(300);
+    let said = qemu::says(&cfg, &path, work, &[STARTED, REFUSED], limit, true, Duration::ZERO)?;
+    let _ = fs::remove_file(&path);
+    let right = if starts {
+        said.contains(LOADER) && said.contains("Secure Boot is on") && said.contains(STARTED)
+    } else {
+        said.contains(REFUSED) && !said.to_ascii_lowercase().contains(&LOADER.to_lowercase())
+    };
+    if right { Ok(()) } else { Err(format!("not what it should do:\n{said}")) }
 }
 
 #[cfg(test)]

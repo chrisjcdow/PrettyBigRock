@@ -65,7 +65,9 @@ a public test key (`xtask/src/authenticode.rs`, `secureboot.rs`). `cargo xtask b
 `cargo xtask release` make a release (`xtask/src/release.rs`), once Chris has made the release keys; until
 then everything built says that it is a development build. The image writer (`tools/writer`) is for
 Linux and Windows, with a window there; `cargo xtask writer` builds both, and a release has them. It hasn't
-met a real stick yet. A
+met a real stick yet. **What Claude can do of stage 9 is built (27 December)**; the release keys, a real
+stick and the optional try of Secure Boot on Harriet (`cargo xtask secure-boot-trial`,
+`docs/roxy/harriet-secure-boot.md`) are Chris's. Next: stage 10 (note 0044). A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

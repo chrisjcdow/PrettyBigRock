@@ -15,7 +15,8 @@
 //! says that it is a development build.
 
 use crate::{
-    ARCHES, Parts, Toolchain, authenticode, datadisk, image, keys, repeat, slot, write_out,
+    ARCHES, Parts, Toolchain, authenticode, datadisk, image, keys, qemu, repeat, secureboot, slot,
+    write_out,
 };
 use pbr_crypto::rsa_key::SecretKey;
 use pbr_deflate::{Level, zip::zip};
@@ -33,7 +34,11 @@ const LIST: &str = "keys/release/keys.txt";
 const LIST_SIGNATURES: &str = "keys/release/keys.txt.sig";
 
 /// The name on the certificate that owners add to their firmware (note 0042, section 7).
-const SECURE_BOOT_NAME: &str = "PrettyBigRock Secure Boot";
+pub const SECURE_BOOT_NAME: &str = "PrettyBigRock Secure Boot";
+/// The name on a trial's certificate (`trial`), for whoever finds it in a PC's list later.
+const TRIAL_NAME: &str = "PrettyBigRock Secure Boot TRIAL: remove after the test";
+/// Where a trial goes.
+const TRIAL: &str = "build/secure-boot-trial";
 /// That certificate, in the release, and in the first folder of the disk the PC starts from, where
 /// the firmware's setup screen can find it. (Our FAT32 writer makes only short names.)
 const CERTIFICATE: &str = "PrettyBigRock-SecureBoot.cer";
@@ -45,8 +50,9 @@ type Result<T = ()> = std::result::Result<T, String>;
 pub struct Signer {
     /// The release keys.
     pub keys: SigningKeys,
-    /// The key for the UEFI loaders, from the same seed.
+    /// The key for the UEFI loaders, from the same seed, and the name on its certificate.
     pub secure_boot: SecretKey,
+    pub secure_boot_name: &'static str,
 }
 
 /// `cargo xtask build --for-release`: builds the parts, checks what they trust, and writes them out.
@@ -118,6 +124,37 @@ pub fn run(root: &Path, tc: &mut Toolchain, args: &[String]) -> Result {
     Ok(())
 }
 
+/// `cargo xtask secure-boot-trial`: a stick image and a certificate for trying Secure Boot on a real
+/// PC (docs/design/0043-m8-tests-stages-and-release.md, section 4).
+///
+/// The key everything else here is signed with is public, so a PC that trusted it would start
+/// anybody's program. This makes a new key, signs the loaders, and forgets it: only the certificate,
+/// which can check a signature but not make one, is ever written down.
+pub fn trial(root: &Path, tc: &Toolchain, cfg: &qemu::Config, work: &Path) -> Result {
+    let parts = Parts::build(root, tc, true)?;
+    let signer = Signer { secure_boot_name: TRIAL_NAME, ..keys::trial_signer()? };
+    let list = KeyList::parse(include_bytes!("../../keys/test/keys.txt"))
+        .map_err(|e| format!("the test keys: {e}"))?;
+    let system_volume = datadisk::volume(image::SYSTEM_SECTORS * 512)?;
+    let made = make(root, &parts, &signer, &list, None, &system_volume)?;
+    let of = |end: &str| {
+        let found = made.iter().find(|(name, _)| name.ends_with(end));
+        found.map(|(_, data)| &data[..]).ok_or_else(|| format!("no {end} was made"))
+    };
+    let (stick, certificate) = (of("-stick.img")?, of(CERTIFICATE)?);
+    println!("trying it in QEMU before it goes near a real PC");
+    secureboot::trial(cfg, stick, certificate, work)?;
+    empty(root, TRIAL)?;
+    fs::create_dir_all(root.join(TRIAL)).map_err(|e| format!("{TRIAL}: {e}"))?;
+    image::write_sparse(&root.join(TRIAL).join("secure-boot-trial.img"), stick)?;
+    write_out(root, &format!("{TRIAL}/secure-boot-trial.cer"), certificate)?;
+    println!("a stick for trying Secure Boot, and its certificate: {TRIAL}");
+    println!(
+        "Take the certificate out of the PC again afterwards (docs/roxy/harriet-secure-boot.md)."
+    );
+    Ok(())
+}
+
 /// The files of a release: the disk images, the update file, the certificate for Secure Boot, the
 /// loaders' signatures (so that anyone can put them on loaders of their own building and get the
 /// released ones), the image writer for each system, and the signed list of all those.
@@ -134,11 +171,12 @@ fn make(
     // The loaders first: they are in the manifest, so it can't be signed until they are.
     let mut loaders = Vec::new();
     for (arch, loader) in ARCHES.iter().zip(&parts.loaders) {
-        let signature = authenticode::signature(loader, &signer.secure_boot, SECURE_BOOT_NAME)?;
+        let signature =
+            authenticode::signature(loader, &signer.secure_boot, signer.secure_boot_name)?;
         loaders.push(authenticode::attach(loader, &signature)?);
         out.push((format!("{}.sig", arch.uefi_file), signature));
     }
-    let certificate = authenticode::certificate(&signer.secure_boot, SECURE_BOOT_NAME)?;
+    let certificate = authenticode::certificate(&signer.secure_boot, signer.secure_boot_name)?;
 
     let system = parts.system("", &loaders);
     let sign = |text: &[u8], list: &KeyList| keys::sign_text(&signer.keys, text, list);

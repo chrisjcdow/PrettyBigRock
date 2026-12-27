@@ -142,7 +142,8 @@ invisible to it.
 **Never enroll the published test key in a real machine's firmware**: its private half is in
 the repository, so anyone could sign something that machine would then trust. QEMU's
 configuration uses it because QEMU's firmware is thrown away after each boot. A real machine
-gets a key whose private half stays on Impala, and loses it again after the test.
+gets a key made for the test, whose private half is kept nowhere (Changes, 27 December), and
+loses it again after the test.
 
 Each visit has a short sheet of steps in `docs/roxy/` (as M7's did), and its results go into
 DEVLOG and the notes.
@@ -261,6 +262,11 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   section 8), and with one server a battery clock more than a tenth of a second out would never
   be put right. The three are one clock, so the step shows the mechanism working on Roxy, not
   three independent servers agreeing; that waits for visit 3 and the internet's pools.
+- 27 December 2026 (stage 9): **the key for Harriet's Secure Boot test is kept nowhere**
+  (`cargo xtask secure-boot-trial`; the sheet is `docs/roxy/harriet-secure-boot.md`). Section 4 had its
+  private half stay on Impala. It is needed only while the image is made, so it is made, used and
+  forgotten in one run. The image is tried in QEMU before it is handed over: firmware that knows the
+  certificate must start it, and firmware that knows only the public test key's must not.
 
 - 8 December 2026: accepted by Chris from its key decisions. Corrected the same day: Harriet's
   Secure Boot test uses a key of its own, never the published test key. Harriet's visits made

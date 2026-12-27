@@ -395,6 +395,11 @@ fn run(args: &[String]) -> Result {
         "tzdata" => tzdata::run(&root),
         "roots" => roots::run(&root),
         "writer" => writers::run(&root, &Toolchain::find(&root)?),
+        "secure-boot-trial" => {
+            let pc = qemu::TESTS.iter().find(|c| c.arch == "x86_64" && !c.bios);
+            let pc = pc.ok_or("no x86-64 UEFI machine to try it on")?;
+            release::trial(&root, &Toolchain::find(&root)?, pc, &work_dir(&root)?)
+        }
         "acpidump" => {
             let imgs = build_all(&root, &Toolchain::find(&root)?, false, "acpidump")?;
             acpidump::run(&root, &imgs.stick, &work_dir(&root)?)
@@ -500,6 +505,8 @@ PrettyBigRock build tool
   cargo xtask release FILE PARTS         make a release, signed with the keys locked in FILE, if
                                          what is built here is the same as PARTS, the parts
                                          built somewhere else
+  cargo xtask secure-boot-trial          make a stick image and a certificate for trying Secure
+                                         Boot on a real PC, with a key made for it and forgotten
   cargo xtask classic                    build and test PrettyBigRock 1.x
   cargo xtask classic-disk               make tests/data/classic-1.3.img.gz with 1.3 itself
   cargo xtask microcode                  fetch Intel's microcode updates, checked, into
