@@ -1,6 +1,6 @@
 # 0037: Network devices: `pbr.net`, virtio-net and the RTL8168
 
-Status: Accepted · 7 December 2026, accepted 8 December 2026 (from its key decisions) · Related: DESIGN.md sections 7.1 and 11, notes 0008 (rings,
+Status: Accepted · 7 December 2026, accepted 8 December 2026 (from its key decisions) · Built 10 December 2026 (M8 stage 6) · Related: DESIGN.md sections 7.1 and 11, notes 0008 (rings,
 section 6), 0010 (device access and DMA), 0011 (the device manager and drivers), 0012
 (restarting drivers), 0027 (shared interrupt lines), 0034 (being told), 0036 (random numbers),
 0038 (the network stack); `docs/m8-plan.md` (Q1); milestone M8

@@ -358,7 +358,15 @@ the file picker, the clipboard and the permissions viewer.
     no longer a requirement: RockFS changes in whatever way is the better design (section 17,
     8 December 2026).
   - FAT32, exFAT and ISO 9660, then NTFS and ext4, read-only first.
-- **Network stack**: Ethernet, IPv4 and IPv6, TCP, UDP, DHCP and DNS, then TLS.
+- **Network stack**: Ethernet, IPv4 and IPv6, TCP, UDP, DHCP and DNS, then TLS. **Built in M8**
+  (notes [0037](design/0037-network-devices.md), [0038](design/0038-network-stack.md) and
+  [0039](design/0039-cryptography-tls-http.md)): one network service for the whole machine, which
+  gives each app a network capability of its own, for the local network or for the internet as
+  well, and sets the clock, from servers that prove their time when it can reach them. TLS 1.3 and HTTP are libraries inside
+  the app, so the network service never sees what a connection protects.
+- **Update service**: installs a signed release beside the one that is running; the loaders try
+  it once, and go back by themselves if it doesn't start well. **Built in M8**
+  ([note 0042](design/0042-releases-people-can-trust.md)).
 - **Display server and compositor**:
   - each window is a shared buffer the app draws into;
   - the compositor puts the screen together;
@@ -634,11 +642,15 @@ collection with its own list of licences, and the OS never depends on it.
 ## 16. Open questions
 
 Settled on 29 October 2026: Q1 (became D16), Q2 (D17), Q3 (D18) and Q4 (D19, section 1.1).
-Q8 was settled on 9 November 2026 (below).
+Q8 was settled on 9 November 2026 and Q5 on 8 December 2026 (both below).
 
 - **Q5. Cryptography.** TLS and disk encryption need cryptography. Writing our own is
   possible but risky to get wrong. The plan is to write it carefully against published test
-  vectors and treat it as high-stakes code, with outside review if anyone offers.
+  vectors and treat it as high-stakes code, with outside review if anyone offers. **Settled on
+  8 December 2026** ([note 0039](design/0039-cryptography-tls-http.md)): our own, but for
+  fiat-crypto's proven field arithmetic (section 14); checked against each standard's vectors,
+  Wycheproof's and other implementations, and reviewed in separate sessions that tried to break
+  it. Nobody outside the project has reviewed it yet.
 - **Q6. A name for the kernel**, if it should have its own.
 - **Q7. Running Linux programs unchanged.** Docker, Plex and other Linux-only software need
   it. There are two routes, and they aren't exclusive:
@@ -689,3 +701,5 @@ Q8 was settled on 9 November 2026 (below).
   outside crates are allowed (`docs/m8-plan.md`, Q2).
 - 18 December 2026 (M8 stage 8a): fiat-crypto's proven field arithmetic, vendored (Chris chose
   this, note 0039), and Mozilla's root store listed in section 14.
+- 28 December 2026: section 8 says what M8 built (the network stack and the update service), and
+  Q5 has its answer where the question was asked.

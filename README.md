@@ -11,12 +11,13 @@ This repository holds two generations:
 - **PrettyBigRock 2** (everything else): a new design, meant to grow into an operating system
   you'd actually use, on real computers. It's a 64-bit microkernel written in Rust, for x86-64
   and ARM64 (including the Raspberry Pi 5), where every app and every driver runs in its own
-  sandbox. Its first alpha, **2.0.0-alpha.1**, did what 1.3 does, with a desktop, files,
-  users and the 1.x apps rewritten, every app sandboxed, in QEMU. The second,
-  **2.0.0-alpha.2**, starts on real PCs from a USB stick, with USB keyboards, mice and storage,
-  its own ACPI interpreter, and a log kept on the stick; networking comes next. The design is in [docs/DESIGN.md](docs/DESIGN.md), the plan is in
-  [docs/ROADMAP.md](docs/ROADMAP.md), and the detailed design notes are in
-  [docs/design/](docs/design/).
+  sandbox. Its first alpha, **2.0.0-alpha.1**, did what 1.3 does, with a desktop, files, users
+  and the 1.x apps rewritten, every app sandboxed, in QEMU. The second, **2.0.0-alpha.2**,
+  starts on real PCs from a USB stick, with USB keyboards, mice and storage, its own ACPI
+  interpreter, and a log kept on the stick. The first beta, **2.0.0-beta.1**, now being
+  finished, adds the network, web pages over TLS, screenshots, and signed updates. The design is
+  in [docs/DESIGN.md](docs/DESIGN.md), the plan is in [docs/ROADMAP.md](docs/ROADMAP.md), and
+  the detailed design notes are in [docs/design/](docs/design/).
 
 ![PrettyBigRock desktop](screenshot.png)
 
@@ -34,7 +35,7 @@ records who did what in each session. Chris directs; Claude writes the code and 
 
 ![The PrettyBigRock 2 desktop, Table Mountain at dusk again](docs/screenshot-pbr2-desktop.png)
 
-PrettyBigRock 2 (milestones M6 and M7, the 2.0 alphas) starts on x86-64 PCs with UEFI or a
+PrettyBigRock 2 (milestones M6 to M8) starts on x86-64 PCs with UEFI or a
 BIOS, and on ARM64 machines with UEFI, all from the same disk image, in QEMU or from a USB stick
 on a real PC. The kernel then:
 - takes over memory management;
@@ -55,11 +56,12 @@ on a real PC. The kernel then:
 
 `root` starts the **device manager**, which finds the devices (PCI Express, and through
 PrettyBigRock's own **ACPI** interpreter the serial ports, the PS/2 controller and the power
-button), and starts a driver program for each, giving it only that device: virtio disk,
-keyboard and mouse, the framebuffer, PS/2 keyboard and mouse, a 16550 serial port, **SATA**
-disks (AHCI), and **USB 2** (EHCI) with its hubs, keyboards, mice and USB sticks, each USB
-device's driver reaching only its own device. When a driver crashes, the device manager
-switches its device off, cleans up, and starts it again, while everything else keeps running.
+button), and starts a driver program for each, giving it only that device: virtio disk, keyboard
+and mouse, network cards (virtio and Realtek's RTL8168), the framebuffer, PS/2 keyboard and
+mouse, a 16550 serial port, **SATA** disks (AHCI), and **USB 2** (EHCI) with its hubs,
+keyboards, mice and USB sticks, each USB device's driver reaching only its own device. When a
+driver crashes, the device manager switches its device off, cleans up, and starts it again,
+while everything else keeps running.
 
 Then come **files**. The **storage service** finds the disks' partitions and volumes, keeps
 one block cache for them all, and starts a filesystem server for each volume: **RockFS**,
@@ -79,17 +81,30 @@ while the app runs. The **shell** has `ls`, `cd`, `cat`, `write`, `mkdir`, `mv`,
 `revoke`, `volumes`, `shutdown` and more (`help` lists them); it runs in the desktop's
 Terminal, or on the **console** (the screen and keyboard as a terminal) in text mode.
 
+Then the **network**. The **network service** gets the computer its addresses (IPv4 and IPv6),
+looks names up, and sets the clock, from servers that prove their time when it can reach them.
+The network is a capability like everything else: an app without one can't connect anywhere, and
+one that has it can lose it while it runs. Encryption is PrettyBigRock's own **TLS 1.3**, with
+key exchange meant to stand up to quantum computers, inside the app that uses it. In text mode
+the shell has `net`, `ping`, `lookup` and `fetch`, which saves a web page or a file.
+
+The **update service** installs a new release (`update FILE`, for administrators) beside the one
+that is running. Releases are signed, and the loaders check the signatures at each start. A new
+release gets one try: if it doesn't start well, the old one comes back by itself.
+
 Then the **desktop**. The **input service** owns the keyboards and pointers (US, UK and US
-international layouts, chosen per user). The **display server** puts every screen together
-into one desktop, side by side or mirrored, at 1× or 2×, with screens plugged in and out while
-it runs; it draws each window's title bar and frame itself, so no app can pass itself off as
-another, and holds the clipboard. Each session's **desktop app** draws Table Mountain at dusk
-again, with icons, a taskbar and a start menu, and launches the apps: **Files**, **Notepad**,
-**Terminal**, **Calculator**, **Rock Art** (Paint), **Boomslang** (Snake) and **About**. An
-app starts with nothing but its own folder and what its manifest asks for; to open anything
-else it asks the **file picker**, which runs outside the app, and gets just the file the user
-chose. The **permissions viewer** shows what each app holds, and takes it back. Apps are
-written with **sandstone**, PrettyBigRock's widget toolkit.
+international layouts, chosen per user). The **display server** puts every screen together into
+one desktop, side by side or mirrored, at 1× or 2×, with screens plugged in and out while it
+runs; it draws each window's title bar and frame itself, so no app can pass itself off as
+another, and holds the clipboard. Each session's **desktop app** shows a photo of Table
+Mountain, or draws it at dusk again if you choose that, with icons, a taskbar and a start menu.
+Beside the taskbar's clock there can be more clocks, for other places or other worlds, such as
+Mars or Titan. It launches the apps: **Files**, **Notepad**, **Terminal**, **Calculator**,
+**Rock Art** (Paint), **Boomslang** (Snake) and **About**. An app starts with nothing but its
+own folder and what its manifest asks for; to open anything else it asks the **file picker**,
+which runs outside the app, and gets just the file the user chose. Print Screen saves a
+screenshot to `Pictures`. The **permissions viewer** shows what each app holds, and takes it
+back. Apps are written with **sandstone**, PrettyBigRock's widget toolkit.
 
 Services are **supervised**: when the device manager, the storage service, a filesystem
 server, the console or a session ends, it is started again, with what depends on it.
@@ -122,6 +137,7 @@ cargo xtask run                  # start it in QEMU (add --bios, --arch aarch64,
                                  #   --two-screens, --cores 8)
 cargo xtask qemu-test            # boot all four ways, with 4 cores: the self-test, then the desktop test
 cargo xtask ci                   # formatting, lints, tests, builds and boot tests: what GitHub runs
+cargo xtask writer               # the image writer, for Windows and Linux
 cargo xtask interfaces           # print the code generated from interfaces/
 cargo xtask doctor               # how the toolchain was found
 ```
@@ -142,12 +158,15 @@ a user of your own (it restarts as you). Delete `data.img` to start afresh. With
 disk (the image on its own), files are kept in memory until QEMU stops, and the Welcome window
 offers to set a blank disk up instead, as Terminal's `setup VOLUME NAME` does.
 
-For real PCs there is a **USB stick image**, `prettybigrock-stick.img`: written to a stick
-(with Rufus on Windows, choosing Cancel if Windows offers to format it), it starts a PC with
-UEFI (Secure Boot off) or a BIOS, without touching the computer's own disks, and keeps your
-files on the stick itself. It has been tried on Roxy, a 2011 PC (an Intel Core i5-2300 on a
-Foxconn H61MX), where the desktop runs with a USB keyboard and mouse. Other PCs may well show
-surprises; the log of each start, in `System/logs` on the stick, says what happened.
+For real PCs there is a **USB stick image**, `prettybigrock-stick.img`. From 2.0.0-beta.1,
+releases come with PrettyBigRock's own **image writer** for Windows and Linux: it offers only
+drives that can be taken out, checks the release's signatures, and reads the stick back
+afterwards. The alphas' images are written with Rufus on Windows (choose Cancel if Windows
+offers to format the stick). The stick starts a PC with UEFI (Secure Boot off) or a BIOS,
+without touching the computer's own disks, and keeps your files on the stick itself. It has been
+tried on Roxy, a 2011 PC (an Intel Core i5-2300 on a Foxconn H61MX), where the desktop runs with
+a USB keyboard and mouse. Other PCs may well show surprises; the log of each start, in
+`System/logs` on the stick, says what happened.
 
 # PrettyBigRock 1.x (classic)
 

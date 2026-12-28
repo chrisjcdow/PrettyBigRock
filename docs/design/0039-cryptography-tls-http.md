@@ -1,6 +1,6 @@
 # 0039: Cryptography, TLS 1.3 and HTTP
 
-Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: DESIGN.md sections 14 and 16 (Q5, which this
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Built 25 December 2026 (M8 stages 8a and 8b), but for HTTP's compression · Related: DESIGN.md sections 14 and 16 (Q5, which this
 settles), notes 0002 (coding rules), 0033 (built to last), 0036 (random numbers), 0038 (the
 network stack), 0042 (signing and updates); `docs/m8-plan.md` (Q4, Q6, Q14); milestone M8
 

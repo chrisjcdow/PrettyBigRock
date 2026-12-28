@@ -238,6 +238,15 @@ for the cable.
 server, a screenshot can be taken from the desktop and opened in Paint, and the desktop shows
 the photo wallpaper or, chosen instead, Table Mountain at dusk.
 
+**Status: being finished** (28 December 2026), on branch `m8`, in the stages of note 0043,
+section 5. Stages 0 to 10 are built, and all four configurations pass both boots on CI:
+fuzzing, files that change, random numbers (kernel interface 1.6), pictures, time zones and
+kinds of file, network devices, the network stack (kernel interface 1.7), TLS and HTTP with a
+review that tried to break them, releases people can trust, and, added at Chris's request,
+clocks for other worlds. **Left** (stage 11): 72 hours of the soak test; fetching a page on Roxy
+(visits 2 and 3; so far only its network card has been tried there); the release keys; and the
+release, `2.0.0-beta.1`, tried on Roxy (visit 4). Screen recording waits for M15.
+
 ## M9: POSIX and ported software
 - Our C library, `posix_spawn`, and `fork` emulation.
 - Porting a first set of programs, such as Lua, a small C compiler, and Doom.

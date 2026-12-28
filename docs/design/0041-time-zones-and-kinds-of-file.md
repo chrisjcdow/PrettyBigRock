@@ -1,6 +1,6 @@
 # 0041: Time zones by place, and kinds of file
 
-Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: notes 0013 (the wall clock is UTC), 0016 (FAT's local
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Built in M8 stage 5, December 2026 · Related: notes 0013 (the wall clock is UTC), 0016 (FAT's local
 times), 0017 (manifests), 0024 (the `timezone` setting, section 4), 0025 (Open with…, section 3),
 0026 (the shell's `date` and `tz`), 0034 (being told, not polling), 0038 (the clock set by NTP;
 the clock-change notification), 0039 (HTTP's `Content-Type`), 0040 (PNG and JPEG);

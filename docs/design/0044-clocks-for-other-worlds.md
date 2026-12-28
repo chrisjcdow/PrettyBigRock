@@ -1,6 +1,6 @@
 # 0044: Clocks for other worlds
 
-Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: note 0041 (time zones; Mars's clocks and several
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Built 27 December 2026 (M8 stage 10) · Related: note 0041 (time zones; Mars's clocks and several
 clocks at once, section 5), 0024 (the desktop's taskbar), 0043 (stage 10); `docs/m8-plan.md`
 (note 0044, added at Chris's request); milestone M8, or M9's start
 

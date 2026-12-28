@@ -1,6 +1,6 @@
 # 0042: Releases people can trust: reproducible builds, signing, updates that fall back, Secure Boot and the image writer
 
-Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Related: notes 0004 (the loaders and the boot disk), 0017
+Status: Accepted · 8 December 2026, accepted 8 December 2026 (from its key decisions) · Built 27 December 2026 (M8 stage 9); no release has been signed yet, since Chris makes the keys · Related: notes 0004 (the loaders and the boot disk), 0017
 (users; administrators), 0027 (microcode on the boot partition), 0031 (the stick image; two
 sticks from one image, section 2), 0033 (built to last, section 3), 0036 (random numbers), 0039
 (`lib/crypto`: Ed25519, SLH-DSA, SHA-2, RSA); `docs/m8-plan.md` Q8, Q10, Q11, Q12 and Q14;

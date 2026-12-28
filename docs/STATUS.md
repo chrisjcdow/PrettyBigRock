@@ -4,7 +4,8 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 27 December 2026: **M8 stage 7 (the stack, note 0038) is being built.** `lib/net` is
+Updated 28 December 2026: **M8 is in stage 11, its last; the paragraphs below tell it in the order it was
+built, so the newest is further down.** Stage 7 (the stack, note 0038): `lib/net` is
 done (126 host tests, the `testnet.py` cross-check, fuzzed). Kernel 1.7 (the wall clock, and
 `handle_info` naming originals). **`services/net` runs**: it finds cards through the device
 manager (a thread per card wakes the one main thread), gets addresses by DHCP and SLAAC, keeps
@@ -90,7 +91,10 @@ Changes), also fixed. **Each restart of the network service also cost 64 MiB** u
 (note 0038, Changes), fixed. The growth the leak run flagged in endpoints and the root program's budget comes from the planted leak
 itself, which keeps old network services alive. CI's run on `fb1b495` had 7 boots of 8 pass; in the
 eighth, x86-64 UEFI's self-test, QEMU 8.2.2 itself crashed (SIGSEGV) just after the device manager started,
-the fault known since M6. CI now keeps a crashed QEMU's core dump and backtrace, as Stress does. A
+the fault known since M6; the same code passed all 8 when run again, and so did `e836f01` (28 December).
+CI now keeps a crashed QEMU's core dump and backtrace, as Stress does. **The documents say what M8 built**
+(28 December): README, ROADMAP, DESIGN.md, and the Status lines of notes 0035 to 0042 and 0044; note 0043's,
+and the words "being finished" in README and ROADMAP, wait for the release. A
 checker that follows secrets through the machine code is on Impala in `~/pbr-wt/ct-harness-r2`, not
 yet in the repository. The nightly workflows
 (`fuzz-nightly.yml`, `timing-nightly.yml`) are on `main` too since 25 December, because GitHub

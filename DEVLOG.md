@@ -2471,3 +2471,8 @@ uses the desktop meanwhile and judges the counts.
   service cost 64 MiB until the session ended**. The soak stops the display server next, which ends the
   session and hides it. The sandbox manager now takes back the dead service's grants, and the shell
   self-test checks that the budget returns.
+
+28 December, stage 11: **CI has passed with every fix**, all eight boots. The first run of `fb1b495` had failed in one
+boot, because QEMU itself crashed (the fault known since M6); CI keeps such a crash's core dump and backtrace
+from now on. README, ROADMAP, DESIGN.md and the notes' Status lines now say what M8 built, and what is left:
+the 72-hour run, a page fetched on Roxy, the release keys, and the release.
