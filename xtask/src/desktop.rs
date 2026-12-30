@@ -23,7 +23,7 @@
 pub mod soak;
 
 use crate::pictures;
-use crate::qemu::{self, Config, Qmp, Screens};
+use crate::qemu::{self, Config, Net, Qmp, Screens};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -3568,6 +3568,14 @@ impl Run<'_> {
         self.wait(&format!("{line} entered in Terminal"), |t| times(t) > before).map(|_| ())
     }
 
+    /// Types `line` into Terminal and waits for its answer to hold `answer`.
+    fn says(&mut self, line: &str, answer: &str) -> Result<(), String> {
+        let answer = format!("terminal: [console] {answer}");
+        let before = self.count(&answer);
+        self.terminal_line(line)?;
+        self.lines(&answer, before + 1)
+    }
+
     /// Gives the keyboard to the window titled `title`, through its taskbar button (its title
     /// bar may be under another window), unless it has it already: a focused window's button
     /// would minimise it.
@@ -3718,6 +3726,7 @@ impl Run<'_> {
             self.terminal_line(line)?;
             self.lines(shows, before + 1)?;
         }
+        self.network()?;
         // `edit` launches Notepad with the file; Notepad copies all of it.
         let text = "Hello from Notepad\nA pretty big rock.";
         let opened =
@@ -3752,6 +3761,27 @@ impl Run<'_> {
         self.line(&format!("terminal: [console] {}", text.replace('\n', " ")))?;
         self.files_that_change()?;
         self.close_app("Terminal", "terminal")
+    }
+
+    /// The network in Terminal (note 0043, section 2): `net` shows this computer's address and, on
+    /// the test network, a page is fetched and kept. Over HTTPS the same site must be *refused*: its
+    /// certificate is from the test's own authority, which no app trusts (that a page comes over
+    /// HTTPS from a site that is trusted is the self-test's part, `services/root`).
+    fn network(&mut self) -> Result<(), String> {
+        let (address, web) = match self.cfg.net {
+            Net::Testnet => ("  192.168.77.", true),
+            Net::Testnet6 => ("  fd77:", true),
+            Net::Slirp => ("  10.0.2.15/", false),
+            Net::None => ("This computer has no network card", false),
+        };
+        self.says("net", address)?;
+        if !web {
+            return Ok(());
+        }
+        self.says("fetch http://www.test.pbr/hello.txt page.txt", "Saved 29 bytes in ")?;
+        self.says("cat page.txt", "Hello from the test network.")?;
+        self.terminal_line("rm page.txt")?;
+        self.says("fetch https://www.test.pbr/", "fetch: the site's certificate isn't trusted")
     }
 
     /// About: the facts, from pbr.sysinfo.

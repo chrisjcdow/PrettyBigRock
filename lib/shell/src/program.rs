@@ -73,6 +73,11 @@ const SERVICE_TIMEOUT_MS: u64 = 60_000;
 const UPDATE_TIMEOUT_MS: u64 = 1_800_000;
 /// And for `pbr.sysinfo`, which only reports what the system already knows.
 const SYSINFO_TIMEOUT_MS: u64 = 5_000;
+/// The stack the thread running a [`Shell`] needs. `fetch https://...` goes deepest: TLS's handshake
+/// and its certificates took between 64 and 96 KiB in a debug build when measured (30 December
+/// 2026), which a thread's usual 128 KiB leaves too little beside.
+pub const STACK: u64 = 512 * 1024;
+
 /// The longest a call to `pbr.network` may take: a lookup asks DNS servers in turn.
 const NETWORK_TIMEOUT_MS: u64 = 30_000;
 /// How long `ping` waits for each answer, and how long it leaves between requests.

@@ -261,6 +261,7 @@ const APPS: &[(&str, u32, &[&str])] = &[
         "terminal",
         AppServices::WINDOWS.0
             | AppServices::SYSINFO.0
+            | AppServices::NETWORK.0
             | AppServices::DATA.0
             | AppServices::SANDBOX.0
             | AppServices::USERS.0,

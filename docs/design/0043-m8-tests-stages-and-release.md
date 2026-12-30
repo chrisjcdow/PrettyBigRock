@@ -102,9 +102,10 @@ and Harriet's visits, the stages in order with who builds each, and the release.
   list grows with each bug found.
 - **QEMU's slirp** on the Roxy-like configuration, with `restrict=on` (so the guest can reach
   nothing outside) and the test's web server reached by `guestfwd`.
-- **The desktop boot** gains M8's "done when" as steps: `net` shows an address; `fetch
-  https://www.test.pbr/` saves the page and its contents match; Print Screen, then Paint opens
-  the screenshot; the wallpaper is the photo and, after the Wallpaper… dialog, Table Mountain at
+- **The desktop boot** gains M8's "done when" as steps: in Terminal, `net` shows an
+  address, `fetch http://www.test.pbr/hello.txt page.txt` saves the page and its contents match, and
+  `https://www.test.pbr/` is refused, its certificate being from an authority no app trusts; Print
+  Screen, then Paint opens the screenshot; the wallpaper is the photo and, after the Wallpaper… dialog, Table Mountain at
   dusk (reference pictures).
 
 ### 3. The boot configurations
@@ -284,6 +285,11 @@ while stage 6 waits for Roxy; `lib/mime`'s table at any time.
   to check their network, later.
 
 ## Changes
+- 30 December 2026: **the desktop boot really does fetch a page now** (section 2), which it had never done.
+  The page comes over plain HTTP. The section had said HTTPS, but the test network's certificate is from the
+  test's own authority, and an app that trusted it would be a hole in the real system; so Terminal must
+  refuse it, and a page over HTTPS from a trusted site stays the self-test's part. The soak test's rounds
+  fetch a page too (section 4a).
 - 27 December 2026: **the soak test in detail** (section 4a, new): the system counts itself, with
   a word on the command line, so Roxy's run needs nothing beside it; the update's restart and
   fallback come at the end, since a restart sets every count back.

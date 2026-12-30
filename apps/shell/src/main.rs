@@ -17,7 +17,7 @@
 //!
 //! What it is started with (a *start-up role* is a number a launcher gives each capability it
 //! hands to a new program, so the program can find it; note 0009): its file tree, the services
-//! `lib/shell` takes (roles 1000, 1001 and 1005), and role 1002, `pbr.terminal`.
+//! `lib/shell` takes (roles 1000, 1001, 1005 and 1006), and role 1002, `pbr.terminal`.
 //!
 //! If the terminal is missing, or any call on it fails (the console has gone, or it is busy or
 //! closed), the shell logs why and ends with 1. Its session starts it again (note 0018,
@@ -40,6 +40,8 @@ granite::main!(main);
 
 /// The start-up role of the terminal (the sandbox manager hands it to apps granted `terminal`).
 const ROLE_TERMINAL: u32 = 1002;
+
+granite::stack_size!(pbr_shell::program::STACK);
 
 /// What the shell says first.
 const WELCOME: &str = "PrettyBigRock shell. Type help for the commands.\n";

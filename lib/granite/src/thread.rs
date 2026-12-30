@@ -88,7 +88,7 @@ pub(crate) unsafe fn install(tcb: *mut Tcb, msg: u64) {
 #[cfg(target_os = "prettybigrock")]
 pub(crate) static mut MAIN_TCB: Tcb = Tcb { this: core::ptr::null(), msg: core::ptr::null_mut() };
 
-/// The stack each new thread gets.
+/// The stack a new thread gets, unless it asks for another ([`spawn_with_stack`]).
 pub const STACK_SIZE: u64 = 128 * 1024;
 
 #[cfg(target_os = "prettybigrock")]
@@ -137,7 +137,15 @@ impl Drop for JoinHandle {
 /// Starts a new thread in this process running `f`.
 #[cfg(target_os = "prettybigrock")]
 pub fn spawn(f: impl FnOnce() + Send + 'static) -> Result<JoinHandle> {
-    let stack = crate::memory::Memory::create(STACK_SIZE)?.map(sys::perm::READ_WRITE)?;
+    spawn_with_stack(STACK_SIZE, f)
+}
+
+/// The same, with a stack of `bytes` (a multiple of 4096), for a thread whose work goes deep: a
+/// *stack* is where a thread keeps the variables of every function it is in the middle of, and
+/// one that runs off its end is stopped.
+#[cfg(target_os = "prettybigrock")]
+pub fn spawn_with_stack(bytes: u64, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle> {
+    let stack = crate::memory::Memory::create(bytes)?.map(sys::perm::READ_WRITE)?;
     let launch = Box::into_raw(Box::new(Launch {
         tcb: Tcb { this: core::ptr::null(), msg: core::ptr::null_mut() },
         run: Some(Box::new(f)),

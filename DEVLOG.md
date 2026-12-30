@@ -2476,3 +2476,8 @@ uses the desktop meanwhile and judges the counts.
 boot, because QEMU itself crashed (the fault known since M6); CI keeps such a crash's core dump and backtrace
 from now on. README, ROADMAP, DESIGN.md and the notes' Status lines now say what M8 built, and what is left:
 the 72-hour run, a page fetched on Roxy, the release keys, and the release.
+
+30 December, stage 11: **the desktop's Terminal has the network** (Chris agreed), and the desktop boot fetches a page at
+last: it had been in the note's list of steps since the start and nobody had written it. Its shell's thread got a
+bigger stack, since TLS alone needs more than half of the usual one. The first boots failed as they should: the
+root program checks what each app is given, and its list still said that Terminal had no network.

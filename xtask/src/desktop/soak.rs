@@ -401,6 +401,10 @@ impl Run<'_> {
         self.terminal_line(&format!("write {FILE} round {number} again"))?;
         self.says(&format!("cat {FILE}"), &format!("round {number} again"))?;
         self.terminal_line(&format!("rm {FILE}"))?;
+        // A page fetched into a file, which also shows that Terminal has the network again after
+        // the network service was stopped.
+        self.says("fetch http://www.test.pbr/1mb page.bin", "Saved 1 MB in ")?;
+        self.terminal_line("rm page.bin")?;
         // A screenshot taken, its note left to close, and removed.
         let saved = "screenshot: saved ";
         let (before, closed) = (self.count(saved), self.count("screenshot: note timed out"));
@@ -421,14 +425,6 @@ impl Run<'_> {
         self.close_app("Terminal", "terminal")?;
         // And the stick out.
         self.plug_stick(false)
-    }
-
-    /// Types `line` into Terminal and waits for its answer to hold `answer`.
-    fn says(&mut self, line: &str, answer: &str) -> Result<(), String> {
-        let answer = format!("terminal: [console] {answer}");
-        let before = self.count(&answer);
-        self.terminal_line(line)?;
-        self.lines(&answer, before + 1)
     }
 
     /// Plugs the stick in, or pulls it out, and waits for `/Volumes` to show it.

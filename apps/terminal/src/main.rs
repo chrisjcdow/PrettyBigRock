@@ -6,8 +6,8 @@
 //!
 //! Terminal is *trusted*, as the text shell is (note 0017, section 4): its manifest gives it the
 //! session's whole tree, the session's sandbox manager (role 1000) and users service (role
-//! 1001), and system information (role 1005). `Shell::from_start` takes those; this program
-//! only adds the window and the queue between the two.
+//! 1001), system information (role 1005) and the network (role 1006). `Shell::from_start` takes
+//! those; this program only adds the window and the queue between the two.
 //!
 //! **Two threads.** The event loop (this thread) draws the window and hears the keys. The shell
 //! runs on a second thread, so that a command that takes a long time never freezes the window.
@@ -167,7 +167,7 @@ mod program {
         // The shell, on a thread of its own. It says its welcome first, then reads and runs
         // lines until the window is gone.
         let mut shell = Shell::from_start(&mut start, files, console);
-        let spawned = granite::thread::spawn(move || {
+        let spawned = granite::thread::spawn_with_stack(pbr_shell::program::STACK, move || {
             let welcome = match shell.version() {
                 Some((name, version, _)) => format!("{name} {version} terminal\n"),
                 None => String::from("PrettyBigRock terminal\n"),

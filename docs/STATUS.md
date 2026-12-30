@@ -76,10 +76,9 @@ the desktop for as long as asked while the system counts itself (`soak` on the k
 `kernel/src/census.rs`, `services/root/src/soak.rs`), stops services on purpose, and judges the counts
 (`xtask/src/soak.rs`; `cargo xtask soak-check FILE` for any log). An 80-minute trial passed, 17 rounds with every
 service stopped. Still to run: 72 hours (tell
-Chris first: no other boot test can run on Impala meanwhile). **Open question for Chris**: the desktop's
-Terminal has no network (only the text shell's manifest asks for it), so `fetch`, `ping` and `lookup` are
-refused there, though visit 2's sheet has them typed there; Roxy visit 2 waits for the answer, and so does
-the soak's page fetch.
+Chris first: no other boot test can run on Impala meanwhile). **Terminal has the network** (30 December, Chris agreed; note 0038,
+Changes): `fetch`, `ping` and `lookup` work on the desktop, whose boot test and the soak test's rounds now
+fetch a page.
 **The capability review of M8 is done** (27 December). Read: `services/update`, `lib/update`, storage's
 boot partition, the supervisor's lookups, the network service's grants, the sandbox manager's network, opener and
 capture flag, the users service's `update` and `network_control`, `ENTROPY` and `CLOCK`, and `lib/fsserve`'s

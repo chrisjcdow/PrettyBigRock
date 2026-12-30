@@ -164,8 +164,8 @@ one that may listen.
   open; **`pbr.sysinfo`** gains the addresses, routes and DNS servers.
 - **Coming later on the same capability**: narrower grants ("only api.example.com"), a per-app
   record of where it connected, and asking the user the first time an app wants the internet.
-- **M8's built-in apps**: only the shell (for `fetch`, `ping`, `net`) has `network internet`. No
-  other app is given the network.
+- **M8's built-in apps**: only the shell (for `fetch`, `ping`, `net`) has `network internet`, as the
+  text shell and as the desktop's Terminal, which runs it in a window. No other app is given the network.
 
 ### 6. The interfaces
 
@@ -328,6 +328,11 @@ sends an HTTP/1.0 request, enough for M8's stage 7 check against the test server
 
 ## Changes
 
+- 30 December 2026 (M8 stage 11): **the desktop's Terminal has the network too** (Chris agreed; section 5).
+  Only the text shell's manifest asked for it, so `fetch`, `ping` and `lookup` were refused on the desktop,
+  though Roxy's visit 2 and the desktop boot's steps (note 0043) counted on them there. Nothing noticed until
+  the soak test: no desktop boot had typed them. Its shell's thread has 512 KiB of stack now, as the text shell has,
+  since TLS alone uses up to 96 KiB in a debug build and a thread's usual stack is 128.
 - 27 December 2026 (M8 stage 11, found by the soak test): **when the network service goes, the sandbox
   manager revokes the grants it had given**, instead of only forgetting them, and keeps nothing of the old
   service itself. An app that wasn't using the network held its dead grant until it next did, and the
