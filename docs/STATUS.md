@@ -79,6 +79,10 @@ service stopped. Still to run: 72 hours (tell
 Chris first: no other boot test can run on Impala meanwhile). **Terminal has the network** (30 December, Chris agreed; note 0038,
 Changes): `fetch`, `ping` and `lookup` work on the desktop, whose boot test and the soak test's rounds now
 fetch a page. A 36-minute soak run with that passed (30 December: 8 rounds, 31 services stopped, memory flat).
+**The 72-hour run started on Impala on 30 December 2026 at about 10:50** and should end on 2 January 2027 at about
+the same time. Until then: no other boot tests on Impala. It runs apart from any session; its output is
+`~/pbr-wt/soak-72h/output.txt`, its exit code `exit-code.txt` beside it (there only once it has ended), and its
+counts `build/soak/kept.txt` in the worktree `~/pbr-wt/windows`.
 Visit 2's new stick, `roxy-m8-visit2b.zip`, was tried in QEMU, and is ready.
 **The capability review of M8 is done** (27 December). Read: `services/update`, `lib/update`, storage's
 boot partition, the supervisor's lookups, the network service's grants, the sandbox manager's network, opener and
