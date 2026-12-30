@@ -27,7 +27,7 @@ Changes); the boot tests run on `testnet.py` as note 0043 plans (x86-64 UEFI bot
 ARM64 UEFI IPv6 only), with hostile mode's six attacks over each family; hostile mode found a
 lost wake-up in `granite::ring` (full fences now, note 0008) and an unanswered zero-window probe
 in `lib/net`. **Next**: Roxy visit 2
-(`docs/roxy/m8-visit-2.md`, the stick `build/release/roxy-m8-visit2.zip`, tried first in QEMU
+(`docs/roxy/m8-visit-2.md`, the stick `build/release/roxy-m8-visit2b.zip`, tried first in QEMU
 against `testnet.py`), with PItato running `testnet.py --raw eth0` as Roxy's whole network
 (Chris, 16 December). Stage 8a (TLS and HTTP, note 0039) has begun: `lib/crypto` has fiat-crypto's
 vendored fields, X25519, Ed25519 on them, HMAC/HKDF, P-256/P-384 (ECDH, ECDSA checking), RSA
@@ -78,7 +78,8 @@ the desktop for as long as asked while the system counts itself (`soak` on the k
 service stopped. Still to run: 72 hours (tell
 Chris first: no other boot test can run on Impala meanwhile). **Terminal has the network** (30 December, Chris agreed; note 0038,
 Changes): `fetch`, `ping` and `lookup` work on the desktop, whose boot test and the soak test's rounds now
-fetch a page.
+fetch a page. A 36-minute soak run with that passed (30 December: 8 rounds, 31 services stopped, memory flat).
+Visit 2's new stick, `roxy-m8-visit2b.zip`, was tried in QEMU, and is ready.
 **The capability review of M8 is done** (27 December). Read: `services/update`, `lib/update`, storage's
 boot partition, the supervisor's lookups, the network service's grants, the sandbox manager's network, opener and
 capture flag, the users service's `update` and `network_control`, `ENTROPY` and `CLOCK`, and `lib/fsserve`'s

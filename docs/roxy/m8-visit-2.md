@@ -7,19 +7,20 @@ stack of note 0038. Roxy's whole network is **PItato** (Chris's Raspberry Pi 5) 
 `tools/testnet.py` on its Ethernet port, joined to Roxy by the cable from visit 1. Nothing
 reaches the home network or the internet (note 0043, Changes, 17 December).
 
-**The stick** (17 December 2026, a release build of `e6907f9` with Intel's microcode, the PHY
-patch, and `log=debug` in `cmdline.txt`): `build/release/roxy-m8-visit2.zip` on Impala, holding
-`roxy-m8-2.img` (SHA-256 `d2c94803…5a74d15f`) and `roxy-m8-2.sha256`. 514 MiB, so a 1 GB stick
-or larger.
+**The stick** (30 December 2026, a release build of `948198b` with Intel's microcode, the PHY
+patch, and `log=debug` in `cmdline.txt`): `build/release/roxy-m8-visit2b.zip` on Impala, holding
+`roxy-m8-2b.img` (SHA-256 `539f3e4b…61e010e4`) and `roxy-m8-2b.sha256`. 710 MiB, so a 1 GB stick
+or larger. **Don't use the first one** (`roxy-m8-visit2.zip`, 17 December): the desktop's Terminal had
+no network then, so most of the commands below would have been refused.
 
 **Tried first in QEMU** (Impala, the same image as a USB stick on the Roxy-like machine, with
-`testnet.py --stream` as its network): the address 192.168.77.100 with router .1, a link-local
-address and two on `fd77::/64`, and with `--ntp-offset 300` the log line
-`net: the clock was stepped by +301.839 s.`. A second start of the same stick kept the same
-link-local and stable `fd77::` addresses (the secret saved in `System/network/secret`); only
-the temporary one changed, as it should. With no offset the clock was still stepped, by about
-+1.3 s: the battery clock is read in whole seconds, a moment before the kernel's own clock
-starts, so a start is always a second or so behind until NTP puts it right.
+`testnet.py --stream --ntp-offset 300` as its network), started through UEFI and then through the
+BIOS, with the commands below typed into Terminal: the address 192.168.77.100, a link-local address
+and two on `fd77::/64`; the pings, lookups and pages; `date` five minutes ahead. The second start kept
+the link-local and the stable `fd77::` address (the secret saved in `System/network/secret`); only
+the temporary one changed, as it should. The clock was stepped by a second or two more than the 300:
+the battery clock is read in whole seconds, a moment before the kernel's own clock starts, so a
+start is always a second or so behind until NTP puts it right.
 
 ## On PItato, before starting Roxy
 
@@ -42,7 +43,7 @@ running. Afterwards, `sudo nmcli device set eth0 managed yes` gives the port bac
 
 ## Steps
 
-1. Write `roxy-m8-2.img` with Rufus (Cancel if Windows offers to format).
+1. Write `roxy-m8-2b.img` with Rufus (Cancel if Windows offers to format).
 2. **Start A, through UEFI** (boot menu, **F7**, the stick's UEFI entry). Let the desktop
    appear (the Welcome window first, as on a fresh stick), then open **Terminal** and type:
    - `net`: Card 0, the RTL8168E with its address and `link up at 1 Gbit/s`; an address
@@ -50,12 +51,13 @@ running. Afterwards, `sudo nmcli device set eth0 managed yes` gives the port bac
      192.168.77.1 and `fe80::50:42ff:fe52:1`; DNS servers 192.168.77.1 and `fd77::1`. A photo
      of this screen, please.
    - `ping 192.168.77.1` and `ping fd77::1`: four answers each, a millisecond or less.
-   - `lookup www.test.pbr`: 192.168.77.1 and `fd77::1`. `lookup many.test.pbr`: 40 addresses
-     (too many for one UDP answer, so this one comes over TCP).
+   - `lookup www.test.pbr`: 192.168.77.1 and `fd77::1`. `lookup many.test.pbr`: 16 addresses
+     (it has 40, too many for one UDP answer, so this one comes over TCP; the first 16 are shown).
    - `lookup nothing.test.pbr`: `lookup: no such name`.
-   - `date`: **five minutes ahead** of a phone's clock. That is NTP's step.
+   - `date`: **five minutes ahead** of a phone's clock. That is NTP's step; it comes up to a
+     minute after the desktop, so try again if it isn't there yet.
    - `fetch http://www.test.pbr/hello.txt`: a short greeting.
-   - `fetch http://www.test.pbr/10mb`: `HTTP/1.1 200 OK`, its headers, and 10 MiB of body
+   - `fetch http://www.test.pbr/10mb`: `200 OK`, its headers, and `10 MB of body`
      with how long it took and how fast: Roxy's real speed over the gigabit link. A photo of
      this one too.
    Then Start → Shut down.
