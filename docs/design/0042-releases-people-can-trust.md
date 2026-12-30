@@ -337,6 +337,12 @@ use it. Release images built in CI have `keys/release/keys.txt` built in; everyt
 
 ## Changes
 
+- 30 December 2026: **the Secure Boot key keeps sharing the release keys' secret.** Whether it should have
+  one of its own was asked before the real keys are made; Chris left it to Claude, who kept it as built (26
+  December, below). One locked file, one passphrase and one paper copy are easier to look after than two,
+  and both would be used together, for every release, so whoever got one would most likely get the other.
+  The cost is that replacing the release keys replaces this one too, so owners who use Secure Boot
+  must then add the new certificate. The keys are still different: neither tells anything about the other.
 - 27 December 2026 (M8 stage 9): **the image writer's window on Windows** (section 8;
   `tools/writer/src/window.rs`).
   - **It is the same program.** Started from the desktop, or by dropping an image on its icon, it has a

@@ -83,6 +83,10 @@ fetch a page. A 36-minute soak run with that passed (30 December: 8 rounds, 31 s
 the same time. Until then: no other boot tests on Impala. It runs apart from any session; its output is
 `~/pbr-wt/soak-72h/output.txt`, its exit code `exit-code.txt` beside it (there only once it has ended), and its
 counts `build/soak/kept.txt` in the worktree `~/pbr-wt/windows`.
+Impala is shared: Chris's human simulator (ollama, both GPUs) and an Android emulator ran beside it from the
+start, with the swap full, so look at the machine's own load before blaming the system for a slow round.
+**The Secure Boot key shares the release keys' secret** (30 December, note 0042, Changes), so nothing is left to
+decide before Chris makes the real keys.
 Visit 2's new stick, `roxy-m8-visit2b.zip`, was tried in QEMU, and is ready.
 **The capability review of M8 is done** (27 December). Read: `services/update`, `lib/update`, storage's
 boot partition, the supervisor's lookups, the network service's grants, the sandbox manager's network, opener and
