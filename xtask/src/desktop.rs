@@ -3607,8 +3607,11 @@ impl Run<'_> {
         self.chord(&["print"])?;
         self.lines("display: captured ", 1)?;
         self.lines(saved_line, before + 1)?;
-        // What was saved, and how big the picture is: `saved PATH (3584x1600, N bytes)`.
-        let text = self.text();
+        // What was saved, and how big the picture is: `saved PATH (3584x1600, N bytes)`. On a
+        // busy machine the line's start can be read before its end is written, so wait for that.
+        let text = self.wait("the end of the saved line", |t| {
+            t.rsplit_once(saved_line).is_some_and(|(_, rest)| rest.contains('\n'))
+        })?;
         let line = text.lines().rev().find(|l| l.contains(saved_line)).unwrap_or_default();
         let after = line.split_once("screenshot: saved ").map(|(_, r)| r).unwrap_or_default();
         let (path, rest) = after.split_once(" (").ok_or(format!("odd saved line: {line}"))?;
