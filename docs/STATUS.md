@@ -4,7 +4,7 @@ Read this first in every session, and update it at the end of every stage (and w
 something here stops being true). Until 16 November 2026 it was kept in the claude.ai Project
 as `claude/status.md`; the repository's copy is now the one that counts.
 
-Updated 28 December 2026: **M8 is in stage 11, its last; the paragraphs below tell it in the order it was
+Updated 1 January 2027: **M8 is in stage 11, its last; the paragraphs below tell it in the order it was
 built, so the newest is further down.** Stage 7 (the stack, note 0038): `lib/net` is
 done (126 host tests, the `testnet.py` cross-check, fuzzed). Kernel 1.7 (the wall clock, and
 `handle_info` naming originals). **`services/net` runs**: it finds cards through the device
@@ -79,14 +79,14 @@ service stopped. Still to run: 72 hours (tell
 Chris first: no other boot test can run on Impala meanwhile). **Terminal has the network** (30 December, Chris agreed; note 0038,
 Changes): `fetch`, `ping` and `lookup` work on the desktop, whose boot test and the soak test's rounds now
 fetch a page. A 36-minute soak run with that passed (30 December: 8 rounds, 31 services stopped, memory flat).
-**The first 72-hour run (from 30 December 2026) found a leak, so it can't pass.** Looked at after 49.7 hours and
-596 rounds, none failed; Impala is then restarted (new graphics driver and kernel), which ends it. The display
-service grew by about 148 KB a round, back to normal whenever it was restarted; the kernel's pages, heap,
-capabilities and memory objects grew in step. **The cause, from reading the code, not yet proved by a fix**: each
-screenshot is drawn by a thread of its own (`capture` in `services/display/src/main.rs`) that nobody joins, and
-dropping a `JoinHandle` (`lib/granite/src/thread.rs`) leaks the thread's 128 KiB stack for good, even once the
-thread has ended. **Next**: give an unjoined thread's stack and block back after it ends, in `granite` itself, as
-others don't join theirs either; a test for it; a soak of a few hours; then the 72 hours again, from the start.
+**The first 72-hour run (from 30 December 2026) found a leak, so it couldn't pass**; it ended at 49.7 hours, when
+Impala was restarted. The display service grew by about 148 KB a round. **Two causes, both proved by a self-test and
+fixed (1 January 2027)**: dropping a `JoinHandle` lost the thread's 128 KiB stack for good (each screenshot is drawn
+by a thread that nobody joins; note 0009, Changes), and the kernel left every ended thread's message page mapped,
+about 12 KiB with its page tables, joined or not (note 0006, Changes). The self-test ("threads nobody joins",
+`services/root/src/threadtest.rs`): 64 threads kept 9,612 KiB before, 144 KiB now. Both x86-64 UEFI boots pass.
+**Next**: a soak of three hours (started 1 January, output in `~/pbr-wt/soak-3h/output.txt`), in which the display
+service must stay flat; then the 72 hours again, from the start, **once Chris agrees**.
 The counts and logs are in `~/pbr-wt/soak-72h/` (`kept-at-49h.txt`, `screen-at-49h.txt`, `output.txt`). (The bump at
 45 to 49 hours is no leak: the census then fell while Terminal and the test stick were open.)
 Impala is shared: Chris's human simulator (ollama, both GPUs) and an Android emulator ran beside it from the

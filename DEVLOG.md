@@ -2481,3 +2481,12 @@ the 72-hour run, a page fetched on Roxy, the release keys, and the release.
 last: it had been in the note's list of steps since the start and nobody had written it. Its shell's thread got a
 bigger stack, since TLS alone needs more than half of the usual one. The first boots failed as they should: the
 root program checks what each app is given, and its list still said that Terminal had no network.
+
+1 January 2027, stage 11: **the soak run's leak, and another behind it.** The 72-hour run had shown the display server
+growing by 148 KB a screenshot. The cause read from the code was right: a thread that nobody joins never gave
+its stack back. A self-test written first showed 64 such threads keeping 9,612 KiB, and with the fix 876. That was
+still too much, and the test's limit stayed where it was: the kernel had been leaving every ended thread's
+message page mapped, with the page tables for it. With both fixed, 144 KiB, about one stack.
+- On a busy Impala the same runs failed twice for reasons of the tests' own. The desktop's runner read a line of
+  the log before its end was written (fixed). The flooded input ring was read while movements were still
+  arriving: the test allows them half a second (not changed; it passed when run again).
