@@ -84,10 +84,11 @@ Impala was restarted. The display service grew by about 148 KB a round. **Two ca
 fixed (1 January 2027)**: dropping a `JoinHandle` lost the thread's 128 KiB stack for good (each screenshot is drawn
 by a thread that nobody joins; note 0009, Changes), and the kernel left every ended thread's message page mapped,
 about 12 KiB with its page tables, joined or not (note 0006, Changes). The self-test ("threads nobody joins",
-`services/root/src/threadtest.rs`): 64 threads kept 9,612 KiB before, 144 KiB now. Both x86-64 UEFI boots pass.
-**Next**: a soak of three hours (started 1 January, output in `~/pbr-wt/soak-3h/output.txt`), in which the display
-service must stay flat; then the 72 hours again, from the start, **once Chris agrees**.
-The counts and logs are in `~/pbr-wt/soak-72h/` (`kept-at-49h.txt`, `screen-at-49h.txt`, `output.txt`). (The bump at
+`services/root/src/threadtest.rs`): 64 threads kept 9,612 KiB before, 144 KiB now. CI passed on `e8a5e95` on all four
+configurations. **A three-hour soak then passed** (1 January, 37 rounds, none wrong; `~/pbr-wt/soak-3h/`): the
+display service stayed at 18.7 MB in all 18 counts, never more than 4 KiB from where it began.
+**Next**: the 72 hours again, from the start, **once Chris agrees**.
+The first run's counts and logs are in `~/pbr-wt/soak-72h/` (`kept-at-49h.txt`, `screen-at-49h.txt`, `output.txt`). (The bump at
 45 to 49 hours is no leak: the census then fell while Terminal and the test stick were open.)
 Impala is shared: Chris's human simulator (ollama, both GPUs) and an Android emulator ran beside it from the
 start, with the swap full, so look at the machine's own load before blaming the system for a slow round.

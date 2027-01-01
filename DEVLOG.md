@@ -2490,3 +2490,5 @@ message page mapped, with the page tables for it. With both fixed, 144 KiB, abou
 - On a busy Impala the same runs failed twice for reasons of the tests' own. The desktop's runner read a line of
   the log before its end was written (fixed). The flooded input ring was read while movements were still
   arriving: the test allows them half a second (not changed; it passed when run again).
+- CI then passed on all four configurations, and so did a soak of three hours: 37 rounds, with the display server
+  at 18.7 MB from the first count to the last, where it used to grow by about 300 KB between counts.
