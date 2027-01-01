@@ -79,10 +79,16 @@ service stopped. Still to run: 72 hours (tell
 Chris first: no other boot test can run on Impala meanwhile). **Terminal has the network** (30 December, Chris agreed; note 0038,
 Changes): `fetch`, `ping` and `lookup` work on the desktop, whose boot test and the soak test's rounds now
 fetch a page. A 36-minute soak run with that passed (30 December: 8 rounds, 31 services stopped, memory flat).
-**The 72-hour run started on Impala on 30 December 2026 at about 10:50** and should end on 2 January 2027 at about
-the same time. Until then: no other boot tests on Impala. It runs apart from any session; its output is
-`~/pbr-wt/soak-72h/output.txt`, its exit code `exit-code.txt` beside it (there only once it has ended), and its
-counts `build/soak/kept.txt` in the worktree `~/pbr-wt/windows`.
+**The first 72-hour run (from 30 December 2026) found a leak, so it can't pass.** Looked at after 49.7 hours and
+596 rounds, none failed; Impala is then restarted (new graphics driver and kernel), which ends it. The display
+service grew by about 148 KB a round, back to normal whenever it was restarted; the kernel's pages, heap,
+capabilities and memory objects grew in step. **The cause, from reading the code, not yet proved by a fix**: each
+screenshot is drawn by a thread of its own (`capture` in `services/display/src/main.rs`) that nobody joins, and
+dropping a `JoinHandle` (`lib/granite/src/thread.rs`) leaks the thread's 128 KiB stack for good, even once the
+thread has ended. **Next**: give an unjoined thread's stack and block back after it ends, in `granite` itself, as
+others don't join theirs either; a test for it; a soak of a few hours; then the 72 hours again, from the start.
+The counts and logs are in `~/pbr-wt/soak-72h/` (`kept-at-49h.txt`, `screen-at-49h.txt`, `output.txt`). (The bump at
+45 to 49 hours is no leak: the census then fell while Terminal and the test stick were open.)
 Impala is shared: Chris's human simulator (ollama, both GPUs) and an Android emulator ran beside it from the
 start, with the swap full, so look at the machine's own load before blaming the system for a slow round.
 **The Secure Boot key shares the release keys' secret** (30 December, note 0042, Changes), so nothing is left to
