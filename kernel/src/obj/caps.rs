@@ -479,6 +479,22 @@ pub fn map_kernel(
     Ok(start)
 }
 
+/// Removes a mapping [`map_kernel`] made of `mem` at `addr`, if it is still there. The program may
+/// have unmapped it and mapped something of its own in its place; that has a node in the
+/// derivation tree, and isn't this function's to touch.
+pub fn unmap_kernel(target: &Process, mem: &Arc<crate::mem::object::MemoryObject>, addr: u64) {
+    let mut space = target.space.lock();
+    let ours = space.find(addr).is_some_and(|m| {
+        m.start == addr
+            && m.node.is_none()
+            && matches!(&m.mem, Backing::Memory(o) if Arc::ptr_eq(o, mem))
+    });
+    let removed = if ours { space.remove(addr) } else { None };
+    // The lock goes first: dropping the mapping may free the memory object.
+    drop(space);
+    drop(removed);
+}
+
 /// Removes the mappings exactly covering `[addr, addr + len)` from `target`.
 pub fn unmap(target: &Arc<Process>, addr: u64, len: u64) -> Result<(), Error> {
     let mut tree = TREE.lock();

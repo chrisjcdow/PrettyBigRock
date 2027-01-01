@@ -136,6 +136,11 @@ pub fn exit_thread() -> ! {
     if let Some(u) = &me.user
         && !u.exited.swap(true, Ordering::SeqCst)
     {
+        // Its message page goes from the program's address space, with the page tables that only
+        // it needed: nothing else would remove it until the whole process ended, and a program
+        // that goes on starting threads would fill up with them. Before the watchers are told,
+        // so that whoever waited for the thread finds its memory given back.
+        caps::unmap_kernel(&u.process, &u.msg, u.msg_addr);
         let w: Vec<(Arc<Notification>, u64)> = core::mem::take(&mut *u.watchers.lock());
         for (n, bits) in w {
             n.signal(bits);

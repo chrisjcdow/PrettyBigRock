@@ -193,7 +193,7 @@ operations (note 0002, testing).
   pointer, an argument and a priority, and started separately (`thread_start`), so a
   launcher can set everything up first.
 - **Each thread gets a message page** (note 0008), allocated by the kernel and charged to the
-  process.
+  process, and unmapped when the thread ends.
 - **Priority.** Each process has a maximum priority, set by its creator and never above the
   creator's own. A thread's priority can't exceed its process's maximum.
 - **Floating point and vector registers** are saved and restored for every program thread on
@@ -283,3 +283,6 @@ Every process has a **budget** in bytes, and a count of how much of it is used.
   ARM64 (run 43415528657); none in 30 runs after the fix (run 43425586508).
 - 4 December 2026, M7: `READ` on the kernel log reads the records the kernel keeps (interface
   1.5, note 0032); only the users service is given it.
+- 1 January 2027, M8 stage 11: a thread's message page is unmapped as the thread ends. It used to
+  stay mapped, with the page tables for it (about 12 KiB), until its process ended; found by the
+  self-test written for the soak run's leak (note 0009, Changes).
