@@ -87,7 +87,10 @@ about 12 KiB with its page tables, joined or not (note 0006, Changes). The self-
 `services/root/src/threadtest.rs`): 64 threads kept 9,612 KiB before, 144 KiB now. CI passed on `e8a5e95` on all four
 configurations. **A three-hour soak then passed** (1 January, 37 rounds, none wrong; `~/pbr-wt/soak-3h/`): the
 display service stayed at 18.7 MB in all 18 counts, never more than 4 KiB from where it began.
-**Next**: the 72 hours again, from the start, **once Chris agrees**.
+**The second 72-hour run is under way**, with Chris's agreement: from 23:58 on 1 January to about midnight on
+4 January, as the user unit `pbr-soak-72h` on Impala (`systemctl --user status pbr-soak-72h`), which outlives the
+session that started it. Output, and at the end the counts and exit code, in `~/pbr-wt/soak-72h-2/`. Until it
+ends: no other boot test on Impala, no build in `~/pbr-wt/windows`, no restart.
 The first run's counts and logs are in `~/pbr-wt/soak-72h/` (`kept-at-49h.txt`, `screen-at-49h.txt`, `output.txt`). (The bump at
 45 to 49 hours is no leak: the census then fell while Terminal and the test stick were open.)
 Impala is shared: Chris's human simulator (ollama, both GPUs) and an Android emulator ran beside it from the
