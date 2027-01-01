@@ -97,6 +97,8 @@ fn all(
     done.push("a crashing service");
     step("budgets", budgets(f))?;
     done.push("budgets");
+    step("threads nobody joins", crate::threadtest::run())?;
+    done.push("threads nobody joins");
     step("kernel interface 1.2", crate::kernel12::run(f, &echo_ep))?;
     done.push("watched badges, derived replies, tied processes and the wall clock");
     step(

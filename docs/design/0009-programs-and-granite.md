@@ -335,4 +335,8 @@ Actions.
 - 28 November 2026, M7 stage 2: `granite::stack_size!(BYTES)` writes the note's stack size
   (type 2), which the loader already honoured; the ACPI service asks for 4 MiB, since its AML
   interpreter recurses (note 0028, Changes).
-
+- 1 January 2027, M8 stage 11: a thread that nobody joins gives its stack and block back. Dropping
+  a `JoinHandle` used to lose both for good, which the 72-hour soak run found (128 KiB and more
+  for each screenshot). A thread can't free the stack it runs on, so `granite` keeps a list of
+  unjoined threads, and each `spawn` first frees what those that have ended had. The program
+  self-test checks it ("threads nobody joins").

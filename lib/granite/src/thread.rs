@@ -8,7 +8,9 @@ use crate::handle::Handle;
 use crate::notification::Notification;
 use crate::sys::{self, Result, num};
 #[cfg(target_os = "prettybigrock")]
-use alloc::boxed::Box;
+use crate::{lock::Lock, memory::Mapping};
+#[cfg(target_os = "prettybigrock")]
+use alloc::{boxed::Box, vec::Vec};
 
 /// A thread capability.
 #[derive(Debug)]
@@ -97,24 +99,89 @@ struct Launch {
     run: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// A thread started with [`spawn`].
+/// What a started thread uses until it ends: its stack and its block. The thread can't give
+/// them back itself, since it runs on them to its last instruction, so another thread has to.
+#[cfg(target_os = "prettybigrock")]
+struct Workspace {
+    /// Signalled by the kernel when the thread has left this program for good.
+    done: Notification,
+    /// Allocated by `spawn_with_stack` with `Box::into_raw`, and freed only by `free`.
+    launch: *mut Launch,
+    stack: Mapping,
+}
+
+// SAFETY: `Send` says that a value may move to another thread, which Rust doesn't assume of a
+// struct with a raw pointer in it. Nothing looks at what `launch` points to until the thread it
+// was made for has ended, and the closure that may still be in it is `Send` itself.
+#[cfg(target_os = "prettybigrock")]
+unsafe impl Send for Workspace {}
+
+#[cfg(target_os = "prettybigrock")]
+impl Workspace {
+    /// Whether the thread has ended, without waiting. This takes the signal, so it says so once.
+    fn ended(&self) -> bool {
+        self.done.wait(crate::time::NOW).is_ok()
+    }
+
+    /// Gives the stack and the block back.
+    ///
+    /// # Safety
+    /// The thread must have ended, or never have started.
+    unsafe fn free(self) {
+        // SAFETY: allocated with Box::into_raw, and the thread no longer uses it, as the caller
+        // promises. (The stack is unmapped as `self` is dropped.)
+        drop(unsafe { Box::from_raw(self.launch) });
+    }
+}
+
+/// The workspaces of threads that nobody will join. Each [`spawn`] first gives back those whose
+/// threads have ended ([`free_ended`]), so a program that goes on starting threads never holds
+/// more than the running ones' and those that ended since it last started one.
+#[cfg(target_os = "prettybigrock")]
+static UNJOINED: Lock<Vec<Workspace>> = Lock::new(Vec::new());
+
+/// Gives back the workspaces of the unjoined threads that have ended.
+#[cfg(target_os = "prettybigrock")]
+fn free_ended() {
+    // The list is taken out while it is gone through, so that the lock isn't held meanwhile:
+    // freeing a block can drop a closure that never ran, and that may itself drop a `JoinHandle`,
+    // which needs the lock.
+    let mut list = core::mem::take(&mut *UNJOINED.lock());
+    let mut i = 0;
+    while i < list.len() {
+        if list[i].ended() {
+            // SAFETY: its thread has ended.
+            unsafe { list.swap_remove(i).free() };
+        } else {
+            i += 1;
+        }
+    }
+    // Back it goes, with any that were added by other threads meanwhile.
+    let mut shared = UNJOINED.lock();
+    core::mem::swap(&mut *shared, &mut list);
+    shared.append(&mut list);
+}
+
+/// A thread started with [`spawn`]. Dropping it without [`join`](JoinHandle::join) lets the
+/// thread run on; its stack is given back at the first `spawn` after it has ended.
 #[cfg(target_os = "prettybigrock")]
 pub struct JoinHandle {
     thread: Thread,
-    done: Notification,
-    launch: *mut Launch,
-    stack: Option<crate::memory::Mapping>,
+    /// `None` once the thread has been joined.
+    workspace: Option<Workspace>,
 }
 
 #[cfg(target_os = "prettybigrock")]
 impl JoinHandle {
     /// Waits for the thread to exit.
     pub fn join(mut self) -> Result<()> {
-        self.done.wait(crate::time::FOREVER)?;
-        // It has exited: its stack and its block are free to go.
-        drop(self.stack.take());
-        // SAFETY: allocated by `spawn` with Box::into_raw; the thread no longer uses it.
-        drop(unsafe { Box::from_raw(self.launch) });
+        if let Some(w) = &self.workspace {
+            w.done.wait(crate::time::FOREVER)?;
+        }
+        if let Some(w) = self.workspace.take() {
+            // SAFETY: the thread has ended: the wait above said so.
+            unsafe { w.free() };
+        }
         Ok(())
     }
 
@@ -124,12 +191,13 @@ impl JoinHandle {
     }
 }
 
+// `Drop` runs when a value goes out of use. Here it means that nobody can join the thread now.
 #[cfg(target_os = "prettybigrock")]
 impl Drop for JoinHandle {
     fn drop(&mut self) {
-        // Not joined: the thread may still be running on its stack, so leave it be.
-        if let Some(s) = self.stack.take() {
-            s.leak();
+        if let Some(w) = self.workspace.take() {
+            // The thread may still be running on its stack, so that can't go yet.
+            UNJOINED.lock().push(w);
         }
     }
 }
@@ -145,31 +213,36 @@ pub fn spawn(f: impl FnOnce() + Send + 'static) -> Result<JoinHandle> {
 /// one that runs off its end is stopped.
 #[cfg(target_os = "prettybigrock")]
 pub fn spawn_with_stack(bytes: u64, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle> {
+    free_ended();
     let stack = crate::memory::Memory::create(bytes)?.map(sys::perm::READ_WRITE)?;
+    let done = Notification::create()?;
     let launch = Box::into_raw(Box::new(Launch {
         tcb: Tcb { this: core::ptr::null(), msg: core::ptr::null_mut() },
         run: Some(Box::new(f)),
     }));
+    let w = Workspace { done, launch, stack };
     let a = [
         crate::process::self_handle().into(),
         pbr_thread_start as *const () as u64,
-        stack.addr() + stack.len(),
+        w.stack.addr() + w.stack.len(),
         launch as u64,
         1,
         0,
     ];
-    let t = match sys::call(num::THREAD_CREATE, a) {
-        Ok((t, _)) => Thread(Handle::from_raw(t as u32)),
+    let started = sys::call(num::THREAD_CREATE, a).and_then(|(t, _)| {
+        let t = Thread(Handle::from_raw(t as u32));
+        t.watch(&w.done, 1)?;
+        t.start()?;
+        Ok(t)
+    });
+    match started {
+        Ok(thread) => Ok(JoinHandle { thread, workspace: Some(w) }),
         Err(e) => {
-            // SAFETY: never given to a thread.
-            drop(unsafe { Box::from_raw(launch) });
-            return Err(e);
+            // SAFETY: the thread never started. (Its closure is dropped here, with all it owns.)
+            unsafe { w.free() };
+            Err(e)
         }
-    };
-    let done = Notification::create()?;
-    t.watch(&done, 1)?;
-    t.start()?;
-    Ok(JoinHandle { thread: t, done, launch, stack: Some(stack) })
+    }
 }
 
 #[cfg(all(target_os = "prettybigrock", target_arch = "x86_64"))]

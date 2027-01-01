@@ -52,6 +52,7 @@ mod soak;
 mod storagetest;
 mod supervisetest;
 mod supervisor;
+mod threadtest;
 mod usbtest;
 
 use granite::memory::Memory;
